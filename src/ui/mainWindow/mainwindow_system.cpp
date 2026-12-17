@@ -2,13 +2,20 @@
 #include "NkrVersion.h"
 
 #include <QApplication>
+#include <QCryptographicHash>
 #include <QDesktopServices>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QJsonArray>
+#include <QJsonDocument>
 #include <QJsonObject>
 #include <QMessageBox>
+#include <QProcess>
+#include <QPushButton>
+#include <QSaveFile>
 #include <QThread>
+#include <QUuid>
 
 #include "3rdparty/qv2ray/v2/proxy/QvProxyConfigurator.hpp"
 #include "include/configs/sub/SubscriptionHwidPolicy.hpp"
@@ -393,13 +400,427 @@ bool MainWindow::StopVPNProcess() {
 
 namespace {
 
-// Empty block kept minimal: version comparison and Windows asset selection live in SubscriptionHwidPolicy.hpp.
+// Helper functions for verified in-place self-update and version checking.
+QString computeFileSha256Hex(const QString &filePath) {
+    QFile f(filePath);
+    if (!f.open(QIODevice::ReadOnly)) return {};
+    QCryptographicHash hasher(QCryptographicHash::Sha256);
+    QByteArray buffer;
+    buffer.resize(262144);
+    while (!f.atEnd()) {
+        const qint64 n = f.read(buffer.data(), buffer.size());
+        if (n < 0) return {};
+        if (n > 0) hasher.addData(QByteArrayView(buffer.constData(), n));
+    }
+    return QString::fromLatin1(hasher.result().toHex());
+}
+
+bool canWriteToDirectory(const QString &dirPath) {
+    const QString probe = dirPath + "/.throne_write_probe_" + QUuid::createUuid().toString(QUuid::Id128);
+    QFile f(probe);
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)) return false;
+    f.close();
+    f.remove();
+    return true;
+}
+
+#ifdef Q_OS_WIN
+bool writeWindowsUpdateBundleAndLaunch(const QString &zipPath, const QString &expectedSha256, QString *errorOut) {
+    const QString tempRoot = QDir::toNativeSeparators(QFileInfo(zipPath).absolutePath());
+    const QString appDir = QDir::toNativeSeparators(QApplication::applicationDirPath());
+    const QString launchExe = QDir::toNativeSeparators(QApplication::applicationFilePath());
+
+    QStringList rawQtArgs = QCoreApplication::arguments();
+    if (rawQtArgs.isEmpty()) rawQtArgs = Configs::dataManager->settingsRepo->argv;
+    std::vector<std::string> candidateArgs;
+    for (int i = 1; i < rawQtArgs.size(); ++i) {
+        candidateArgs.push_back(rawQtArgs.at(i).toStdString());
+    }
+    const auto filteredArgs = Subscription::filterRestartArguments(candidateArgs);
+    QJsonArray argsArray;
+    for (const auto &arg : filteredArgs) {
+        argsArray.append(QString::fromStdString(arg));
+    }
+
+    QJsonObject manifest{
+        {"targetPid", static_cast<qint64>(QCoreApplication::applicationPid())},
+        {"appDir", appDir},
+        {"zipPath", QDir::toNativeSeparators(zipPath)},
+        {"expectedSha256", expectedSha256.toLower()},
+        {"launchExe", launchExe},
+        {"launchArgs", argsArray},
+        {"tempRoot", tempRoot},
+    };
+
+    const QString manifestPath = QDir(tempRoot).filePath("update-manifest.json");
+    {
+        QSaveFile mf(manifestPath);
+        mf.setDirectWriteFallback(false);
+        const QByteArray payload = QJsonDocument(manifest).toJson(QJsonDocument::Compact);
+        if (!mf.open(QIODevice::WriteOnly) || mf.write(payload) != payload.size() || !mf.commit()) {
+            if (errorOut) *errorOut = QObject::tr("Could not write update manifest.");
+            return false;
+        }
+    }
+
+    const QString scriptPath = QDir(tempRoot).filePath("apply-update.ps1");
+    static const char kApplyScript[] = R"PS(
+param([Parameter(Mandatory)][string]$ManifestPath)
+$ErrorActionPreference = 'Stop'
+$tempRoot = ''
+try {
+    Set-Location $env:TEMP
+    $manifest = [System.IO.File]::ReadAllText($ManifestPath, [System.Text.Encoding]::UTF8) | ConvertFrom-Json
+    $tempRoot = [string]$manifest.tempRoot
+    $appDir = [string]$manifest.appDir
+    $zipPath = [string]$manifest.zipPath
+    $expected = ([string]$manifest.expectedSha256).ToLowerInvariant()
+    $launchExe = [string]$manifest.launchExe
+    $targetPid = [int]$manifest.targetPid
+
+    $deadline = (Get-Date).AddSeconds(20)
+    while ((Get-Process -Id $targetPid -ErrorAction SilentlyContinue) -and ((Get-Date) -lt $deadline)) {
+        Start-Sleep -Milliseconds 250
+    }
+    if (Get-Process -Id $targetPid -ErrorAction SilentlyContinue) {
+        Stop-Process -Id $targetPid -Force -ErrorAction SilentlyContinue
+        Start-Sleep -Milliseconds 500
+    }
+    $normApp = [IO.Path]::GetFullPath($appDir).TrimEnd('\') + '\'
+    foreach ($proc in (Get-Process -Name 'Throne', 'ThroneCore' -ErrorAction SilentlyContinue)) {
+        try {
+            $pPath = $proc.Path
+            if ($pPath -and $pPath.StartsWith($normApp, [StringComparison]::OrdinalIgnoreCase)) {
+                Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+            }
+        } catch {}
+    }
+    Start-Sleep -Milliseconds 400
+
+    $actual = (Get-FileHash -LiteralPath $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($actual -ne $expected) {
+        throw "Update archive checksum mismatch: expected $expected, got $actual"
+    }
+
+    $extractDir = Join-Path $tempRoot 'extracted'
+    if (Test-Path -LiteralPath $extractDir) { Remove-Item -LiteralPath $extractDir -Recurse -Force }
+    Expand-Archive -LiteralPath $zipPath -DestinationPath $extractDir -Force
+
+    $srcRoot = Join-Path $extractDir 'Throne'
+    if (-not (Test-Path -LiteralPath (Join-Path $srcRoot 'Throne.exe'))) {
+        $srcRoot = $extractDir
+    }
+    if (-not (Test-Path -LiteralPath (Join-Path $srcRoot 'Throne.exe'))) {
+        throw 'Extracted update archive does not contain Throne.exe.'
+    }
+
+    $srcFiles = Get-ChildItem -LiteralPath $srcRoot -Recurse -File
+    foreach ($file in $srcFiles) {
+        $rel = $file.FullName.Substring($srcRoot.Length + 1)
+        if ($rel -match '(?i)(^|\\)(config|data|logs|profiles)(\\|$)' -or $rel -match '(?i)\.(db|db-shm|db-wal|sqlite|log|bak)$') {
+            continue
+        }
+        $dst = Join-Path $appDir $rel
+        $dstParent = Split-Path -Path $dst -Parent
+        if (-not (Test-Path -LiteralPath $dstParent)) {
+            New-Item -ItemType Directory -Path $dstParent -Force | Out-Null
+        }
+        $fileExpected = (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+        for ($attempt = 0; $attempt -lt 15; $attempt++) {
+            try {
+                Copy-Item -LiteralPath $file.FullName -Destination $dst -Force -ErrorAction Stop
+                break
+            } catch {
+                if ($attempt -eq 14) { throw }
+                Start-Sleep -Milliseconds 400
+            }
+        }
+        $fileActual = (Get-FileHash -LiteralPath $dst -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($fileActual -ne $fileExpected) {
+            throw "Verification failed for updated file: $rel"
+        }
+    }
+
+    $oldUpdater = Join-Path $appDir 'updater.old'
+    if (Test-Path -LiteralPath $oldUpdater) {
+        Remove-Item -LiteralPath $oldUpdater -Force -ErrorAction SilentlyContinue
+    }
+
+    $quotedArgs = @()
+    foreach ($a in @($manifest.launchArgs)) {
+        if ($null -ne $a) {
+            $s = [string]$a
+            $escaped = $s -replace '"', '\"'
+            $quotedArgs += ('"' + $escaped + '"')
+        }
+    }
+    if ($quotedArgs.Count -gt 0) {
+        Start-Process -FilePath $launchExe -ArgumentList ($quotedArgs -join ' ') -WorkingDirectory $appDir
+    } else {
+        Start-Process -FilePath $launchExe -WorkingDirectory $appDir
+    }
+} catch {
+    $errText = $_.Exception.Message
+    try {
+        Set-Content -LiteralPath (Join-Path $env:TEMP 'ThroneNext-updater-error.log') -Value $errText -Encoding UTF8
+        $wsh = New-Object -ComObject WScript.Shell
+        [void]$wsh.Popup("Throne Next update failed: $errText", 0, 'Throne Next Update Error', 16)
+    } catch {}
+    exit 1
+} finally {
+    if ($tempRoot -and (Test-Path -LiteralPath $tempRoot)) {
+        $q = $tempRoot.Replace('"', '""')
+        Start-Process -FilePath 'cmd.exe' -ArgumentList ('/c ping -n 3 127.0.0.1 >nul & rmdir /s /q "' + $q + '"') -WindowStyle Hidden
+    }
+}
+)PS";
+    {
+        QSaveFile sf(scriptPath);
+        sf.setDirectWriteFallback(false);
+        const QByteArray payload(kApplyScript);
+        if (!sf.open(QIODevice::WriteOnly) || sf.write(payload) != payload.size() || !sf.commit()) {
+            if (errorOut) *errorOut = QObject::tr("Could not write updater script.");
+            return false;
+        }
+    }
+
+    const QStringList psArgs{
+        "-NoProfile",
+        "-WindowStyle",
+        "Hidden",
+        "-ExecutionPolicy",
+        "Bypass",
+        "-File",
+        QDir::toNativeSeparators(scriptPath),
+        "-ManifestPath",
+        QDir::toNativeSeparators(manifestPath),
+    };
+
+    if (canWriteToDirectory(appDir)) {
+        if (!QProcess::startDetached("powershell.exe", psArgs, QDir::tempPath())) {
+            if (errorOut) *errorOut = QObject::tr("Could not start updater helper.");
+            return false;
+        }
+        return true;
+    }
+
+    const uint rc = WinCommander::runProcessElevated(
+        "powershell.exe", psArgs, QDir::tempPath(), WinCommander::SW_HIDE, false);
+    if (rc == static_cast<uint>(-1)) {
+        if (errorOut) *errorOut = QObject::tr("Administrator permission is required to update the application folder.");
+        return false;
+    }
+    return true;
+}
+#endif
 
 } // namespace
 
-void MainWindow::CheckUpdate() {
+void MainWindow::showUpdateBanner(const PendingUpdateInfo &info) {
+    const QString displayVersion = info.version.isEmpty() ? info.tag : info.version;
+    const QString preTag = info.isPreRelease ? tr(" (Pre-release)") : QString();
+    ui->label_update_banner->setText(tr("New version available: %1%2").arg(displayVersion, preTag));
+    ui->btn_update_now->setEnabled(true);
+    ui->btn_update_now->setText(info.downloadedPackagePath.isEmpty() ? tr("Update") : tr("Install update"));
+    ui->updateBanner->show();
+}
+
+void MainWindow::hideUpdateBanner() {
+    ui->updateBanner->hide();
+}
+
+void MainWindow::showUpdateDetailsDialog() {
+    if (pendingUpdate.downloadUrl.isEmpty()) return;
+    const auto info = pendingUpdate;
+    const QString displayVersion = info.version.isEmpty()
+        ? (info.tag.isEmpty() ? info.assetName : info.tag)
+        : info.version;
+    const QString preTag = info.isPreRelease ? tr(" (Pre-release)") : QString();
+    const QString canAutoText = info.isInstaller
+        ? tr("Installer package: %1").arg(info.assetName)
+        : tr("In-place update package: %1").arg(info.assetName);
+
+    QMessageBox box(QMessageBox::Question,
+                    QObject::tr("Update") + preTag,
+                    QObject::tr("Update found: %1\n%2\n\nRelease note:\n%3")
+                        .arg(displayVersion, canAutoText, info.releaseNote),
+                    QMessageBox::NoButton,
+                    this);
+    QAbstractButton *btnUpdate = nullptr;
+#ifdef Q_OS_WIN
+    const bool allowAutoUpdate = true;
+#else
+    const bool allowAutoUpdate = !Configs::dataManager->settingsRepo->flag_use_appdata
+        && (QFile::exists(QApplication::applicationDirPath() + "/updater")
+            || QFile::exists(QApplication::applicationDirPath() + "/updater.exe"))
+        && !info.isInstaller;
+#endif
+    if (allowAutoUpdate) {
+        btnUpdate = box.addButton(info.downloadedPackagePath.isEmpty() ? QObject::tr("Update") : tr("Install update"),
+                                  QMessageBox::AcceptRole);
+    }
+    QAbstractButton *btnOpen = box.addButton(QObject::tr("Open in browser"), QMessageBox::ActionRole);
+    box.addButton(QObject::tr("Close"), QMessageBox::RejectRole);
+    box.exec();
+
+    if (btnUpdate != nullptr && box.clickedButton() == btnUpdate) {
+        startPendingUpdateDownload();
+    } else if (box.clickedButton() == btnOpen && !info.releaseUrl.isEmpty()) {
+        QDesktopServices::openUrl(QUrl(info.releaseUrl));
+    }
+}
+
+void MainWindow::startPendingUpdateDownload() {
+    if (pendingUpdate.downloadUrl.isEmpty()) return;
+    const PendingUpdateInfo info = pendingUpdate;
+    const QString displayVersion = info.version.isEmpty() ? info.tag : info.version;
+
+#ifdef Q_OS_WIN
+    auto promptAndApplyWindows = [this, displayVersion](const QString &pkgPath, const QString &shaHex, bool isInstaller) {
+        const auto confirm = QMessageBox::question(
+            this,
+            QObject::tr("Update"),
+            tr("Update %1 is downloaded and verified (SHA-256). Close Throne Next, install it now, and restart?")
+                .arg(displayVersion));
+        if (confirm != QMessageBox::Yes) return;
+        if (isInstaller) {
+            if (!QProcess::startDetached(QDir::toNativeSeparators(pkgPath), {})) {
+                MessageBoxWarning(QObject::tr("Update"), tr("Could not launch downloaded installer."));
+                return;
+            }
+            this->exit_reason = ExitReason::None;
+            on_menu_exit_triggered();
+            return;
+        }
+        QString launchErr;
+        if (!writeWindowsUpdateBundleAndLaunch(pkgPath, shaHex, &launchErr)) {
+            MessageBoxWarning(QObject::tr("Update"), launchErr);
+            return;
+        }
+        this->exit_reason = ExitReason::None;
+        on_menu_exit_triggered();
+    };
+
+    if (!info.downloadedPackagePath.isEmpty() && QFile::exists(info.downloadedPackagePath)
+        && !info.downloadedSha256.isEmpty()
+        && computeFileSha256Hex(info.downloadedPackagePath) == info.downloadedSha256) {
+        promptAndApplyWindows(info.downloadedPackagePath, info.downloadedSha256, info.isInstaller);
+        return;
+    }
+#else
+    if (Configs::dataManager->settingsRepo->flag_use_appdata || info.isInstaller) {
+        if (!info.releaseUrl.isEmpty()) QDesktopServices::openUrl(QUrl(info.releaseUrl));
+        return;
+    }
+#endif
+
+    ui->btn_update_now->setEnabled(false);
+    ui->btn_update_now->setText(tr("Downloading..."));
+
+    runOnNewThread([=, this] {
+        if (!mu_download_update.tryLock()) {
+            runOnUiThread([=, this] {
+                if (ui->updateBanner->isVisible()) {
+                    ui->btn_update_now->setEnabled(true);
+                    ui->btn_update_now->setText(tr("Update"));
+                }
+                MessageBoxWarning(tr("Cannot start"), tr("Last download request has not finished yet"));
+            });
+            return;
+        }
+
+#ifdef Q_OS_WIN
+        const QString tempRoot = QDir::tempPath() + "/ThroneNext-update-"
+            + QUuid::createUuid().toString(QUuid::Id128).left(12);
+        QDir().mkpath(tempRoot);
+        const QString pkgPath = QDir(tempRoot).filePath(info.assetName);
+
+        QString errorText;
+        QString expectedSha;
+        if (info.sha256Url.isEmpty()) {
+            errorText = tr("Release is missing a SHA-256 checksum asset for %1.").arg(info.assetName);
+        } else {
+            const auto shaResp = NetworkRequestHelper::HttpGet(info.sha256Url, false, false, false);
+            if (!shaResp.error.isEmpty()) {
+                errorText = tr("Failed to download SHA-256 checksum: %1").arg(shaResp.error);
+            } else {
+                expectedSha = QString::fromStdString(
+                    Subscription::parseSha256ChecksumLine(QString::fromUtf8(shaResp.data).toStdString()));
+                if (expectedSha.isEmpty()) {
+                    errorText = tr("Invalid SHA-256 checksum file format.");
+                }
+            }
+        }
+
+        if (errorText.isEmpty()) {
+            errorText = NetworkRequestHelper::DownloadToPath(info.downloadUrl, pkgPath, info.assetName);
+        }
+
+        if (errorText.isEmpty()) {
+            const QString actualSha = computeFileSha256Hex(pkgPath);
+            if (actualSha.isEmpty() || actualSha != expectedSha) {
+                errorText = tr("SHA-256 verification failed for %1.").arg(info.assetName);
+            }
+        }
+
+        if (!errorText.isEmpty()) {
+            QDir(tempRoot).removeRecursively();
+        }
+        mu_download_update.unlock();
+
+        runOnUiThread([=, this] {
+            if (!errorText.isEmpty()) {
+                ui->btn_update_now->setEnabled(true);
+                ui->btn_update_now->setText(tr("Update"));
+                MessageBoxWarning(tr("Failed to download update assets"), errorText);
+                return;
+            }
+            if (pendingUpdate.tag == info.tag && pendingUpdate.downloadUrl == info.downloadUrl) {
+                pendingUpdate.downloadedPackagePath = pkgPath;
+                pendingUpdate.downloadedSha256 = expectedSha;
+            }
+            ui->btn_update_now->setEnabled(true);
+            ui->btn_update_now->setText(tr("Install update"));
+            promptAndApplyWindows(pkgPath, expectedSha, info.isInstaller);
+        });
+#else
+        const auto errors = NetworkRequestHelper::DownloadAsset(info.downloadUrl, "Throne.zip");
+        mu_download_update.unlock();
+        runOnUiThread([=, this] {
+            ui->btn_update_now->setEnabled(true);
+            ui->btn_update_now->setText(tr("Update"));
+            if (errors.isEmpty()) {
+                auto q = QMessageBox::question(this, QObject::tr("Update"),
+                                               QObject::tr("Update is ready, restart to install?"));
+                if (q == QMessageBox::StandardButton::Yes) {
+                    this->exit_reason = ExitReason::RunUpdater;
+                    on_menu_exit_triggered();
+                }
+            } else {
+                MessageBoxWarning(tr("Failed to download update assets"), errors);
+            }
+        });
+#endif
+    });
+}
+
+void MainWindow::CheckUpdate(bool manual) {
+    if (!mu_check_update.tryLock()) {
+        if (manual) {
+            runOnUiThread([this] {
+                MessageBoxInfo(QObject::tr("Update"), tr("Update check is already in progress."));
+            });
+        }
+        return;
+    }
+
+    struct UnlockGuard {
+        QMutex &m;
+        ~UnlockGuard() { m.unlock(); }
+    } unlockGuard{mu_check_update};
+
     if (Configs::dataManager->settingsRepo->flag_safe_canary) {
-        MW_show_log(tr("Safe canary blocks update network requests"));
+        if (manual) MW_show_log(tr("Safe canary blocks update network requests"));
         return;
     }
     QString search;
@@ -432,32 +853,36 @@ void MainWindow::CheckUpdate() {
 #  endif
 #endif
     if (search.isEmpty()) {
-        runOnUiThread([=,this] {
-            MessageBoxWarning(QObject::tr("Update"), QObject::tr("Not official support platform"));
-        });
+        if (manual) {
+            runOnUiThread([=,this] {
+                MessageBoxWarning(QObject::tr("Update"), QObject::tr("Not official support platform"));
+            });
+        }
         return;
     }
 
     auto resp = NetworkRequestHelper::HttpGet("https://api.github.com/repos/guieDSM/ThroneNext/releases", false, false, false);
     if (!resp.error.isEmpty()) {
-        runOnUiThread([=,this] {
-            MessageBoxWarning(QObject::tr("Update"), QObject::tr("Requesting update error: %1").arg(resp.error + "\n" + resp.data));
-        });
+        if (manual) {
+            runOnUiThread([=,this] {
+                MessageBoxWarning(QObject::tr("Update"), QObject::tr("Requesting update error: %1").arg(resp.error + "\n" + resp.data));
+            });
+        } else {
+            MW_show_log(tr("Background update check failed: %1").arg(resp.error));
+        }
         return;
     }
 
-    QString assets_name, release_download_url, release_url, release_note, note_pre_release, release_tag;
-    bool selectedIsInstaller = false;
+    PendingUpdateInfo found;
     bool exitFlag = false;
-    const bool allowUpdater = !Configs::dataManager->settingsRepo->flag_use_appdata
-        && (QFile::exists(QApplication::applicationDirPath() + "/updater")
-            || QFile::exists(QApplication::applicationDirPath() + "/updater.exe"));
+    const bool allowBeta = Configs::dataManager->settingsRepo->allow_beta_update;
 
     QJsonArray array = QString2QJsonArray(resp.data);
     for (const QJsonValue value : array) {
         QJsonObject release = value.toObject();
         if (release["draft"].toBool()) continue;
-        if (release["prerelease"].toBool() && !Configs::dataManager->settingsRepo->allow_beta_update) continue;
+        const bool isPre = release["prerelease"].toBool();
+        if (isPre && !allowBeta) continue;
 
         std::vector<Subscription::ReleaseAssetCandidate> candidates;
         for (const QJsonValue asset : release["assets"].toArray()) {
@@ -469,26 +894,29 @@ void MainWindow::CheckUpdate() {
             });
         }
 #ifdef Q_OS_WIN
-        if (auto selected = Subscription::selectWindowsReleaseAsset(candidates, search.toStdString(), allowUpdater)) {
-            note_pre_release = release["prerelease"].toBool() ? " (Pre-release)" : "";
-            release_tag = release["tag_name"].toString();
-            release_url = release["html_url"].toString();
-            release_note = release["body"].toString();
-            assets_name = QString::fromStdString(selected->name);
-            release_download_url = QString::fromStdString(selected->downloadUrl);
-            selectedIsInstaller = selected->isInstaller;
+        if (auto selected = Subscription::selectWindowsReleaseAsset(candidates, search.toStdString(), true)) {
+            found.isPreRelease = isPre;
+            found.tag = release["tag_name"].toString();
+            found.version = found.tag.startsWith('v', Qt::CaseInsensitive) ? found.tag.mid(1) : found.tag;
+            found.releaseUrl = release["html_url"].toString();
+            found.releaseNote = release["body"].toString();
+            found.assetName = QString::fromStdString(selected->name);
+            found.downloadUrl = QString::fromStdString(selected->downloadUrl);
+            found.sha256Url = QString::fromStdString(Subscription::selectWindowsSha256AssetUrl(candidates, selected->name));
+            found.isInstaller = selected->isInstaller;
             exitFlag = true;
         }
 #else
         for (const auto &c : candidates) {
             const QString assetName = QString::fromStdString(c.name);
             if (assetName.contains(search) && assetName.section('.', -1) == QString("zip")) {
-                note_pre_release = release["prerelease"].toBool() ? " (Pre-release)" : "";
-                release_tag = release["tag_name"].toString();
-                release_url = release["html_url"].toString();
-                release_note = release["body"].toString();
-                assets_name = assetName;
-                release_download_url = QString::fromStdString(c.downloadUrl);
+                found.isPreRelease = isPre;
+                found.tag = release["tag_name"].toString();
+                found.version = found.tag.startsWith('v', Qt::CaseInsensitive) ? found.tag.mid(1) : found.tag;
+                found.releaseUrl = release["html_url"].toString();
+                found.releaseNote = release["body"].toString();
+                found.assetName = assetName;
+                found.downloadUrl = QString::fromStdString(c.downloadUrl);
                 exitFlag = true;
                 break;
             }
@@ -498,64 +926,57 @@ void MainWindow::CheckUpdate() {
     }
 
     const QString currentVersion = QString(NKR_VERSION).trimmed();
-    const bool hasNewer = !release_download_url.isEmpty()
+    const qint64 checkedAt = QDateTime::currentSecsSinceEpoch();
+    runOnUiThread([checkedAt] {
+        if (Configs::dataManager && Configs::dataManager->settingsRepo) {
+            Configs::dataManager->settingsRepo->update_last_check = checkedAt;
+            Configs::dataManager->settingsRepo->Save();
+        }
+    });
+    const bool hasNewer = !found.downloadUrl.isEmpty()
         && !currentVersion.isEmpty()
-        && (Subscription::isNewerReleaseVersion(release_tag.toStdString(), currentVersion.toStdString())
-            || Subscription::isNewerReleaseVersion(assets_name.toStdString(), currentVersion.toStdString()));
+        && (Subscription::isNewerReleaseVersion(found.tag.toStdString(), currentVersion.toStdString())
+            || Subscription::isNewerReleaseVersion(found.assetName.toStdString(), currentVersion.toStdString()));
 
     if (!hasNewer) {
-        runOnUiThread([=,this] {
-            MessageBoxInfo(QObject::tr("Update"), QObject::tr("No update"));
-        });
+        if (manual) {
+            runOnUiThread([=,this] {
+                MessageBoxInfo(QObject::tr("Update"), QObject::tr("No update"));
+            });
+        }
+        return;
+    }
+
+    const QString skippedTag = Configs::dataManager->settingsRepo->skipped_update_version;
+    if (!manual && !found.tag.isEmpty() && found.tag == skippedTag) {
         return;
     }
 
     runOnUiThread([=,this] {
-        const bool canAutoUpdate = allowUpdater && !selectedIsInstaller;
-        const QString displayVersion = release_tag.isEmpty() ? assets_name : release_tag;
-        QMessageBox box(QMessageBox::Question, QObject::tr("Update") + note_pre_release,
-                        QObject::tr("Update found: %1 (%2)\nRelease note:\n%3").arg(displayVersion, assets_name, release_note));
-        //
-        QAbstractButton *btn1 = nullptr;
-        if (canAutoUpdate) {
-            btn1 = box.addButton(QObject::tr("Update"), QMessageBox::AcceptRole);
+        // Preserve an already verified local archive if the discovered tag matches.
+        if (pendingUpdate.tag == found.tag && pendingUpdate.downloadUrl == found.downloadUrl
+            && !pendingUpdate.downloadedPackagePath.isEmpty()) {
+            found.downloadedPackagePath = pendingUpdate.downloadedPackagePath;
+            found.downloadedSha256 = pendingUpdate.downloadedSha256;
         }
-        QAbstractButton *btn2 = box.addButton(QObject::tr("Open in browser"), QMessageBox::AcceptRole);
-        box.addButton(QObject::tr("Close"), QMessageBox::RejectRole);
-        box.exec();
-        //
-        if (btn1 != nullptr && btn1 == box.clickedButton() && canAutoUpdate) {
-            // Download Update
-            runOnNewThread([=,this] {
-                if (!mu_download_update.tryLock()) {
-                    runOnUiThread([=,this](){
-                        MessageBoxWarning(tr("Cannot start"), tr("Last download request has not finished yet"));
-                    });
-                    return;
-                }
-                QString errors;
-                if (!release_download_url.isEmpty()) {
-                    auto res = NetworkRequestHelper::DownloadAsset(release_download_url, "Throne.zip");
-                    if (!res.isEmpty()) {
-                        errors += res;
-                    }
-                }
-                mu_download_update.unlock();
-                runOnUiThread([=,this] {
-                    if (errors.isEmpty()) {
-                        auto q = QMessageBox::question(nullptr, QObject::tr("Update"),
-                                                       QObject::tr("Update is ready, restart to install?"));
-                        if (q == QMessageBox::StandardButton::Yes) {
-                            this->exit_reason = ExitReason::RunUpdater;
-                            on_menu_exit_triggered();
-                        }
-                    } else {
-                        MessageBoxWarning(tr("Failed to download update assets"), errors);
-                    }
-                });
-            });
-        } else if (btn2 == box.clickedButton()) {
-            QDesktopServices::openUrl(QUrl(release_url));
+        pendingUpdate = found;
+        if (manual && Configs::dataManager->settingsRepo->skipped_update_version == found.tag) {
+            Configs::dataManager->settingsRepo->skipped_update_version.clear();
+            Configs::dataManager->settingsRepo->Save();
+        }
+        showUpdateBanner(found);
+
+        const QString displayVersion = found.version.isEmpty() ? found.tag : found.version;
+        if (!manual && tray != nullptr && isHidden() && notifiedUpdateTag != found.tag) {
+            notifiedUpdateTag = found.tag;
+            tray->showMessage(
+                tr("Throne Next Update"),
+                tr("New version %1 is available. Open Throne Next to update.").arg(displayVersion),
+                QSystemTrayIcon::Information,
+                6000);
+        }
+        if (manual) {
+            showUpdateDetailsDialog();
         }
     });
 }

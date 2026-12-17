@@ -316,3 +316,41 @@ QSplitter::handle {
 QSplitter::handle:hover {
     background-color: #31516F;
 }
+
+QFrame#updateBanner {
+    background-color: #132234;
+    border: 1px solid #2B4C73;
+    border-radius: 7px;
+}
+
+QLabel#label_update_banner {
+    color: #DCEAF9;
+    font-weight: 600;
+}
+
+QPushButton#btn_update_now {
+    background-color: #2166A6;
+    border-color: #3D88CF;
+    color: #FFFFFF;
+    padding: 3px 10px;
+}
+
+QPushButton#btn_update_now:hover {
+    background-color: #2A79C2;
+}
+
+QPushButton#btn_update_details {
+    padding: 3px 9px;
+}
+
+QToolButton#btn_update_dismiss {
+    color: #9BB0C6;
+    border: 0;
+    padding: 2px 6px;
+}
+
+QToolButton#btn_update_dismiss:hover {
+    color: #FFFFFF;
+    background-color: #20344C;
+    border-radius: 4px;
+}

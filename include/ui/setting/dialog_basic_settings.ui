@@ -1268,6 +1268,13 @@ QTabBar::tab:hover:!selected {
             </property>
            </widget>
           </item>
+          <item row="2" column="0">
+           <widget class="QCheckBox" name="auto_check_update">
+            <property name="text">
+             <string>Automatically check for updates</string>
+            </property>
+           </widget>
+          </item>
           <item row="0" column="1">
            <widget class="QCheckBox" name="net_insecure">
             <property name="text">

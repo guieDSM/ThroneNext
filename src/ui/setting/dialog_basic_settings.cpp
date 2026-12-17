@@ -61,6 +61,7 @@ DialogBasicSettings::DialogBasicSettings(QWidget *parent)
     ui->test_timeout->setText(Int2String(Configs::dataManager->settingsRepo->speed_test_timeout_ms));
     ui->simple_down_url->setText(Configs::dataManager->settingsRepo->simple_dl_url);
     ui->allow_beta->setChecked(Configs::dataManager->settingsRepo->allow_beta_update);
+    ui->auto_check_update->setChecked(Configs::dataManager->settingsRepo->auto_check_update);
     ui->disable_mixed_inbound->setChecked(Configs::dataManager->settingsRepo->disable_mixed_inbound);
     D_LOAD_BOOL(inbound_auth)
     D_LOAD_STRING(inbound_user)
@@ -347,6 +348,7 @@ void DialogBasicSettings::accept() {
     Configs::dataManager->settingsRepo->url_test_timeout_ms = ui->url_timeout->text().toInt();
     Configs::dataManager->settingsRepo->speed_test_timeout_ms = ui->test_timeout->text().toInt();
     Configs::dataManager->settingsRepo->allow_beta_update = ui->allow_beta->isChecked();
+    Configs::dataManager->settingsRepo->auto_check_update = ui->auto_check_update->isChecked();
     Configs::dataManager->settingsRepo->disable_mixed_inbound = ui->disable_mixed_inbound->isChecked();
     Configs::dataManager->settingsRepo->reset_proxy_on_disable_sp = ui->reset_proxy_on_disable_sp->isChecked();
     D_SAVE_BOOL(inbound_auth)

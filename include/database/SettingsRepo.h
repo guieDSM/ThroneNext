@@ -115,6 +115,9 @@ namespace Configs {
         int speed_test_timeout_ms = 5000;
         QString simple_dl_url = "http://cachefly.cachefly.net/1mb.test";
         bool allow_beta_update = false;
+        bool auto_check_update = true;
+        qint64 update_last_check = 0;
+        QString skipped_update_version = "";
         bool show_system_dns = false;
         bool use_custom_icons = false;
         bool skip_delete_confirmation = false;

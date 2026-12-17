@@ -4,7 +4,8 @@ param(
     [Parameter(Mandatory)] [string] $Makensis,
     [Parameter(Mandatory)] [string] $CronetDll,
     [string] $BuildDir = (Join-Path $PSScriptRoot '..\..\build'),
-    [string] $OutputFile = (Join-Path $PSScriptRoot '..\..\ThroneNext-Windows-x64-Setup.exe')
+    [string] $OutputFile = (Join-Path $PSScriptRoot '..\..\ThroneNext-Windows-x64-Setup.exe'),
+    [string] $AppVersion = '1.0.0'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -68,7 +69,7 @@ $uninstallInclude = Join-Path $generated 'uninstall-files.nsh'
 [IO.File]::WriteAllLines($installInclude, $installLines)
 [IO.File]::WriteAllLines($uninstallInclude, $uninstallLines)
 
-& $makensisPath "/DSOURCE_DIR=$sourceDir" "/DOUTPUT_FILE=$outputPath" "/DINSTALL_FILES=$installInclude" "/DUNINSTALL_FILES=$uninstallInclude" (Join-Path $PSScriptRoot 'ThroneNext.nsi')
+& $makensisPath "/DSOURCE_DIR=$sourceDir" "/DOUTPUT_FILE=$outputPath" "/DAPP_VERSION=$AppVersion" "/DINSTALL_FILES=$installInclude" "/DUNINSTALL_FILES=$uninstallInclude" (Join-Path $PSScriptRoot 'ThroneNext.nsi')
 if ($LASTEXITCODE -ne 0) { throw "makensis failed: $LASTEXITCODE" }
 $hash = Get-FileHash $outputPath -Algorithm SHA256
 Set-Content -LiteralPath ($outputPath + '.sha256') -Encoding ascii -Value "$($hash.Hash.ToLowerInvariant()) *$([IO.Path]::GetFileName($outputPath))"

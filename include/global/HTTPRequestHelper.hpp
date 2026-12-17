@@ -34,6 +34,9 @@ namespace Configs_network {
         static QString GetHeader(const QList<QPair<QByteArray, QByteArray>> &header, const QString &name);
 
         static QString DownloadAsset(const QString &url, const QString &fileName);
+
+        static QString DownloadToPath(const QString &url, const QString &absoluteFilePath,
+                                      const QString &progressLabel = {});
     };
 } // namespace Configs_network
 

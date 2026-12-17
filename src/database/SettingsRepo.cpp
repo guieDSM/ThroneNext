@@ -69,6 +69,7 @@ namespace Configs {
             {"enable_tun_routing",            &enable_tun_routing},
             {"use_mozilla_certs",             &use_mozilla_certs},
             {"allow_beta_update",             &allow_beta_update},
+            {"auto_check_update",             &auto_check_update},
             {"adblock_enable",                &adblock_enable},
             {"show_system_dns",               &show_system_dns},
             {"use_custom_icons",              &use_custom_icons},
@@ -181,6 +182,7 @@ namespace Configs {
             {"inbound_user",               &inbound_user},
             {"inbound_pass",               &inbound_pass},
             {"url_scheme_mirror",          &url_scheme_mirror},
+            {"skipped_update_version",     &skipped_update_version},
         };
 
         stringListMap = {
@@ -248,6 +250,8 @@ namespace Configs {
                 sub_auto_update_last = str.toLongLong();
             } else if (key == "route_auto_update_last") {
                 route_auto_update_last = str.toLongLong();
+            } else if (key == "update_last_check") {
+                update_last_check = str.toLongLong();
             }
         }
     }
@@ -291,6 +295,8 @@ namespace Configs {
             QString::number(sub_auto_update_last).toStdString());
         keyValues.emplace_back("route_auto_update_last",
             QString::number(route_auto_update_last).toStdString());
+        keyValues.emplace_back("update_last_check",
+            QString::number(update_last_check).toStdString());
 
         db.execBatchSettingsReplace(keyValues);
     }

@@ -4,10 +4,10 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v2026.12.17)"
+        description: "Release tag (e.g. v1.0.0)"
         required: true
       version:
-        description: "App version for NKR_VERSION (e.g. 2026.12.17)"
+        description: "App version for NKR_VERSION (e.g. 1.0.0)"
         required: true
       publish:
         description: "r = publish release, p = prerelease, none = build artifacts only"
@@ -161,7 +161,7 @@ jobs:
           $releaseOut = Join-Path $PWD 'release-out'
           New-Item -ItemType Directory -Path $releaseOut -Force | Out-Null
           $setupExe = Join-Path $releaseOut 'ThroneNext-Windows-x64-Setup.exe'
-          & $makensis "/DSOURCE_DIR=$PWD" "/DOUTPUT_FILE=$setupExe" "/DINSTALL_FILES=$installInclude" "/DUNINSTALL_FILES=$uninstallInclude" (Join-Path $PWD 'packaging\windows\ThroneNext.nsi')
+          & $makensis "/DSOURCE_DIR=$PWD" "/DOUTPUT_FILE=$setupExe" "/DAPP_VERSION=${{ inputs.version }}" "/DINSTALL_FILES=$installInclude" "/DUNINSTALL_FILES=$uninstallInclude" (Join-Path $PWD 'packaging\windows\ThroneNext.nsi')
           if ($LASTEXITCODE -ne 0) { throw "makensis failed: $LASTEXITCODE" }
 
           $zipStageRoot = Join-Path $PWD 'build\package\zip'
@@ -196,9 +196,10 @@ jobs:
             "Windows 10/11 x64 release built from commit ``$($env:GITHUB_SHA.Substring(0, 7))`` (version ``$version``).",
             "",
             "### Highlights",
-            "- **Per-subscription HWID & Remnawave support**: detects ``X-Hwid-Not-Supported`` / HWID placeholder responses, offers to enable HWID sending for that subscription and retry automatically, and lets you configure HWID per group in **Edit Group -> Subscription**.",
-            "- **Subscription metadata & fixes**: applies ``Profile-Title`` on initial import, fixes ``Subscription-Userinfo`` unlimited expiry (shows ``∞`` instead of ``1970``), fixes Windows COM/WMI model reporting in ``GetDeviceDetails()``, and improves error diagnostics.",
-            "- **UI & Updater fixes**: adds a one-click refresh button in the group tab corner, improves tab styling in Aurora Dark, finishes Russian localization for status messages, and points Check For Update to ``guieDSM/ThroneNext``."
+            "- **Semantic versioning & quiet update notifications**: moves to standard semantic versioning (``v1.0.0``), adds background stable-release checks, and surfaces a compact update banner inside the main window without modal popups.",
+            "- **Verified in-place updates**: downloads Windows update packages with mandatory ``.sha256`` verification and updates both installed and ``-appdata`` portable setups in place while preserving profiles and ``throne.db``.",
+            "- **Upgraded installer**: NSIS installer detects previous ``InstallLocation``, stops running instances in that folder safely before updating, and preserves user databases.",
+            "- **Per-subscription HWID & UI polish**: includes per-subscription Remnawave HWID auto-detection, one-click refresh, ``∞`` unlimited expiry display, and Russian UI translations."
           )
           $notesFile = Join-Path $env:RUNNER_TEMP 'release-notes.md'
           Set-Content -LiteralPath $notesFile -Encoding utf8 -Value ($notesLines -join "`n")

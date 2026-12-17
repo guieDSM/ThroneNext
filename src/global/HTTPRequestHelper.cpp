@@ -6,7 +6,9 @@
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QTimer>
+#include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QSaveFile>
 #include <QApplication>
 #include <QMap>
@@ -133,13 +135,21 @@ namespace Configs_network {
     }
 
     QString NetworkRequestHelper::DownloadAsset(const QString &url, const QString &fileName) {
+        if (fileName.isEmpty() || fileName == "." || fileName == ".."
+            || fileName.contains('/') || fileName.contains('\\') || fileName.contains(':'))
+            return QObject::tr("Invalid asset file name.");
+        return DownloadToPath(url, Configs::GetBasePath() + "/" + fileName, fileName);
+    }
+
+    QString NetworkRequestHelper::DownloadToPath(const QString &url, const QString &absoluteFilePath,
+                                                 const QString &progressLabel) {
         // Assets include executable updates. The subscription TLS override must
         // never authorize an unverified binary download.
         if (!isHttpUrl(QUrl(url)) || QUrl(url).scheme() != "https")
             return QObject::tr("Asset downloads require HTTPS.");
-        if (fileName.isEmpty() || fileName == "." || fileName == ".."
-            || fileName.contains('/') || fileName.contains('\\') || fileName.contains(':'))
-            return QObject::tr("Invalid asset file name.");
+        if (absoluteFilePath.trimmed().isEmpty())
+            return QObject::tr("Invalid destination path.");
+        const QString label = progressLabel.isEmpty() ? QFileInfo(absoluteFilePath).fileName() : progressLabel;
         QNetworkRequest request;
         QNetworkAccessManager accessManager;
         accessManager.setTransferTimeout(15000);
@@ -171,7 +181,7 @@ namespace Configs_network {
         connect(_reply, &QNetworkReply::downloadProgress, _reply, [&](qint64 bytesReceived, qint64 bytesTotal)
         {
             runOnUiThread([=]{
-                GetMainWindow()->setDownloadReport(DownloadProgressReport{fileName, bytesReceived, bytesTotal}, true);
+                GetMainWindow()->setDownloadReport(DownloadProgressReport{label, bytesReceived, bytesTotal}, true);
                 GetMainWindow()->UpdateDataView();
             });
         });
@@ -188,8 +198,11 @@ namespace Configs_network {
             return QObject::tr("Download failed: the server returned an empty response.");
         }
 
-        const auto filePath = Configs::GetBasePath() + "/" + fileName;
-        QSaveFile tmp(filePath);
+        const auto parentDir = QFileInfo(absoluteFilePath).dir();
+        if (!parentDir.exists() && !parentDir.mkpath(".")) {
+            return QObject::tr("Could not create destination directory.");
+        }
+        QSaveFile tmp(absoluteFilePath);
         tmp.setDirectWriteFallback(false);
         if (!tmp.open(QIODevice::WriteOnly)) {
             return QObject::tr("Could not open file.");

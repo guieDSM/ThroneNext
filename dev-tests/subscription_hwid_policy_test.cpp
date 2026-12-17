@@ -72,7 +72,7 @@ int main() {
 
     assert(!parseSubscriptionUserInfo("").hasUsage);
 
-    // Release version comparisons (date tags & semver).
+    // Release version comparisons (date tags & semver, with semver epoch superseding YYYY.MM.DD).
     assert(isNewerReleaseVersion("v2026.12.17", "2026.09.29"));
     assert(!isNewerReleaseVersion("v2026.09.29", "2026.09.29"));
     assert(isNewerReleaseVersion("2026.12.17.1", "2026.12.17"));
@@ -80,6 +80,10 @@ int main() {
     assert(isNewerReleaseVersion("1.2.3-beta.2", "1.2.3-beta.1"));
     assert(isNewerReleaseVersion("1.2.3", "1.2.3-rc.1"));
     assert(!isNewerReleaseVersion("1.2.3-rc.1", "1.2.3"));
+    assert(isNewerReleaseVersion("v1.0.0", "2026.12.17"));
+    assert(isNewerReleaseVersion("1.0.0-rc.1", "2026.12.17"));
+    assert(!isNewerReleaseVersion("v2026.12.17", "1.0.0"));
+    assert(isNewerReleaseVersion("1.1.0", "1.0.5"));
     assert(!isNewerReleaseVersion("v2026.12.17", ""));
 
     // Windows release asset matching avoids .sha256 and distinguishes installer vs zip.
@@ -91,18 +95,35 @@ int main() {
     assert(pickedSetup.has_value());
     assert(pickedSetup->name == "ThroneNext-Windows-x64-Setup.exe");
     assert(pickedSetup->isInstaller);
+    assert(selectWindowsSha256AssetUrl(setupOnly, pickedSetup->name) == "https://example.invalid/sha");
 
     const std::vector<ReleaseAssetCandidate> both{
         {"ThroneNext-Windows-x64-Setup.exe", "https://example.invalid/setup.exe", false},
         {"Throne-2026.12.17-windows64.zip", "https://example.invalid/app.zip", false},
+        {"Throne-2026.12.17-windows64.zip.sha256", "https://example.invalid/app.zip.sha256", false},
     };
     const auto pickedZip = selectWindowsReleaseAsset(both, "windows64", true);
     assert(pickedZip.has_value());
     assert(pickedZip->name == "Throne-2026.12.17-windows64.zip");
     assert(!pickedZip->isInstaller);
+    assert(selectWindowsSha256AssetUrl(both, pickedZip->name) == "https://example.invalid/app.zip.sha256");
+    assert(selectWindowsSha256AssetUrl(both, "missing.zip").empty());
 
     const auto pickedInstallerPref = selectWindowsReleaseAsset(both, "windows64", false);
     assert(pickedInstallerPref.has_value());
     assert(pickedInstallerPref->name == "ThroneNext-Windows-x64-Setup.exe");
     assert(pickedInstallerPref->isInstaller);
+
+    // SHA-256 checksum line parsing.
+    assert(parseSha256ChecksumLine("0DCCF024FE256FB2102ABCCDA927205D162D7E55EBEC56B666E1884CD6060A50 *Throne.zip\n")
+           == "0dccf024fe256fb2102abccda927205d162d7e55ebec56b666e1884cd6060a50");
+    assert(parseSha256ChecksumLine("  0dccf024fe256fb2102abccda927205d162d7e55ebec56b666e1884cd6060a50  ")
+           == "0dccf024fe256fb2102abccda927205d162d7e55ebec56b666e1884cd6060a50");
+    assert(parseSha256ChecksumLine("0dccf024fe256fb2102abccda927205d162d7e55ebec56b666e1884cd6060a50extra").empty());
+    assert(parseSha256ChecksumLine("not-a-hash").empty());
+
+    // Restart argument filtering keeps -appdata and removes one-shot relaunch flags.
+    const std::vector<std::string> rawArgs{"-tray", "-appdata", "D:\\Throne Next\\data", "-flag_restart_tun_on", "-debug"};
+    const auto keptArgs = filterRestartArguments(rawArgs);
+    assert((keptArgs == std::vector<std::string>{"-appdata", "D:\\Throne Next\\data", "-debug"}));
 }

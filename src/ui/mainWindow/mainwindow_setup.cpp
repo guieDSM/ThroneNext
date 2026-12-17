@@ -538,7 +538,18 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), ui(new Ui::MainWi
         m_autoSelectorDialog->raise();
         m_autoSelectorDialog->activateWindow();
     });
-    connect(ui->actionCheck_For_Update, &QAction::triggered, this, [=,this] { runOnNewThread([=,this] { CheckUpdate(); }); });
+    connect(ui->actionCheck_For_Update, &QAction::triggered, this, [=,this] { runOnNewThread([=,this] { CheckUpdate(true); }); });
+
+    ui->updateBanner->hide();
+    connect(ui->btn_update_now, &QPushButton::clicked, this, [this] { startPendingUpdateDownload(); });
+    connect(ui->btn_update_details, &QPushButton::clicked, this, [this] { showUpdateDetailsDialog(); });
+    connect(ui->btn_update_dismiss, &QToolButton::clicked, this, [this] {
+        if (!pendingUpdate.tag.isEmpty()) {
+            Configs::dataManager->settingsRepo->skipped_update_version = pendingUpdate.tag;
+            Configs::dataManager->settingsRepo->Save();
+        }
+        hideUpdateBanner();
+    });
 
     // setup connection UI
     setupConnectionList();
@@ -1313,6 +1324,16 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), ui(new Ui::MainWi
                 Configs::dataManager->settingsRepo->Save();
             },
             [] { UI_update_all_remote_routes(true); },
+        });
+        runner->Add({
+            tr("application updates"),
+            [] { return Configs::dataManager->settingsRepo->auto_check_update ? 720 : 0; },
+            [] { return Configs::dataManager->settingsRepo->update_last_check; },
+            [](qint64 t) {
+                Configs::dataManager->settingsRepo->update_last_check = t;
+                Configs::dataManager->settingsRepo->Save();
+            },
+            [this] { runOnNewThread([this] { CheckUpdate(false); }); },
         });
     }
 

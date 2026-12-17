@@ -822,6 +822,10 @@ Throne will restart to complete the restore.</source>
         <source>Select at least one part to restore.</source>
         <translation>Выберите хотя бы один раздел для восстановления.</translation>
     </message>
+    <message>
+        <source>Automatically check for updates</source>
+        <translation>Автоматически проверять обновления</translation>
+    </message>
 </context>
 <context>
     <name>DialogEditGroup</name>
@@ -4651,6 +4655,98 @@ Name: %1</source>
         <source>Disabled</source>
         <translation>Отключён</translation>
     </message>
+    <message>
+        <source>Update</source>
+        <translation>Обновить</translation>
+    </message>
+    <message>
+        <source>Details</source>
+        <translation>Подробнее</translation>
+    </message>
+    <message>
+        <source>Skip this version</source>
+        <translation>Пропустить эту версию</translation>
+    </message>
+    <message>
+        <source> (Pre-release)</source>
+        <translation> (Пре-релиз)</translation>
+    </message>
+    <message>
+        <source>New version available: %1%2</source>
+        <translation>Доступна новая версия: %1%2</translation>
+    </message>
+    <message>
+        <source>Installer package: %1</source>
+        <translation>Установщик: %1</translation>
+    </message>
+    <message>
+        <source>In-place update package: %1</source>
+        <translation>Пакет обновления на месте: %1</translation>
+    </message>
+    <message>
+        <source>Install update</source>
+        <translation>Установить обновление</translation>
+    </message>
+    <message>
+        <source>Update %1 is downloaded and verified (SHA-256). Close Throne Next, install it now, and restart?</source>
+        <translation>Обновление %1 скачано и проверено (SHA-256). Закрыть Throne Next, установить его и перезапустить?</translation>
+    </message>
+    <message>
+        <source>Could not launch downloaded installer.</source>
+        <translation>Не удалось запустить скачанный установщик.</translation>
+    </message>
+    <message>
+        <source>Downloading...</source>
+        <translation>Скачивание...</translation>
+    </message>
+    <message>
+        <source>Cannot start</source>
+        <translation>Не удаётся начать</translation>
+    </message>
+    <message>
+        <source>Last download request has not finished yet</source>
+        <translation>Предыдущая загрузка ещё не завершена</translation>
+    </message>
+    <message>
+        <source>Release is missing a SHA-256 checksum asset for %1.</source>
+        <translation>В релизе отсутствует файл контрольной суммы SHA-256 для %1.</translation>
+    </message>
+    <message>
+        <source>Failed to download SHA-256 checksum: %1</source>
+        <translation>Не удалось скачать контрольную сумму SHA-256: %1</translation>
+    </message>
+    <message>
+        <source>Invalid SHA-256 checksum file format.</source>
+        <translation>Неверный формат файла контрольной суммы SHA-256.</translation>
+    </message>
+    <message>
+        <source>SHA-256 verification failed for %1.</source>
+        <translation>Проверка SHA-256 не пройдена для %1.</translation>
+    </message>
+    <message>
+        <source>Failed to download update assets</source>
+        <translation>Не удалось скачать файлы обновления</translation>
+    </message>
+    <message>
+        <source>Update check is already in progress.</source>
+        <translation>Проверка обновлений уже выполняется.</translation>
+    </message>
+    <message>
+        <source>Background update check failed: %1</source>
+        <translation>Фоновая проверка обновлений не удалась: %1</translation>
+    </message>
+    <message>
+        <source>Throne Next Update</source>
+        <translation>Обновление Throne Next</translation>
+    </message>
+    <message>
+        <source>New version %1 is available. Open Throne Next to update.</source>
+        <translation>Доступна новая версия %1. Откройте Throne Next для обновления.</translation>
+    </message>
+    <message>
+        <source>application updates</source>
+        <translation>обновления приложения</translation>
+    </message>
 </context>
 <context>
     <name>ProfilesTableFilterHeader</name>
@@ -5333,6 +5429,42 @@ Release note:
     <message>
         <source>%1 of %2 checks failed</source>
         <translation>%1 из %2 проверок завершились неудачно</translation>
+    </message>
+    <message>
+        <source>Invalid destination path.</source>
+        <translation>Неверный путь назначения.</translation>
+    </message>
+    <message>
+        <source>Could not create destination directory.</source>
+        <translation>Не удалось создать каталог назначения.</translation>
+    </message>
+    <message>
+        <source>Could not write update manifest.</source>
+        <translation>Не удалось записать манифест обновления.</translation>
+    </message>
+    <message>
+        <source>Could not write updater script.</source>
+        <translation>Не удалось записать скрипт обновления.</translation>
+    </message>
+    <message>
+        <source>Could not start updater helper.</source>
+        <translation>Не удалось запустить помощник обновления.</translation>
+    </message>
+    <message>
+        <source>Administrator permission is required to update the application folder.</source>
+        <translation>Для обновления папки приложения требуются права администратора.</translation>
+    </message>
+    <message>
+        <source>Update found: %1
+%2
+
+Release note:
+%3</source>
+        <translation>Найдено обновление: %1
+%2
+
+Список изменений:
+%3</translation>
     </message>
 </context>
 <context>

@@ -261,6 +261,23 @@ private:
     ExitReason exit_reason = ExitReason::None;
     //
     QMutex mu_download_update;
+    QMutex mu_check_update;
+
+    struct PendingUpdateInfo {
+        QString tag;
+        QString version;
+        QString assetName;
+        QString downloadUrl;
+        QString sha256Url;
+        QString releaseUrl;
+        QString releaseNote;
+        bool isPreRelease = false;
+        bool isInstaller = false;
+        QString downloadedPackagePath;
+        QString downloadedSha256;
+    };
+    PendingUpdateInfo pendingUpdate;
+    QString notifiedUpdateTag;
     //
     QMutex connectionListMu;
     //
@@ -429,7 +446,15 @@ private:
 
     bool set_system_dns(bool set, bool save_set = true);
 
-    void CheckUpdate();
+    void CheckUpdate(bool manual = true);
+
+    void showUpdateBanner(const PendingUpdateInfo &info);
+
+    void hideUpdateBanner();
+
+    void showUpdateDetailsDialog();
+
+    void startPendingUpdateDownload();
 
     void setupConnectionList();
 

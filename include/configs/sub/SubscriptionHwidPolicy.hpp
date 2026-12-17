@@ -42,6 +42,7 @@ struct SubscriptionUserInfo {
 
 struct ParsedReleaseVersion {
     std::vector<int> core;
+    int epoch = 1;          // 0 = legacy calendar tag (YYYY.MM.DD), 1 = semantic version (MAJOR.MINOR.PATCH)
     int prereleaseType = 3; // 0 = alpha, 1 = beta, 2 = rc, 3 = stable
     int prereleaseNum = 0;
     bool valid = false;
@@ -322,6 +323,7 @@ inline ParsedReleaseVersion parseReleaseVersion(std::string_view raw) {
         pos = dot + 1;
     }
     if (parsed.core.size() < 3) return {};
+    parsed.epoch = parsed.core[0] >= 2000 ? 0 : 1;
 
     if (!prePart.empty()) {
         // Stop before any trailing OS/arch suffix like -windows64.zip if passed an asset name.
@@ -352,6 +354,10 @@ inline bool isNewerReleaseVersion(std::string_view candidateRaw, std::string_vie
     const auto candidate = parseReleaseVersion(candidateRaw);
     const auto current = parseReleaseVersion(currentRaw);
     if (!candidate.valid || !current.valid) return false;
+
+    if (candidate.epoch != current.epoch) {
+        return candidate.epoch > current.epoch;
+    }
 
     const std::size_t len = std::max(candidate.core.size(), current.core.size());
     for (std::size_t i = 0; i < len; ++i) {
@@ -408,6 +414,50 @@ inline std::optional<ReleaseAssetCandidate> selectWindowsReleaseAsset(
     if (preferZipForUpdater && zipMatch) return zipMatch;
     if (installerMatch) return installerMatch;
     return zipMatch;
+}
+
+inline std::string selectWindowsSha256AssetUrl(
+    const std::vector<ReleaseAssetCandidate>& assets,
+    std::string_view selectedAssetName) {
+    if (selectedAssetName.empty()) return {};
+    const std::string expectedName = std::string(selectedAssetName) + ".sha256";
+    for (const auto& asset : assets) {
+        if (!asset.downloadUrl.empty() && equalsIgnoreCaseAscii(asset.name, expectedName)) {
+            return asset.downloadUrl;
+        }
+    }
+    return {};
+}
+
+inline std::string parseSha256ChecksumLine(std::string_view raw) {
+    const std::string trimmed = trimAscii(raw);
+    if (trimmed.size() < 64) return {};
+    const std::string_view prefix(trimmed.data(), 64);
+    std::string out;
+    out.reserve(64);
+    for (unsigned char c : prefix) {
+        if (!std::isxdigit(c)) return {};
+        out.push_back(static_cast<char>(std::tolower(c)));
+    }
+    if (trimmed.size() > 64) {
+        const char next = trimmed[64];
+        if (!std::isspace(static_cast<unsigned char>(next)) && next != '*') {
+            return {};
+        }
+    }
+    return out;
+}
+
+inline std::vector<std::string> filterRestartArguments(const std::vector<std::string>& rawArgs) {
+    std::vector<std::string> out;
+    for (std::size_t i = 0; i < rawArgs.size(); ++i) {
+        const auto& arg = rawArgs[i];
+        if (arg == "-tray" || arg == "-flag_restart_tun_on" || arg == "-flag_restart_dns_set") {
+            continue;
+        }
+        out.push_back(arg);
+    }
+    return out;
 }
 
 } // namespace Subscription
