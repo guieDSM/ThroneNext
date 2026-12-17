@@ -47,8 +47,10 @@ func makePhysicalDialer(timeout time.Duration) *net.Dialer {
 		KeepAlive: 30 * time.Second,
 	}
 	if boxdns.DnsManagerInstance != nil && boxdns.DnsManagerInstance.Monitor != nil {
+		finder := control.NewDefaultInterfaceFinder()
+		_ = finder.Update()
 		dialer.Control = control.BindToInterfaceFunc(
-			boxdns.DnsManagerInstance.Monitor,
+			finder,
 			func(network, address string) (string, int, error) {
 				ifc := boxdns.DefaultInterface()
 				if ifc == nil {
@@ -78,7 +80,7 @@ func resolveDirectHostIPs(ctx context.Context, host string, physicalDialer *net.
 				Dial: func(rctx context.Context, network, _ string) (net.Conn, error) {
 					dCtx, cancel := context.WithTimeout(rctx, 3*time.Second)
 					defer cancel()
-					return physicalDialer.DialContext(dCtx, "udp", dnsAddr)
+					return physicalDialer.DialContext(dCtx, "udp4", dnsAddr)
 				},
 			}
 			lookupCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
@@ -158,14 +160,32 @@ func executeDirectHttpGet(ctx context.Context, req *gen.DirectHttpGetReq) *gen.D
 				return nil, resolveErr
 			}
 			var lastErr error
+			attemptTimeout := dialTimeout
+			if len(ips) > 1 && attemptTimeout > 5*time.Second {
+				attemptTimeout = 5 * time.Second
+			}
 			for _, ip := range ips {
+				dialNet := network
+				if ip.To4() != nil {
+					if dialNet == "tcp" {
+						dialNet = "tcp4"
+					} else if dialNet == "udp" {
+						dialNet = "udp4"
+					}
+				} else if dialNet == "tcp" {
+					dialNet = "tcp6"
+				} else if dialNet == "udp" {
+					dialNet = "udp6"
+				}
 				target := net.JoinHostPort(ip.String(), port)
+				attemptCtx, attemptCancel := context.WithTimeout(dctx, attemptTimeout)
 				var conn net.Conn
 				if ip.IsLoopback() || boxdns.DefaultInterface() == nil {
-					conn, lastErr = plainDialer.DialContext(dctx, network, target)
+					conn, lastErr = plainDialer.DialContext(attemptCtx, dialNet, target)
 				} else {
-					conn, lastErr = physicalDialer.DialContext(dctx, network, target)
+					conn, lastErr = physicalDialer.DialContext(attemptCtx, dialNet, target)
 				}
+				attemptCancel()
 				if lastErr == nil {
 					return conn, nil
 				}
