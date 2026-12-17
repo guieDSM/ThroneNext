@@ -1,4 +1,5 @@
 #include "include/global/DeviceDetailsHelper.hpp"
+#include "include/configs/sub/SubscriptionHwidPolicy.hpp"
 
 #include <QString>
 #include <QSysInfo>
@@ -15,11 +16,17 @@
 #endif
 
 #ifdef Q_OS_WIN
-static QString queryWmiProperty(const QString& wmiClass, const QString& property) {
-    HRESULT hres;
+struct ComInitGuard {
+    bool shouldUninit = false;
+    ~ComInitGuard() {
+        if (shouldUninit) CoUninitialize();
+    }
+};
 
-    hres = CoInitializeEx(0, COINIT_MULTITHREADED);
-    if (FAILED(hres)) return QString();
+static QString queryWmiProperty(const QString& wmiClass, const QString& property) {
+    HRESULT hres = CoInitializeEx(0, COINIT_MULTITHREADED);
+    if (FAILED(hres) && hres != RPC_E_CHANGED_MODE) return QString();
+    ComInitGuard comGuard{hres == S_OK || hres == S_FALSE};
 
     hres = CoInitializeSecurity(
         NULL, -1, NULL, NULL,
@@ -28,7 +35,6 @@ static QString queryWmiProperty(const QString& wmiClass, const QString& property
         NULL, EOAC_NONE, NULL
     );
     if (FAILED(hres) && hres != RPC_E_TOO_LATE) {
-        CoUninitialize();
         return QString();
     }
 
@@ -39,7 +45,6 @@ static QString queryWmiProperty(const QString& wmiClass, const QString& property
         IID_IWbemLocator, (LPVOID*)&pLoc
     );
     if (FAILED(hres)) {
-        CoUninitialize();
         return QString();
     }
 
@@ -52,7 +57,6 @@ static QString queryWmiProperty(const QString& wmiClass, const QString& property
     SysFreeString(bstrNamespace);
     if (FAILED(hres)) {
         pLoc->Release();
-        CoUninitialize();
         return QString();
     }
 
@@ -69,7 +73,6 @@ static QString queryWmiProperty(const QString& wmiClass, const QString& property
     if (FAILED(hres)) {
         pSvc->Release();
         pLoc->Release();
-        CoUninitialize();
         return QString();
     }
 
@@ -89,7 +92,6 @@ static QString queryWmiProperty(const QString& wmiClass, const QString& property
     if (FAILED(hres)) {
         pSvc->Release();
         pLoc->Release();
-        CoUninitialize();
         return QString();
     }
 
@@ -104,7 +106,7 @@ static QString queryWmiProperty(const QString& wmiClass, const QString& property
             VariantInit(&vtProp);
             hr = pclsObj->Get(property.toStdWString().c_str(), 0, &vtProp, 0, 0);
             if (SUCCEEDED(hr) && vtProp.vt == VT_BSTR) {
-                result = QString::fromWCharArray(vtProp.bstrVal);
+                result = QString::fromWCharArray(vtProp.bstrVal).trimmed();
             }
             VariantClear(&vtProp);
             pclsObj->Release();
@@ -114,7 +116,6 @@ static QString queryWmiProperty(const QString& wmiClass, const QString& property
 
     pSvc->Release();
     pLoc->Release();
-    CoUninitialize();
     return result;
 }
 
@@ -132,7 +133,7 @@ DeviceDetails GetDeviceDetails() {
         DeviceDetails d;
 
     #ifdef Q_OS_WIN
-        d.hwid = QSysInfo::machineUniqueId();
+        d.hwid = QString::fromUtf8(QSysInfo::machineUniqueId()).trimmed();
         if (d.hwid.isEmpty()) {
             auto productType = QSysInfo::productType().toUtf8();
             d.hwid = QString("%1-%2").arg(QSysInfo::machineHostName(), QString::fromUtf8(productType));
@@ -143,11 +144,13 @@ DeviceDetails GetDeviceDetails() {
         VersionInfo info;
         WinVersion::GetVersion(info);
         d.osVersion = QString("%1.%2.%3").arg(info.Major).arg(info.Minor).arg(info.BuildNum);
-        
-        auto wm = winModel();
-        auto wbb = winBaseBoard();
-        d.model = (wm == wbb) ? wm : wm + "/" + wbb;
-        if (d.hwid.isEmpty()) d.model = QSysInfo::prettyProductName();
+
+        const auto wm = winModel();
+        const auto wbb = winBaseBoard();
+        d.model = QString::fromStdString(Subscription::formatWindowsDeviceModel(
+            wm.toStdString(),
+            wbb.toStdString(),
+            QSysInfo::prettyProductName().toStdString()));
     #elif defined(Q_OS_LINUX)
         QString mid;
         QFile f1("/etc/machine-id");

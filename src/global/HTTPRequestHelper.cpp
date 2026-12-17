@@ -95,10 +95,15 @@ namespace Configs_network {
             }
 
             // Use custom values if provided, otherwise use default values
-            QString hwid = customParams.contains("hwid") ? customParams["hwid"] : details.hwid;
-            QString os = customParams.contains("os") ? customParams["os"] : details.os;
-            QString osVersion = customParams.contains("osversion") ? customParams["osversion"] : details.osVersion;
-            QString model = customParams.contains("model") ? customParams["model"] : details.model;
+            const auto cleanHeader = [](QString v) {
+                v.remove('\r');
+                v.remove('\n');
+                return v.trimmed();
+            };
+            QString hwid = cleanHeader(customParams.contains("hwid") ? customParams["hwid"] : details.hwid);
+            QString os = cleanHeader(customParams.contains("os") ? customParams["os"] : details.os);
+            QString osVersion = cleanHeader(customParams.contains("osversion") ? customParams["osversion"] : details.osVersion);
+            QString model = cleanHeader(customParams.contains("model") ? customParams["model"] : details.model);
 
             if (!hwid.isEmpty()) request.setRawHeader("x-hwid", hwid.toUtf8());
             if (!os.isEmpty()) request.setRawHeader("x-device-os", os.toUtf8());

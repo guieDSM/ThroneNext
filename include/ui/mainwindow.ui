@@ -423,11 +423,10 @@ QTabBar {
 }
 
 QTabBar::tab {
-    border: 1px solid #777777;
-
-    border-radius: 4px;
-    padding: 2px 4px;
-    margin-right: 1px;
+    border: 1px solid palette(mid);
+    border-radius: 6px;
+    padding: 4px 10px;
+    margin-right: 3px;
 }
 
 QTabBar::tab:selected {
@@ -536,11 +535,10 @@ QTabBar {
 }
 
 QTabBar::tab {
-    border: 1px solid #777777;
-
-    border-radius: 4px;
-    padding: 2px 4px;
-    margin-right: 1px;
+    border: 1px solid palette(mid);
+    border-radius: 6px;
+    padding: 4px 10px;
+    margin-right: 3px;
 }
 
 QTabBar::tab:selected {

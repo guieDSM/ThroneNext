@@ -190,6 +190,45 @@ QTabBar::tab:selected {
     border-bottom-color: #52A8FF;
 }
 
+QTabWidget#tabWidget QTabBar::tab, QTabWidget#stats_widget QTabBar::tab {
+    color: #9EB0C5;
+    background-color: #0E1621;
+    border: 1px solid #223043;
+    border-radius: 6px;
+    padding: 4px 11px;
+    margin-right: 4px;
+    margin-bottom: 2px;
+}
+
+QTabWidget#tabWidget QTabBar::tab:hover, QTabWidget#stats_widget QTabBar::tab:hover {
+    color: #E7EEF7;
+    background-color: #142131;
+    border-color: #344B67;
+}
+
+QTabWidget#tabWidget QTabBar::tab:selected, QTabWidget#stats_widget QTabBar::tab:selected {
+    color: #FFFFFF;
+    background-color: #16283D;
+    border: 1px solid #52A8FF;
+}
+
+QToolButton#toolButton_update_sub, QToolButton#toolButton_filter {
+    background-color: #111B28;
+    border: 1px solid #223043;
+    border-radius: 6px;
+    padding: 3px;
+}
+
+QToolButton#toolButton_update_sub:hover, QToolButton#toolButton_filter:hover {
+    background-color: #19293D;
+    border-color: #3D5B7E;
+}
+
+QToolButton#toolButton_filter:checked {
+    background-color: #214E7B;
+    border-color: #52A8FF;
+}
+
 QTableView, QTreeView, QListView, QAbstractItemView {
     color: #DCE6F2;
     background-color: #0E1621;

@@ -8,8 +8,26 @@
 
 #include "include/configs/sub/GroupUpdater.hpp"
 #include "include/database/GroupsRepo.h"
+#include "include/ui/group/GroupItem.h"
 #include "include/ui/group/dialog_edit_group.h"
 #include "include/ui/mainWindow/MainWindowInternal.h"
+
+namespace {
+    QString buildGroupTabTooltip(const std::shared_ptr<Configs::Group> &group) {
+        if (group == nullptr) return {};
+        QStringList lines;
+        if (!group->url.trimmed().isEmpty()) {
+            if (group->sub_last_update != 0) {
+                lines << QObject::tr("Last update: %1").arg(DisplayTime(group->sub_last_update, QLocale::ShortFormat));
+            }
+            const auto subInfo = ParseSubInfo(group->info);
+            if (!subInfo.isEmpty()) lines << subInfo;
+            if (group->sub_send_hwid > 0) lines << MainWindow::tr("HWID: Enabled");
+            else if (group->sub_send_hwid == 0) lines << MainWindow::tr("HWID: Disabled");
+        }
+        return lines.join("\n");
+    }
+}
 
 
 void MainWindow::on_tabWidget_currentChanged(int index) {
@@ -43,6 +61,7 @@ void MainWindow::show_group(int gid) {
     ui->tabWidget->widget(groupId2TabIndex(gid))->layout()->addWidget(ui->profilesTableView);
 
     refresh_proxy_list({}, true);
+    refreshSubscriptionUiState();
 
     // scroll_last_profile came from firstVisibleRow(), so it is a proxy row.
     const int rowCount = profilesFilterModel->rowCount();
@@ -82,6 +101,7 @@ void MainWindow::refresh_groups() {
             ui->tabWidget->addTab(widget2, group->name);
         }
         ui->tabWidget->tabBar()->setTabData(index, gid);
+        ui->tabWidget->tabBar()->setTabToolTip(index, buildGroupTabTooltip(group));
         index++;
     }
 
@@ -97,6 +117,28 @@ void MainWindow::refresh_groups() {
     }
 
     Configs::dataManager->settingsRepo->refreshing_group_list = false;
+    refreshSubscriptionUiState();
+}
+
+void MainWindow::refreshSubscriptionUiState() {
+    const auto group = Configs::dataManager->groupsRepo->CurrentGroup();
+    const bool hasSub = group != nullptr && !group->url.trimmed().isEmpty();
+    if (updateSubButton_ != nullptr) {
+        updateSubButton_->setVisible(hasSub);
+        updateSubButton_->setEnabled(hasSub && !mw_sub_updating);
+        if (hasSub) {
+            const auto details = buildGroupTabTooltip(group);
+            updateSubButton_->setToolTip(details.isEmpty()
+                                             ? tr("Update subscription")
+                                             : tr("Update subscription") + "\n\n" + details);
+        }
+    }
+    if (group != nullptr) {
+        const int idx = groupId2TabIndex(group->id);
+        if (idx >= 0) {
+            ui->tabWidget->tabBar()->setTabToolTip(idx, buildGroupTabTooltip(group));
+        }
+    }
 }
 
 void MainWindow::on_tabWidget_customContextMenuRequested(const QPoint &p) {
@@ -170,10 +212,14 @@ void MainWindow::on_tabWidget_customContextMenuRequested(const QPoint &p) {
         connect(menu.addAction(tr("Update subscription")), &QAction::triggered, this, [=,this]{
             const auto id = Configs::dataManager->groupsRepo->GetGroupsTabOrder()[clickedIndex];
             auto group = Configs::dataManager->groupsRepo->GetGroup(id);
-            if (group->url.isEmpty()) return;
+            if (group == nullptr || group->url.isEmpty()) return;
             if (mw_sub_updating) return;
             mw_sub_updating = true;
-            Subscription::groupUpdater->AsyncUpdate(group->url, group->id, [&] { mw_sub_updating = false; }, true);
+            refreshSubscriptionUiState();
+            Subscription::groupUpdater->AsyncUpdate(group->url, group->id, [this] {
+                mw_sub_updating = false;
+                refreshSubscriptionUiState();
+            }, true);
         });
     }
     menu.exec(ui->tabWidget->tabBar()->mapToGlobal(p));

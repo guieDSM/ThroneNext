@@ -11,6 +11,7 @@
 
 #include "include/database/GroupsRepo.h"
 #include "include/database/ProfilesRepo.h"
+#include "include/global/DeviceDetailsHelper.hpp"
 
 
 #define ADJUST_SIZE runOnThread([=,this] { adjustSize(); adjustPosition(mainwindow); }, this);
@@ -28,6 +29,19 @@ DialogEditGroup::DialogEditGroup(const std::shared_ptr<Configs::Group> &ent, QWi
     ui->auto_clear_unavailable->setChecked(ent->auto_clear_unavailable);
     ui->skip_auto_update->setChecked(ent->skip_auto_update);
     ui->url->setText(ent->url);
+    ui->sub_send_hwid->addItem(tr("Use global setting"), -1);
+    ui->sub_send_hwid->addItem(tr("Enabled for this subscription"), 1);
+    ui->sub_send_hwid->addItem(tr("Disabled for this subscription"), 0);
+    const int hwidIdx = ui->sub_send_hwid->findData(ent->sub_send_hwid);
+    ui->sub_send_hwid->setCurrentIndex(hwidIdx >= 0 ? hwidIdx : 0);
+    const auto details = GetDeviceDetails();
+    ui->sub_send_hwid->setToolTip(
+        tr("Controls whether HWID, OS, OS version, and device model headers are sent when updating this subscription.\n"
+           "HWID=%1\nOS=%2\nOS Version=%3\nModel=%4")
+            .arg(details.hwid.isEmpty() ? "N/A" : details.hwid,
+                 details.os.isEmpty() ? "N/A" : details.os,
+                 details.osVersion.isEmpty() ? "N/A" : details.osVersion,
+                 details.model.isEmpty() ? "N/A" : details.model));
     ui->type->setCurrentIndex(ent->url.isEmpty() ? 0 : 1);
     ui->type->currentIndexChanged(ui->type->currentIndex());
     ui->cat_share->setVisible(false);
@@ -217,8 +231,9 @@ void DialogEditGroup::accept() {
     }
     ent->name = ui->name->text();
     ent->auto_clear_unavailable = ui->auto_clear_unavailable->isChecked();
-    ent->url = ui->url->text();
+    ent->url = ui->url->text().trimmed();
     ent->skip_auto_update = ui->skip_auto_update->isChecked();
+    ent->sub_send_hwid = ui->sub_send_hwid->currentData().toInt();
     ent->front_proxy_id = resolve_proxy_selection(ui->front_proxy, CACHE.front_proxy);
     ent->landing_proxy_id = resolve_proxy_selection(ui->landing_proxy, LANDING.landing_proxy);
     QDialog::accept();

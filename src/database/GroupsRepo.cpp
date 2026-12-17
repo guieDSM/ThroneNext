@@ -37,13 +37,16 @@ namespace Configs {
                 traffic_sort_by INTEGER NOT NULL DEFAULT 0,
                 test_items_to_show INTEGER NOT NULL DEFAULT 0,
                 type_sort_by INTEGER NOT NULL DEFAULT 0,
+                sub_send_hwid INTEGER NOT NULL DEFAULT -1,
                 created_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now')),
                 updated_at INTEGER NOT NULL DEFAULT (strftime('%s', 'now'))
             )
         )");
-        // Migrate existing databases created before type_sort_by was added.
+        // Migrate existing databases created before type_sort_by / sub_send_hwid were added.
         if (!groupsColumnExists("type_sort_by"))
             db.exec("ALTER TABLE groups ADD COLUMN type_sort_by INTEGER NOT NULL DEFAULT 0");
+        if (!groupsColumnExists("sub_send_hwid"))
+            db.exec("ALTER TABLE groups ADD COLUMN sub_send_hwid INTEGER NOT NULL DEFAULT -1");
 
         // Create groups_order table to store UI tab order
         db.exec(R"(
@@ -83,6 +86,7 @@ namespace Configs {
         json["traffic_sort_by"] = static_cast<int>(group->traffic_sort_by);
         json["type_sort_by"] = static_cast<int>(group->type_sort_by);
         json["test_items_to_show"] = static_cast<int>(group->test_items_to_show);
+        json["sub_send_hwid"] = group->sub_send_hwid;
 
         return json;
     }
@@ -107,6 +111,7 @@ namespace Configs {
         group->traffic_sort_by = static_cast<trafficBy>(json["traffic_sort_by"].toInt(0));
         group->type_sort_by = static_cast<typeBy>(json["type_sort_by"].toInt(0));
         group->test_items_to_show = static_cast<testShowItems>(json["test_items_to_show"].toInt(0));
+        group->sub_send_hwid = json["sub_send_hwid"].toInt(-1);
 
         // Older refreshes could persist a profile id more than once. Repair the
         // in-memory representation at the database boundary so every caller sees
@@ -140,8 +145,8 @@ namespace Configs {
             (id, archive, skip_auto_update, auto_clear_unavailable, name, url, info, sub_last_update,
              front_proxy_id, landing_proxy_id,
              column_width_json, profiles_json, scroll_last_profile, test_sort_by, traffic_sort_by, test_items_to_show,
-             type_sort_by)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+             type_sort_by, sub_send_hwid)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 archive = excluded.archive, skip_auto_update = excluded.skip_auto_update,
                 auto_clear_unavailable = excluded.auto_clear_unavailable, name = excluded.name,
@@ -151,6 +156,7 @@ namespace Configs {
                 scroll_last_profile = excluded.scroll_last_profile, test_sort_by = excluded.test_sort_by,
                 traffic_sort_by = excluded.traffic_sort_by, test_items_to_show = excluded.test_items_to_show,
                 type_sort_by = excluded.type_sort_by,
+                sub_send_hwid = excluded.sub_send_hwid,
                 updated_at = strftime('%s', 'now')
         )",
             id,
@@ -169,7 +175,8 @@ namespace Configs {
             static_cast<int>(group->test_sort_by),
             static_cast<int>(group->traffic_sort_by),
             static_cast<int>(group->test_items_to_show),
-            static_cast<int>(group->type_sort_by)
+            static_cast<int>(group->type_sort_by),
+            group->sub_send_hwid
         );
     }
 
@@ -178,7 +185,7 @@ namespace Configs {
             SELECT id, archive, skip_auto_update, auto_clear_unavailable, name, url, info, sub_last_update,
                    front_proxy_id, landing_proxy_id,
                    column_width_json, profiles_json, scroll_last_profile, test_sort_by, traffic_sort_by, test_items_to_show,
-                   type_sort_by
+                   type_sort_by, sub_send_hwid
             FROM groups WHERE id = ?
         )", id);
         if (!query || !query->executeStep()) {
@@ -219,6 +226,7 @@ namespace Configs {
         json["traffic_sort_by"] = query->getColumn(14).getInt();
         json["test_items_to_show"] = query->getColumn(15).getInt();
         json["type_sort_by"] = query->getColumn(16).getInt();
+        json["sub_send_hwid"] = query->getColumn(17).getInt();
 
         auto group = groupFromJson(json);
         // Refreshes used to map several identical servers onto one id, leaving

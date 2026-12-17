@@ -102,36 +102,38 @@ QString DataViewHtmlGenerator::downloadSectionHtml() {
     auto progressText = getProgressBar(download_.report.downloadedSize, download_.report.totalSize);
     const QString stat =
         ReadableSize(download_.report.downloadedSize) + "/" + ReadableSize(download_.report.totalSize);
-    return QString("<p style='text-align:center;margin:0;'>Downloading %1: %2 %3</p>")
-        .arg(download_.report.fileName, stat, progressText);
+    return QString("<p style='text-align:center;margin:0;'>%1</p>")
+        .arg(QObject::tr("Downloading %1: %2 %3").arg(download_.report.fileName, stat, progressText).toHtmlEscaped());
 }
 
 QString DataViewHtmlGenerator::speedtestSectionHtml() {
     if (speedtest_.kind == SpeedtestPanelState::Kind::Speed) {
-        auto firstLine = QStringLiteral("Running Speedtest: %1").arg(speedtest_.profileName);
+        auto firstLine = QObject::tr("Running Speedtest: %1").arg(speedtest_.profileName);
         if (speedtest_.totalProfiles > 1) {
             firstLine += QString(" (%1 / %2)").arg(Int2String(testProgress.load()), Int2String(speedtest_.totalProfiles));
         }
-        if (speedtest_.serverName.isEmpty()) return QString("<p style='text-align:center;margin:0;'>%1</p>").arg(firstLine);
+        if (speedtest_.serverName.isEmpty()) return QString("<p style='text-align:center;margin:0;'>%1</p>").arg(firstLine.toHtmlEscaped());
         return QString(
            "<p style='text-align:center;margin:0;'>%1</p>"
            "<div style='text-align: center;'>"
-           "<span style='color: #3299FF;'>Dl↓ %2</span>  "
-           "<span style='color: #86C43F;'>Ul↑ %3</span>"
+           "<span style='color: #3299FF;'>%2</span>  "
+           "<span style='color: #86C43F;'>%3</span>"
            "</div>"
-           "<p style='text-align:center;margin:0;'>Server: %4%5, %6</p>")
-            .arg(firstLine, speedtest_.dlSpeed, speedtest_.ulSpeed, speedtest_.serverCountryFlag, speedtest_.serverCountry,
-                speedtest_.serverName);
+           "<p style='text-align:center;margin:0;'>%4</p>")
+            .arg(firstLine.toHtmlEscaped(),
+                 QObject::tr("Dl↓ %1").arg(speedtest_.dlSpeed).toHtmlEscaped(),
+                 QObject::tr("Ul↑ %1").arg(speedtest_.ulSpeed).toHtmlEscaped(),
+                 QObject::tr("Server: %1%2, %3").arg(speedtest_.serverCountryFlag, speedtest_.serverCountry, speedtest_.serverName).toHtmlEscaped());
     } else {
         QString res;
-        auto content = QString("Running Country Test");
+        auto content = QObject::tr("Running Country Test");
         if (speedtest_.totalProfiles > 1) {
             auto progress = getProgressBar(testProgress.load(), speedtest_.totalProfiles);
             progress += QString(" ") + Int2String(100 * testProgress.load() / speedtest_.totalProfiles) + "%";
             res = QString("<p style='text-align:center;margin:0;'>%1</p>").arg(progress);
             content += QString(" (%1 / %2)").arg(Int2String(testProgress.load()), Int2String(speedtest_.totalProfiles));
         }
-        res += QString("<p style='text-align:center;margin:0;'>%1</p>").arg(content);
+        res += QString("<p style='text-align:center;margin:0;'>%1</p>").arg(content.toHtmlEscaped());
         return res;
     }
 }
@@ -139,13 +141,13 @@ QString DataViewHtmlGenerator::speedtestSectionHtml() {
 QString DataViewHtmlGenerator::latencyTestSectionHtml() {
     QString res;
     auto content =
-        latencyTest_.kind == LatencyTestPanelState::Kind::Url ? QString("Running URL test") : QString("Running IP test");
+        latencyTest_.kind == LatencyTestPanelState::Kind::Url ? QObject::tr("Running URL test") : QObject::tr("Running IP test");
     if (latencyTest_.totalProfiles > 1) {
         auto progress = getProgressBar(testProgress.load(), latencyTest_.totalProfiles);
         progress += QString(" ") + Int2String(100 * testProgress.load() / latencyTest_.totalProfiles) + "%";
         res = QString("<p style='text-align:center;margin:0;'>%1</p>").arg(progress);
         content += QString(" (%1 / %2)").arg(Int2String(testProgress.load()), Int2String(latencyTest_.totalProfiles));
     }
-    res += QString("<p style='text-align:center;margin:0;'>%1</p>").arg(content);
+    res += QString("<p style='text-align:center;margin:0;'>%1</p>").arg(content.toHtmlEscaped());
     return res;
 }

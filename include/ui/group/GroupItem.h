@@ -12,6 +12,8 @@ namespace Ui {
 }
 QT_END_NAMESPACE
 
+QString ParseSubInfo(const QString &info);
+
 class GroupItem : public QWidget {
     Q_OBJECT
 

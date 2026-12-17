@@ -4727,7 +4727,7 @@ How to update?</source>
         <translation>请求订阅 %1 时出错: %2</translation>
     </message>
     <message>
-        <source>Subscription request fininshed: %1</source>
+        <source>Subscription request finished: %1</source>
         <translation>完成了订阅请求: %1</translation>
     </message>
     <message>

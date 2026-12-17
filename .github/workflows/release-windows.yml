@@ -1,0 +1,219 @@
+name: Release Windows x64
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v2026.12.17)"
+        required: true
+      version:
+        description: "App version for NKR_VERSION (e.g. 2026.12.17)"
+        required: true
+      publish:
+        description: "r = publish release, p = prerelease, none = build artifacts only"
+        required: true
+        default: "r"
+        type: choice
+        options:
+          - r
+          - p
+          - none
+
+permissions:
+  contents: read
+
+jobs:
+  core:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4.3.1
+      - uses: actions/setup-go@v6.5.0
+        with:
+          go-version: '1.26.5'
+          cache-dependency-path: core/server/go.sum
+      - uses: arduino/setup-protoc@v3
+        with:
+          version: '31.1'
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Generate Go RPC bindings
+        shell: bash
+        run: |
+          go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.11
+          go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@v1.6.2
+          cd core/server/gen
+          protoc -I . --go_out=. --go-grpc_out=. libcore.proto
+      - name: Test Go core
+        working-directory: core/server
+        shell: pwsh
+        run: |
+          $packages = go list ./... | Where-Object { $_ -ne 'ThroneCore/internal/boxdns/winipcfg' }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          go test $packages
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          go test -run '^$' ./internal/boxdns/winipcfg
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build Windows core
+        shell: bash
+        run: |
+          export DEST="$GITHUB_WORKSPACE/deployment/windows-amd64"
+          GOOS=windows GOARCH=amd64 ./script/build_go.sh
+      - uses: actions/upload-artifact@v7.0.1
+        with:
+          name: ThroneCore-release-windows-amd64
+          path: deployment/windows-amd64/
+          if-no-files-found: error
+
+  release:
+    needs: core
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4.3.1
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+      - uses: actions/cache@v6.1.0
+        id: qt-cache
+        with:
+          path: |
+            qt.7z
+            openssl.7z
+          key: WinQt-6.11.1-x64
+      - name: Download Qt and OpenSSL
+        if: steps.qt-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          curl -fL -o qt.7z https://github.com/throneproj/buildqt/releases/download/Qt_6.11.1/Qt_6.11.1_x64.7z
+          curl -fL -o openssl.7z https://github.com/throneproj/env_windows_legacy/releases/download/latest/openssl_x64.7z
+      - name: Configure, build, and test client
+        shell: bash
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          7z x qt.7z
+          7z x openssl.7z
+          export CMAKE_PREFIX_PATH="$PWD/Qt/lib/cmake"
+          export OPENSSL_ROOT_DIR="$PWD/openssl"
+          mkdir build
+          cd build
+          curl -fLso srslist.h https://raw.githubusercontent.com/throneproj/routeprofiles/rule-set/srslist.h
+          cmake -GNinja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DTHRONE_BUILD_DEV_TESTS=ON ..
+          cmake --build . --target Throne throne_asset_path_policy_test throne_subscription_hwid_policy_test throne_subscription_refresh_policy_test throne_xhttp_validation_policy_test throne_route_decision_policy_test throne_safe_canary_policy_test throne_system_proxy_ownership_policy_test throne_diagnostic_log_policy_test throne_ruleset_policy_test throne_subscription_json_test throne_dns_address_policy_test throne_simple_route_input_policy_test --parallel 4
+          ctest --output-on-failure -R '^throne_(asset_path_policy|subscription_hwid_policy|subscription_refresh_policy|xhttp_validation_policy|route_decision_policy|safe_canary_policy|system_proxy_ownership_policy|diagnostic_log_policy|ruleset_policy|subscription_json|dns_address_policy|simple_route_input_policy)_test$'
+      - uses: actions/download-artifact@v8.0.1
+        with:
+          name: ThroneCore-release-windows-amd64
+          path: deployment/windows-amd64
+      - name: Stage runtime, verify PE dependencies, and build installer + zip
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $stage = Join-Path $PWD 'deployment\windows-amd64'
+          Copy-Item -LiteralPath 'build\Throne.exe' -Destination (Join-Path $stage 'Throne.exe')
+
+          $dependencies = & dumpbin /dependents (Join-Path $stage 'Throne.exe') | Out-String
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if ($dependencies -match 'Qt6\w*\.dll') { throw 'Client unexpectedly requires dynamic Qt libraries' }
+
+          foreach ($required in @('Throne.exe', 'ThroneCore.exe', 'libcronet.dll', 'updater.exe')) {
+            if (-not (Test-Path -LiteralPath (Join-Path $stage $required))) {
+              throw "Missing packaged runtime file: $required"
+            }
+          }
+
+          $makensis = (Get-Command makensis.exe -ErrorAction SilentlyContinue).Source
+          if (-not $makensis -and (Test-Path 'C:\Program Files (x86)\NSIS\makensis.exe')) {
+            $makensis = 'C:\Program Files (x86)\NSIS\makensis.exe'
+          }
+          if (-not $makensis) {
+            choco install nsis -y --no-progress
+            $makensis = 'C:\Program Files (x86)\NSIS\makensis.exe'
+          }
+          if (-not (Test-Path -LiteralPath $makensis)) {
+            throw 'makensis.exe not found'
+          }
+
+          $generated = Join-Path $PWD 'build\package\generated'
+          New-Item -ItemType Directory -Path $generated -Force | Out-Null
+          $files = @(Get-ChildItem -LiteralPath $stage -Recurse -File | Sort-Object FullName)
+          $installLines = @()
+          $uninstallLines = @()
+          $dirs = New-Object 'System.Collections.Generic.HashSet[string]'
+          foreach ($file in $files) {
+            $rel = $file.FullName.Substring($stage.Length + 1)
+            if ($rel -match '(?i)(^|\\)(config|data|logs|profiles|secrets)(\\|$)' -or $rel -match '(?i)\.(db|sqlite|sqlite3|log|json|pem|key|p12|pfx|bak)$') {
+              throw "Private or mutable data found in package: $rel"
+            }
+            $relativeDir = [IO.Path]::GetDirectoryName($rel)
+            $targetDir = if ($relativeDir) { "`$INSTDIR\$relativeDir" } else { '$INSTDIR' }
+            $installLines += "SetOutPath `"$targetDir`""
+            $installLines += "File `"$($file.FullName)`""
+            $uninstallLines += "Delete `"`$INSTDIR\$rel`""
+            if ($relativeDir) { [void] $dirs.Add($relativeDir) }
+          }
+          foreach ($dir in ($dirs | Sort-Object Length -Descending)) { $uninstallLines += "RMDir `"`$INSTDIR\$dir`"" }
+          $installInclude = Join-Path $generated 'install-files.nsh'
+          $uninstallInclude = Join-Path $generated 'uninstall-files.nsh'
+          [IO.File]::WriteAllLines($installInclude, $installLines)
+          [IO.File]::WriteAllLines($uninstallInclude, $uninstallLines)
+
+          $releaseOut = Join-Path $PWD 'release-out'
+          New-Item -ItemType Directory -Path $releaseOut -Force | Out-Null
+          $setupExe = Join-Path $releaseOut 'ThroneNext-Windows-x64-Setup.exe'
+          & $makensis "/DSOURCE_DIR=$PWD" "/DOUTPUT_FILE=$setupExe" "/DINSTALL_FILES=$installInclude" "/DUNINSTALL_FILES=$uninstallInclude" (Join-Path $PWD 'packaging\windows\ThroneNext.nsi')
+          if ($LASTEXITCODE -ne 0) { throw "makensis failed: $LASTEXITCODE" }
+
+          $zipStageRoot = Join-Path $PWD 'build\package\zip'
+          $zipAppDir = Join-Path $zipStageRoot 'Throne'
+          New-Item -ItemType Directory -Path $zipAppDir -Force | Out-Null
+          Copy-Item -Path (Join-Path $stage '*') -Destination $zipAppDir -Recurse
+          $zipName = "Throne-${{ inputs.version }}-windows64.zip"
+          $zipPath = Join-Path $releaseOut $zipName
+          Compress-Archive -Path $zipAppDir -DestinationPath $zipPath -CompressionLevel Optimal
+
+          foreach ($artifact in @($setupExe, $zipPath)) {
+            $hash = Get-FileHash -LiteralPath $artifact -Algorithm SHA256
+            $name = [IO.Path]::GetFileName($artifact)
+            Set-Content -LiteralPath ($artifact + '.sha256') -Encoding ascii -Value "$($hash.Hash.ToLowerInvariant()) *$name"
+          }
+      - uses: actions/upload-artifact@v7.0.1
+        with:
+          name: ThroneNext-release-${{ inputs.tag }}-windows-amd64
+          path: release-out/
+          if-no-files-found: error
+      - name: Publish GitHub Release
+        if: inputs.publish == 'r' || inputs.publish == 'p'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = '${{ inputs.tag }}'
+          $version = '${{ inputs.version }}'
+          $prereleaseArg = if ('${{ inputs.publish }}' -eq 'p') { '--prerelease' } else { '' }
+          $notesLines = @(
+            "Windows 10/11 x64 release built from commit ``$($env:GITHUB_SHA.Substring(0, 7))`` (version ``$version``).",
+            "",
+            "### Highlights",
+            "- **Per-subscription HWID & Remnawave support**: detects ``X-Hwid-Not-Supported`` / HWID placeholder responses, offers to enable HWID sending for that subscription and retry automatically, and lets you configure HWID per group in **Edit Group -> Subscription**.",
+            "- **Subscription metadata & fixes**: applies ``Profile-Title`` on initial import, fixes ``Subscription-Userinfo`` unlimited expiry (shows ``∞`` instead of ``1970``), fixes Windows COM/WMI model reporting in ``GetDeviceDetails()``, and improves error diagnostics.",
+            "- **UI & Updater fixes**: adds a one-click refresh button in the group tab corner, improves tab styling in Aurora Dark, finishes Russian localization for status messages, and points Check For Update to ``guieDSM/ThroneNext``."
+          )
+          $notesFile = Join-Path $env:RUNNER_TEMP 'release-notes.md'
+          Set-Content -LiteralPath $notesFile -Encoding utf8 -Value ($notesLines -join "`n")
+          $assets = Get-ChildItem -LiteralPath 'release-out' -File | ForEach-Object { $_.FullName }
+          $exists = $false
+          gh release view $tag --repo $env:GITHUB_REPOSITORY *> $null
+          if ($LASTEXITCODE -eq 0) { $exists = $true }
+          if ($exists) {
+            gh release upload $tag @assets --clobber --repo $env:GITHUB_REPOSITORY
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            gh release edit $tag --title "Throne Next Windows x64 ($version)" --notes-file $notesFile --repo $env:GITHUB_REPOSITORY
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } else {
+            $ghArgs = @('release', 'create', $tag) + $assets + @('--title', "Throne Next Windows x64 ($version)", '--notes-file', $notesFile, '--target', $env:GITHUB_SHA, '--repo', $env:GITHUB_REPOSITORY)
+            if ($prereleaseArg) { $ghArgs += $prereleaseArg }
+            & gh @ghArgs
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }

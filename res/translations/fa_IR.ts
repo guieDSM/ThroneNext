@@ -42,7 +42,7 @@ How to update?</source>
         <translation type="unfinished">خطای درخواست اشتراک %1: %2</translation>
     </message>
     <message>
-        <source>Subscription request fininshed: %1</source>
+        <source>Subscription request finished: %1</source>
         <translation type="unfinished">درخواست اشتراک به پایان رسید: %1</translation>
     </message>
     <message>

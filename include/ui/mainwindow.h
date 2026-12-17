@@ -96,6 +96,8 @@ public:
 
     void refresh_groups();
 
+    void refreshSubscriptionUiState();
+
     void refresh_status(const QString &traffic_update = "");
 
     void update_traffic_graph(int proxyDl, int proxyUp, int directDl, int directUp);
@@ -211,6 +213,7 @@ private slots:
 private:
     Ui::MainWindow *ui;
     QToolButton *quickRouteButton_ = nullptr;
+    QToolButton *updateSubButton_ = nullptr;
     QElapsedTimer sinceWindowDeactivated;
     ProfilesTableModel *profilesTableModel = nullptr;
 

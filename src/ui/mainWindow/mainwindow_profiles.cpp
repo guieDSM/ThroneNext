@@ -368,10 +368,14 @@ void MainWindow::on_menu_select_all_triggered() {
 
 void MainWindow::on_menu_update_subscription_triggered() {
     auto group = Configs::dataManager->groupsRepo->CurrentGroup();
-    if (group->url.isEmpty()) return;
+    if (group == nullptr || group->url.trimmed().isEmpty()) return;
     if (mw_sub_updating) return;
     mw_sub_updating = true;
-    Subscription::groupUpdater->AsyncUpdate(group->url, group->id, [&] { mw_sub_updating = false; }, true);
+    refreshSubscriptionUiState();
+    Subscription::groupUpdater->AsyncUpdate(group->url, group->id, [this] {
+        mw_sub_updating = false;
+        refreshSubscriptionUiState();
+    }, true);
 }
 
 void MainWindow::on_menu_remove_unavailable_triggered() {

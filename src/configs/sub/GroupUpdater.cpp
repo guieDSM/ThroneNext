@@ -2,11 +2,13 @@
 #include "include/global/HTTPRequestHelper.hpp"
 
 #include "include/configs/sub/GroupUpdater.hpp"
+#include "include/configs/sub/SubscriptionHwidPolicy.hpp"
 #include "include/configs/sub/SubscriptionJson.hpp"
 #include "include/configs/sub/SubscriptionRefreshPolicy.hpp"
 #include "include/configs/sub/clash.hpp"
 
 #include <QInputDialog>
+#include <QMessageBox>
 #include <QUrlQuery>
 #include <QJsonDocument>
 #include <QHash>
@@ -768,6 +770,72 @@ namespace Subscription {
         }
     }
 
+    namespace {
+        std::vector<Subscription::HeaderPair> toHeaderPairs(const QList<QPair<QByteArray, QByteArray>>& headers) {
+            std::vector<Subscription::HeaderPair> out;
+            out.reserve(headers.size());
+            for (const auto& pair : headers) {
+                out.push_back({pair.first.toStdString(), pair.second.toStdString()});
+            }
+            return out;
+        }
+
+        HTTPResponse fetchSubscriptionWithRetry(const QString& url,
+                                                bool sendHwid,
+                                                const QString& groupName,
+                                                const Configs::SettingsRepo& settings,
+                                                QString& combinedError) {
+            auto resp = NetworkRequestHelper::HttpGet(url, sendHwid);
+            const auto networkError = resp.networkError;
+            const bool retryable = networkError == QNetworkReply::TimeoutError
+                || networkError == QNetworkReply::ProxyTimeoutError
+                || networkError == QNetworkReply::ProxyConnectionRefusedError
+                || networkError == QNetworkReply::TemporaryNetworkFailureError
+                || networkError == QNetworkReply::RemoteHostClosedError;
+            if (retryable) {
+                const bool implicitProxy = !settings.net_use_proxy
+                    && settings.spmode_system_proxy && settings.started_id >= 0;
+                if (implicitProxy) {
+                    const QString proxyError = resp.error;
+                    MW_show_log(QObject::tr("Subscription %1 failed through the local proxy; trying without it.")
+                                    .arg(groupName));
+                    resp = NetworkRequestHelper::HttpGet(url, sendHwid, false, true, true);
+                    if (!resp.error.isEmpty()) {
+                        combinedError = QObject::tr("Local proxy: %1; without local proxy: %2")
+                                            .arg(proxyError, resp.error);
+                    }
+                } else {
+                    MW_show_log(QObject::tr("Subscription %1 request failed; retrying once.").arg(groupName));
+                    resp = NetworkRequestHelper::HttpGet(url, sendHwid);
+                }
+            }
+            return resp;
+        }
+
+        bool looksLikeHwidPlaceholder(const RawUpdater& updater) {
+            if (updater.updated_order.size() != 1) return false;
+            const auto& ent = updater.updated_order.first();
+            if (!ent || !ent->outbound) return false;
+            return ent->outbound->server == "0.0.0.0" && ent->outbound->server_port <= 1;
+        }
+
+        QString buildHwidRejectedReason(const Subscription::HwidResponseMeta& meta) {
+            QStringList parts;
+            parts << QObject::tr("The subscription server rejected this client (X-Hwid-Not-Supported).");
+            if (meta.hwidLimit) {
+                parts << QObject::tr("The account HWID device limit may be active or reached.");
+            }
+            parts << QObject::tr("If the provider restricts client apps, check Settings -> Subscription -> User Agent.");
+            if (!meta.announce.empty()) {
+                parts << QObject::tr("Server notice: %1").arg(QString::fromStdString(meta.announce));
+            }
+            if (!meta.supportUrl.empty()) {
+                parts << QObject::tr("Support: %1").arg(QString::fromStdString(meta.supportUrl));
+            }
+            return parts.join("\n");
+        }
+    }
+
     // 在新的 thread 运行
     void GroupUpdater::AsyncUpdate(const QString &str, int _sub_gid, const std::function<void()> &finish, bool showDiff, bool background) {
         auto content = str.trimmed();
@@ -796,14 +864,14 @@ namespace Subscription {
             auto gid = _sub_gid;
             if (createNewGroup) {
                 auto group = Configs::GroupsRepo::NewGroup();
-                group->name = QUrl(str).host();
-                group->url = str;
+                group->name = QUrl(content).host();
+                group->url = content;
                 Configs::dataManager->groupsRepo->AddGroup(group);
                 gid = group->id;
                 MW_dialog_message(MwMessage::SubscriptionNewGroup, {});
             }
             try {
-                Update(str, gid, asURL, showDiff, background);
+                Update(content, gid, asURL, showDiff, background);
             } catch (const std::exception &) {
                 MW_show_log(QObject::tr("Subscription update failed; it will be retried later."));
                 if (showDiff && !background) {
@@ -918,35 +986,61 @@ namespace Subscription {
         };
 
         // 网络请求
+        HwidResponseMeta responseMeta;
+        bool sendHwid = false;
+        QString requestUrl;
+        const auto confirmAndPersistHwid = [&](const QString &promptText) -> bool {
+            if (background) {
+                reportFailure(QObject::tr("Subscription requires HWID sending. Enable HWID in group settings and update manually."));
+                return false;
+            }
+            bool enableAndRetry = false;
+            runOnUiThread([&] {
+                if (Configs::dataManager->settingsRepo->prepare_exit) return;
+                enableAndRetry = QMessageBox::question(GetMessageBoxParent(), QObject::tr("HWID required"), promptText) == QMessageBox::Yes;
+            }, true);
+            if (!enableAndRetry) {
+                reportFailure(QObject::tr("HWID sending is disabled and the subscription server requires it."));
+                return false;
+            }
+            if (group != nullptr) {
+                group->sub_send_hwid = 1;
+                Configs::dataManager->groupsRepo->Save(group);
+            } else {
+                Configs::dataManager->settingsRepo->sub_send_hwid = true;
+                Configs::dataManager->settingsRepo->Save();
+            }
+            sendHwid = true;
+            return true;
+        };
+
         if (asURL) {
+            requestUrl = content;
             MW_show_log(">>>>>>>> " + QObject::tr("Requesting subscription: %1").arg(groupName));
 
             const auto &settings = *Configs::dataManager->settingsRepo;
-            auto resp = NetworkRequestHelper::HttpGet(content, settings.sub_send_hwid);
+            sendHwid = resolveGroupHwidEnabled(group ? group->sub_send_hwid : -1, settings.sub_send_hwid);
             QString combinedError;
-            const auto networkError = resp.networkError;
-            const bool retryable = networkError == QNetworkReply::TimeoutError
-                || networkError == QNetworkReply::ProxyTimeoutError
-                || networkError == QNetworkReply::ProxyConnectionRefusedError
-                || networkError == QNetworkReply::TemporaryNetworkFailureError
-                || networkError == QNetworkReply::RemoteHostClosedError;
-            if (retryable) {
-                const bool implicitProxy = !settings.net_use_proxy
-                    && settings.spmode_system_proxy && settings.started_id >= 0;
-                if (implicitProxy) {
-                    const QString proxyError = resp.error;
-                    MW_show_log(QObject::tr("Subscription %1 failed through the local proxy; trying without it.")
-                                    .arg(groupName));
-                    resp = NetworkRequestHelper::HttpGet(content, settings.sub_send_hwid, false, true, true);
-                    if (!resp.error.isEmpty()) {
-                        combinedError = QObject::tr("Local proxy: %1; without local proxy: %2")
-                                            .arg(proxyError, resp.error);
-                    }
-                } else {
-                    MW_show_log(QObject::tr("Subscription %1 request failed; retrying once.").arg(groupName));
-                    resp = NetworkRequestHelper::HttpGet(content, settings.sub_send_hwid);
+            auto resp = fetchSubscriptionWithRetry(requestUrl, sendHwid, groupName, settings, combinedError);
+            responseMeta = inspectHwidResponse(toHeaderPairs(resp.header));
+
+            if (responseMeta.hwidNotSupported) {
+                if (!sendHwid) {
+                    const auto prompt = QObject::tr(
+                        "The subscription \"%1\" rejected this client because HWID sending is disabled.\n\n"
+                        "Enable sending HWID (device ID, OS, and model) for this subscription and retry?")
+                                            .arg(groupName);
+                    if (!confirmAndPersistHwid(prompt)) return;
+                    combinedError.clear();
+                    resp = fetchSubscriptionWithRetry(requestUrl, true, groupName, settings, combinedError);
+                    responseMeta = inspectHwidResponse(toHeaderPairs(resp.header));
+                }
+                if (responseMeta.hwidNotSupported) {
+                    reportFailure(buildHwidRejectedReason(responseMeta));
+                    return;
                 }
             }
+
             if (!resp.error.isEmpty()) {
                 reportFailure(combinedError.isEmpty() ? resp.error : combinedError);
                 return;
@@ -955,7 +1049,7 @@ namespace Subscription {
             content = resp.data;
             sub_user_info = NetworkRequestHelper::GetHeader(resp.header, "Subscription-UserInfo");
 
-            MW_show_log("<<<<<<<< " + QObject::tr("Subscription request fininshed: %1").arg(groupName));
+            MW_show_log("<<<<<<<< " + QObject::tr("Subscription request finished: %1").arg(groupName));
         }
 
         // Parse before changing metadata or deleting any existing servers. A
@@ -969,9 +1063,45 @@ namespace Subscription {
             return;
         }
         content.clear();
+        if (asURL && responseMeta.hwidActive && looksLikeHwidPlaceholder(*rawUpdater)) {
+            if (!sendHwid) {
+                const auto prompt = QObject::tr(
+                    "The subscription \"%1\" returned an unsupported-client placeholder while HWID sending is disabled.\n\n"
+                    "Enable sending HWID (device ID, OS, and model) for this subscription and retry?")
+                                        .arg(groupName);
+                if (!confirmAndPersistHwid(prompt)) return;
+                QString combinedError;
+                auto resp = fetchSubscriptionWithRetry(requestUrl, true, groupName, *Configs::dataManager->settingsRepo, combinedError);
+                responseMeta = inspectHwidResponse(toHeaderPairs(resp.header));
+                if (responseMeta.hwidNotSupported) {
+                    reportFailure(buildHwidRejectedReason(responseMeta));
+                    return;
+                }
+                if (!resp.error.isEmpty()) {
+                    reportFailure(combinedError.isEmpty() ? resp.error : combinedError);
+                    return;
+                }
+                sub_user_info = NetworkRequestHelper::GetHeader(resp.header, "Subscription-UserInfo");
+                rawUpdater = std::make_unique<RawUpdater>();
+                rawUpdater->gid_add_to = _sub_gid;
+                try {
+                    rawUpdater->update(resp.data);
+                } catch (const std::exception &) {
+                    reportFailure(QObject::tr("Subscription parsing failed."));
+                    return;
+                }
+            }
+            if (responseMeta.hwidActive && looksLikeHwidPlaceholder(*rawUpdater)) {
+                reportFailure(buildHwidRejectedReason(responseMeta));
+                return;
+            }
+        }
         if (rawUpdater->updated_order.isEmpty()) {
             reportFailure(QObject::tr("No valid profiles found."));
             return;
+        }
+        if (showDiff && !background && !responseMeta.announce.empty()) {
+            MW_show_log(QString("[%1] %2").arg(groupName, QString::fromStdString(responseMeta.announce)));
         }
 
         QList<std::shared_ptr<Configs::Profile>> in;
@@ -1170,9 +1300,20 @@ namespace Subscription {
                 if (only_out.length() + only_in.length() + changed_old.length() == 0) change_text = QObject::tr("Nothing");
             }
 
+            bool renamedFromHeader = false;
+            if (!responseMeta.profileTitle.empty()
+                && group->sub_last_update == 0
+                && !group->url.trimmed().isEmpty()
+                && group->name == QUrl(group->url).host()) {
+                group->name = QString::fromStdString(responseMeta.profileTitle);
+                renamedFromHeader = true;
+            }
             group->sub_last_update = QDateTime::currentSecsSinceEpoch();
             group->info = sub_user_info;
             Configs::dataManager->groupsRepo->Save(group);
+            if (renamedFromHeader) {
+                MW_dialog_message(MwMessage::GroupsChanged, {});
+            }
             MW_show_log("<<<<<<<< " + QObject::tr("Change of %1:").arg(group->name) + "\n" + change_text);
             if (showDiff && Configs::dataManager->settingsRepo->sub_show_change_popup) {
                 // Manual refresh: surface the same diff in a popup, not just the log.

@@ -11,6 +11,7 @@
 #include <QThread>
 
 #include "3rdparty/qv2ray/v2/proxy/QvProxyConfigurator.hpp"
+#include "include/configs/sub/SubscriptionHwidPolicy.hpp"
 #include "include/global/HTTPRequestHelper.hpp"
 #include "include/global/Logger.hpp"
 #include "include/sys/Process.hpp"
@@ -392,74 +393,7 @@ bool MainWindow::StopVPNProcess() {
 
 namespace {
 
-bool isNewer(QString assetName) {
-    if (QString(NKR_VERSION).isEmpty()) return false;
-    assetName = assetName.mid(7); // take out Throne-
-    QString version;
-    auto spl = assetName.split('-');
-    version += spl[0]; // version: 1.2.3
-    if (spl[1].contains("beta") || spl[1].contains("alpha") || spl[1].contains("rc")) version += "."+spl[1]; // .beta.13
-    auto parts = version.split("."); // [1,2,3,beta,13]
-    auto currentParts = QString(NKR_VERSION).replace("-", ".").split('.');
-    if (parts.size() < 3 || currentParts.size() < 3)
-    {
-        MW_show_log("Version strings seem to be invalid" + QString(NKR_VERSION) + " and " + version);
-        return false;
-    }
-    std::vector<int> verNums;
-    std::vector<int> currNums;
-    // add base version first
-    verNums.push_back(parts[0].toInt());
-    verNums.push_back(parts[1].toInt());
-    verNums.push_back(parts[2].toInt());
-    if (parts.size() > 3)
-    {
-        if (parts[3] == "alpha") verNums.push_back(1);
-        if (parts[3] == "beta") verNums.push_back(2);
-        if (parts[3] == "rc") verNums.push_back(3);
-        if (parts.size() > 4) verNums.push_back(parts[4].toInt());
-    }
-
-    currNums.push_back(currentParts[0].toInt());
-    currNums.push_back(currentParts[1].toInt());
-    currNums.push_back(currentParts[2].toInt());
-    if (currentParts.size() > 3)
-    {
-        if (currentParts[3] == "alpha") currNums.push_back(1);
-        if (currentParts[3] == "beta") currNums.push_back(2);
-        if (currentParts[3] == "rc") currNums.push_back(3);
-        if (currentParts.size() > 4) currNums.push_back(currentParts[4].toInt());
-    }
-
-    if (verNums.size() < 3 || currNums.size() < 3)
-    {
-        MW_show_log("Version strings seem to be invalid" + QString(NKR_VERSION) + " and " + version);
-        return false;
-    }
-
-    for (int i=0;i<3;i++)
-    {
-        if (verNums[i] > currNums[i]) return true;
-        if (verNums[i] < currNums[i]) return false;
-    }
-
-    // equal base version, check beta-ness
-    if (verNums.size() == 5 && currNums.size() == 3) return false;
-    if (verNums.size() == 3 && currNums.size() == 5) return true;
-    if (verNums.size() == 5 && currNums.size() == 5)
-    {
-        for (int i=3;i<5;i++)
-        {
-            if (verNums[i] > currNums[i]) return true;
-            if (verNums[i] < currNums[i]) return false;
-        }
-    } else
-    {
-		MW_show_log("There are no updates. You have the latest version - " + QString(NKR_VERSION));
-        return false;
-    }
-    return false;
-}
+// Empty block kept minimal: version comparison and Windows asset selection live in SubscriptionHwidPolicy.hpp.
 
 } // namespace
 
@@ -477,9 +411,9 @@ void MainWindow::CheckUpdate() {
         if (WinVersion::IsBuildNumGreaterOrEqual(BuildNumber::Windows_10_1809))
             search = "windows64";
         else
-	        search = "windowslegacy64";
+            search = "windowslegacy64";
 #    else
-	    search = "windows32";
+        search = "windows32";
 #    endif
 #  endif
 #endif
@@ -492,9 +426,9 @@ void MainWindow::CheckUpdate() {
 #endif
 #ifdef Q_OS_MACOS
 #  ifdef Q_PROCESSOR_X86_64
-	search = "macos-amd64";
+    search = "macos-amd64";
 #  else
-	search = "macos-arm64";
+    search = "macos-arm64";
 #  endif
 #endif
     if (search.isEmpty()) {
@@ -504,7 +438,7 @@ void MainWindow::CheckUpdate() {
         return;
     }
 
-    auto resp = NetworkRequestHelper::HttpGet("https://api.github.com/repos/throneproj/Throne/releases", false, false, false);
+    auto resp = NetworkRequestHelper::HttpGet("https://api.github.com/repos/guieDSM/ThroneNext/releases", false, false, false);
     if (!resp.error.isEmpty()) {
         runOnUiThread([=,this] {
             MessageBoxWarning(QObject::tr("Update"), QObject::tr("Requesting update error: %1").arg(resp.error + "\n" + resp.data));
@@ -512,27 +446,64 @@ void MainWindow::CheckUpdate() {
         return;
     }
 
-    QString assets_name, release_download_url, release_url, release_note, note_pre_release;
+    QString assets_name, release_download_url, release_url, release_note, note_pre_release, release_tag;
+    bool selectedIsInstaller = false;
     bool exitFlag = false;
+    const bool allowUpdater = !Configs::dataManager->settingsRepo->flag_use_appdata
+        && (QFile::exists(QApplication::applicationDirPath() + "/updater")
+            || QFile::exists(QApplication::applicationDirPath() + "/updater.exe"));
+
     QJsonArray array = QString2QJsonArray(resp.data);
     for (const QJsonValue value : array) {
         QJsonObject release = value.toObject();
+        if (release["draft"].toBool()) continue;
         if (release["prerelease"].toBool() && !Configs::dataManager->settingsRepo->allow_beta_update) continue;
+
+        std::vector<Subscription::ReleaseAssetCandidate> candidates;
         for (const QJsonValue asset : release["assets"].toArray()) {
-            if (asset["name"].toString().contains(search) && asset["name"].toString().section('.', -1) == QString("zip")) {
+            const auto obj = asset.toObject();
+            candidates.push_back({
+                obj["name"].toString().toStdString(),
+                obj["browser_download_url"].toString().toStdString(),
+                false,
+            });
+        }
+#ifdef Q_OS_WIN
+        if (auto selected = Subscription::selectWindowsReleaseAsset(candidates, search.toStdString(), allowUpdater)) {
+            note_pre_release = release["prerelease"].toBool() ? " (Pre-release)" : "";
+            release_tag = release["tag_name"].toString();
+            release_url = release["html_url"].toString();
+            release_note = release["body"].toString();
+            assets_name = QString::fromStdString(selected->name);
+            release_download_url = QString::fromStdString(selected->downloadUrl);
+            selectedIsInstaller = selected->isInstaller;
+            exitFlag = true;
+        }
+#else
+        for (const auto &c : candidates) {
+            const QString assetName = QString::fromStdString(c.name);
+            if (assetName.contains(search) && assetName.section('.', -1) == QString("zip")) {
                 note_pre_release = release["prerelease"].toBool() ? " (Pre-release)" : "";
+                release_tag = release["tag_name"].toString();
                 release_url = release["html_url"].toString();
                 release_note = release["body"].toString();
-                assets_name = asset["name"].toString();
-                release_download_url = asset["browser_download_url"].toString();
+                assets_name = assetName;
+                release_download_url = QString::fromStdString(c.downloadUrl);
                 exitFlag = true;
                 break;
             }
         }
+#endif
         if (exitFlag) break;
     }
 
-    if (release_download_url.isEmpty() || !isNewer(assets_name)) {
+    const QString currentVersion = QString(NKR_VERSION).trimmed();
+    const bool hasNewer = !release_download_url.isEmpty()
+        && !currentVersion.isEmpty()
+        && (Subscription::isNewerReleaseVersion(release_tag.toStdString(), currentVersion.toStdString())
+            || Subscription::isNewerReleaseVersion(assets_name.toStdString(), currentVersion.toStdString()));
+
+    if (!hasNewer) {
         runOnUiThread([=,this] {
             MessageBoxInfo(QObject::tr("Update"), QObject::tr("No update"));
         });
@@ -540,19 +511,20 @@ void MainWindow::CheckUpdate() {
     }
 
     runOnUiThread([=,this] {
-        auto allow_updater = !Configs::dataManager->settingsRepo->flag_use_appdata;
+        const bool canAutoUpdate = allowUpdater && !selectedIsInstaller;
+        const QString displayVersion = release_tag.isEmpty() ? assets_name : release_tag;
         QMessageBox box(QMessageBox::Question, QObject::tr("Update") + note_pre_release,
-                        QObject::tr("Update found: %1\nRelease note:\n%2").arg(assets_name, release_note));
+                        QObject::tr("Update found: %1 (%2)\nRelease note:\n%3").arg(displayVersion, assets_name, release_note));
         //
         QAbstractButton *btn1 = nullptr;
-        if (allow_updater) {
+        if (canAutoUpdate) {
             btn1 = box.addButton(QObject::tr("Update"), QMessageBox::AcceptRole);
         }
         QAbstractButton *btn2 = box.addButton(QObject::tr("Open in browser"), QMessageBox::AcceptRole);
         box.addButton(QObject::tr("Close"), QMessageBox::RejectRole);
         box.exec();
         //
-        if (btn1 == box.clickedButton() && allow_updater) {
+        if (btn1 != nullptr && btn1 == box.clickedButton() && canAutoUpdate) {
             // Download Update
             runOnNewThread([=,this] {
                 if (!mu_download_update.tryLock()) {

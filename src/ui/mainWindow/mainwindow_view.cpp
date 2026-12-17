@@ -153,7 +153,7 @@ void MainWindow::refresh_status(const QString &traffic_update) {
     //
     const auto display_socks = DisplayAddress(settings->inbound_address, settings->inbound_socks_port);
     const auto inbound_disabled = settings->disable_mixed_inbound;
-    const auto inbound_txt = QString("Mixed: %1").arg(inbound_disabled ? "Disabled" : display_socks);
+    const auto inbound_txt = QString("Mixed: %1").arg(inbound_disabled ? tr("Disabled") : display_socks);
     ui->label_inbound->setText(inbound_txt);
     //
     ui->checkBox_VPN->setChecked(settings->spmode_vpn);

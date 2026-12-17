@@ -893,6 +893,34 @@ Throne will restart to complete the restore.</source>
         <source>Copy profile share links (Deep Links)</source>
         <translation>Копировать ссылки профилей (Диплинк)</translation>
     </message>
+    <message>
+        <source>Send HWID</source>
+        <translation>Отправка HWID</translation>
+    </message>
+    <message>
+        <source>Use global setting</source>
+        <translation>Как в общих настройках</translation>
+    </message>
+    <message>
+        <source>Enabled for this subscription</source>
+        <translation>Включена для этой подписки</translation>
+    </message>
+    <message>
+        <source>Disabled for this subscription</source>
+        <translation>Выключена для этой подписки</translation>
+    </message>
+    <message>
+        <source>Controls whether HWID, OS, OS version, and device model headers are sent when updating this subscription.
+HWID=%1
+OS=%2
+OS Version=%3
+Model=%4</source>
+        <translation>Определяет, отправлять ли HWID, ОС, версию ОС и модель устройства при обновлении этой подписки.
+HWID=%1
+ОС=%2
+Версия ОС=%3
+Модель=%4</translation>
+    </message>
 </context>
 <context>
     <name>DialogEditProfile</name>
@@ -3585,6 +3613,14 @@ https://matsuridayo.github.io/n-configuration/#vpn-tun</translation>
         <source>Remove %1?</source>
         <translation>Удалить %1?</translation>
     </message>
+    <message>
+        <source>HWID: On</source>
+        <translation>HWID: Вкл</translation>
+    </message>
+    <message>
+        <source>HWID: Off</source>
+        <translation>HWID: Выкл</translation>
+    </message>
 </context>
 <context>
     <name>JsonEditor</name>
@@ -4603,6 +4639,18 @@ Name: %1</source>
         <source>Copied!</source>
         <translation>Скопировано!</translation>
     </message>
+    <message>
+        <source>HWID: Enabled</source>
+        <translation>HWID: Вкл</translation>
+    </message>
+    <message>
+        <source>HWID: Disabled</source>
+        <translation>HWID: Выкл</translation>
+    </message>
+    <message>
+        <source>Disabled</source>
+        <translation>Отключён</translation>
+    </message>
 </context>
 <context>
     <name>ProfilesTableFilterHeader</name>
@@ -4659,6 +4707,14 @@ Name: %1</source>
     <message>
         <source>Remove %1?</source>
         <translation>Удалить %1?</translation>
+    </message>
+    <message>
+        <source>HWID: On</source>
+        <translation>HWID: Вкл</translation>
+    </message>
+    <message>
+        <source>HWID: Off</source>
+        <translation>HWID: Выкл</translation>
     </message>
 </context>
 <context>
@@ -4775,7 +4831,7 @@ How to update?</source>
         <translation>Ошибка запроса подписки %1: %2</translation>
     </message>
     <message>
-        <source>Subscription request fininshed: %1</source>
+        <source>Subscription request finished: %1</source>
         <translation>Запрос подписки завершён: %1</translation>
     </message>
     <message>
@@ -4855,6 +4911,94 @@ Deleted %5 Profiles:
     <message>
         <source>No update</source>
         <translation>Обновлений нет</translation>
+    </message>
+    <message>
+        <source>Update found: %1 (%2)
+Release note:
+%3</source>
+        <translation>Найдено обновление: %1 (%2)
+Список изменений:
+%3</translation>
+    </message>
+    <message>
+        <source>Downloading %1: %2 %3</source>
+        <translation>Загрузка %1: %2 %3</translation>
+    </message>
+    <message>
+        <source>Running Speedtest: %1</source>
+        <translation>Тест скорости: %1</translation>
+    </message>
+    <message>
+        <source>Dl↓ %1</source>
+        <translation>Загр.↓ %1</translation>
+    </message>
+    <message>
+        <source>Ul↑ %1</source>
+        <translation>Отд.↑ %1</translation>
+    </message>
+    <message>
+        <source>Server: %1%2, %3</source>
+        <translation>Сервер: %1%2, %3</translation>
+    </message>
+    <message>
+        <source>Running Country Test</source>
+        <translation>Определение страны</translation>
+    </message>
+    <message>
+        <source>Running URL test</source>
+        <translation>Тест задержки</translation>
+    </message>
+    <message>
+        <source>Running IP test</source>
+        <translation>Проверка выходного IP</translation>
+    </message>
+    <message>
+        <source>The subscription server rejected this client (X-Hwid-Not-Supported).</source>
+        <translation>Сервер подписки отклонил этот клиент (X-Hwid-Not-Supported).</translation>
+    </message>
+    <message>
+        <source>The account HWID device limit may be active or reached.</source>
+        <translation>Возможно, активен или исчерпан лимит устройств по HWID.</translation>
+    </message>
+    <message>
+        <source>If the provider restricts client apps, check Settings -&gt; Subscription -&gt; User Agent.</source>
+        <translation>Если провайдер ограничивает клиентские приложения, проверьте Настройки → Подписка → User Agent.</translation>
+    </message>
+    <message>
+        <source>Server notice: %1</source>
+        <translation>Сообщение сервера: %1</translation>
+    </message>
+    <message>
+        <source>Support: %1</source>
+        <translation>Поддержка: %1</translation>
+    </message>
+    <message>
+        <source>Subscription requires HWID sending. Enable HWID in group settings and update manually.</source>
+        <translation>Подписка требует отправку HWID. Включите HWID в настройках группы и обновите подписку вручную.</translation>
+    </message>
+    <message>
+        <source>HWID required</source>
+        <translation>Требуется отправка HWID</translation>
+    </message>
+    <message>
+        <source>HWID sending is disabled and the subscription server requires it.</source>
+        <translation>Отправка HWID отключена, а сервер подписки её требует.</translation>
+    </message>
+    <message>
+        <source>The subscription &quot;%1&quot; rejected this client because HWID sending is disabled.
+
+Enable sending HWID (device ID, OS, and model) for this subscription and retry?</source>
+        <translation>Подписка «%1» отклонила запрос, потому что отправка HWID отключена.
+
+Включить отправку HWID (идентификатора устройства, ОС и модели) для этой подписки и повторить запрос?</translation>
+    </message>
+    <message>
+        <source>The subscription &quot;%1&quot; returned an unsupported-client placeholder while HWID sending is disabled.
+
+Enable sending HWID (device ID, OS, and model) for this subscription and retry?</source>
+        <translation>Подписка «%1» вернула заглушку неподдерживаемого клиента, пока отправка HWID отключена.
+
+Включить отправку HWID (идентификатора устройства, ОС и модели) для этой подписки и повторить запрос?</translation>
     </message>
     <message>
         <source>Update found: %1

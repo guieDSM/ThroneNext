@@ -39,6 +39,8 @@ namespace Configs
         bool archive = false;
         bool skip_auto_update = false;
         bool auto_clear_unavailable = false;
+        // -1 = use global settingsRepo->sub_send_hwid, 0 = disabled, 1 = enabled
+        int sub_send_hwid = -1;
         QString name = "";
         QString url = "";
         QString info = "";

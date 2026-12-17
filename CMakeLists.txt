@@ -579,6 +579,8 @@ if (THRONE_BUILD_DEV_TESTS)
             dev-tests/diagnostic_log_policy_test.cpp)
     throne_add_dev_test(throne_subscription_refresh_policy_test
             dev-tests/subscription_refresh_policy_test.cpp)
+    throne_add_dev_test(throne_subscription_hwid_policy_test
+            dev-tests/subscription_hwid_policy_test.cpp)
     if (MINGW)
         # These targets have no Qt dependency. A fully static MinGW runtime keeps
         # them executable on hosts that reject unsigned toolchain DLLs.
@@ -589,7 +591,8 @@ if (THRONE_BUILD_DEV_TESTS)
                 throne_xhttp_clash_parser_test
                 throne_route_decision_policy_test
                 throne_diagnostic_log_policy_test
-                throne_subscription_refresh_policy_test)
+                throne_subscription_refresh_policy_test
+                throne_subscription_hwid_policy_test)
             target_link_options(${target} PRIVATE -static)
         endforeach()
     endif ()

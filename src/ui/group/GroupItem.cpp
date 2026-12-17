@@ -3,6 +3,7 @@
 #include "include/ui/group/dialog_edit_group.h"
 #include "include/global/GuiUtils.hpp"
 #include "include/configs/sub/GroupUpdater.hpp"
+#include "include/configs/sub/SubscriptionHwidPolicy.hpp"
 
 #include <QMessageBox>
 
@@ -12,36 +13,18 @@
 
 QString ParseSubInfo(const QString &info) {
     if (info.trimmed().isEmpty()) return "";
+    const auto parsed = Subscription::parseSubscriptionUserInfo(info.toStdString());
+    if (!parsed.hasUsage) return "";
 
-    QString result;
+    const QString remainText = parsed.hasTotal
+        ? ((parsed.totalBytes == 0) ? QString::fromUtf8("\u221E") : ReadableSize(parsed.remainingBytes()))
+        : QString::fromUtf8("\u221E");
+    const QString expireText = (parsed.expireEpoch <= 0)
+        ? QString::fromUtf8("\u221E")
+        : DisplayTime(parsed.expireEpoch, QLocale::ShortFormat);
 
-    long long used = 0;
-    long long total = 0;
-    long long expire = 0;
-
-    auto re0m = QRegularExpression("total=([0-9]+)").match(info);
-    if (re0m.lastCapturedIndex() >= 1) {
-        total = re0m.captured(1).toLongLong();
-    } else {
-        return "";
-    }
-    auto re1m = QRegularExpression("upload=([0-9]+)").match(info);
-    if (re1m.lastCapturedIndex() >= 1) {
-        used += re1m.captured(1).toLongLong();
-    }
-    auto re2m = QRegularExpression("download=([0-9]+)").match(info);
-    if (re2m.lastCapturedIndex() >= 1) {
-        used += re2m.captured(1).toLongLong();
-    }
-    auto re3m = QRegularExpression("expire=([0-9]+)").match(info);
-    if (re3m.lastCapturedIndex() >= 1) {
-        expire = re3m.captured(1).toLongLong();
-    }
-
-    result = QObject::tr("Used: %1 Remain: %2 Expire: %3")
-                         .arg(ReadableSize(used), (total == 0) ? QString::fromUtf8("\u221E") : ReadableSize(total - used), DisplayTime(expire, QLocale::ShortFormat));
-
-    return result;
+    return QObject::tr("Used: %1 Remain: %2 Expire: %3")
+        .arg(ReadableSize(parsed.usedBytes), remainText, expireText);
 }
 
 GroupItem::GroupItem(QWidget *parent, const std::shared_ptr<Configs::Group> &ent, QListWidgetItem *item) : QWidget(parent), ui(new Ui::GroupItem) {
@@ -82,8 +65,13 @@ void GroupItem::refresh_data() {
             info << tr("Last update: %1").arg(DisplayTime(ent->sub_last_update, QLocale::ShortFormat));
         }
         auto subinfo = ParseSubInfo(ent->info);
-        if (!ent->info.isEmpty()) {
+        if (!subinfo.isEmpty()) {
             info << subinfo;
+        }
+        if (ent->sub_send_hwid > 0) {
+            info << tr("HWID: On");
+        } else if (ent->sub_send_hwid == 0) {
+            info << tr("HWID: Off");
         }
         if (info.isEmpty()) {
             ui->subinfo->hide();

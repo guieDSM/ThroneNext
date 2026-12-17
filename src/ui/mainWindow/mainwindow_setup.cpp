@@ -70,6 +70,8 @@
 #include <QFileDialog>
 #include <QToolButton>
 #include <QBoxLayout>
+#include <QHBoxLayout>
+#include <QStyle>
 #include <include/global/HTTPRequestHelper.hpp>
 #include "include/global/DeviceDetailsHelper.hpp"
 
@@ -332,15 +334,35 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), ui(new Ui::MainWi
     ui->splitter->installEventFilter(this);
     ui->tabWidget->installEventFilter(this);
     //
-    auto btnFilter = new QToolButton(this);
+    auto *tabCornerWidget = new QWidget(this);
+    auto *tabCornerLayout = new QHBoxLayout(tabCornerWidget);
+    tabCornerLayout->setContentsMargins(0, 0, 2, 0);
+    tabCornerLayout->setSpacing(3);
+
+    updateSubButton_ = new QToolButton(tabCornerWidget);
+    updateSubButton_->setObjectName(QStringLiteral("toolButton_update_sub"));
+    updateSubButton_->setIcon(QApplication::style()->standardIcon(QStyle::SP_BrowserReload));
+    updateSubButton_->setIconSize(QSize(15, 15));
+    updateSubButton_->setFixedSize(26, 26);
+    updateSubButton_->setAutoRaise(true);
+    updateSubButton_->setToolTip(tr("Update subscription"));
+    connect(updateSubButton_, &QToolButton::clicked, this, &MainWindow::on_menu_update_subscription_triggered);
+    tabCornerLayout->addWidget(updateSubButton_);
+
+    auto btnFilter = new QToolButton(tabCornerWidget);
+    btnFilter->setObjectName(QStringLiteral("toolButton_filter"));
     btnFilter->setIcon(QIcon(":/icon/filter.png"));
+    btnFilter->setIconSize(QSize(15, 15));
+    btnFilter->setFixedSize(26, 26);
+    btnFilter->setAutoRaise(true);
     btnFilter->setToolTip(QString("%1\n%2").arg(tr("Enable Filter"), QKeySequence(QKeySequence::Find).toString(QKeySequence::NativeText)));
     btnFilter->setShortcut(QKeySequence::Find);
     btnFilter->setCheckable(true);
     connect(btnFilter, &QToolButton::toggled, static_cast<ProfilesTableFilterHeader*>(ui->profilesTableView->horizontalHeader()), &ProfilesTableFilterHeader::setFiltersVisible);
     connect(static_cast<ProfilesTableFilterHeader*>(ui->profilesTableView->horizontalHeader()), &ProfilesTableFilterHeader::closeRequested,
             btnFilter, [btnFilter] { btnFilter->setChecked(false); });
-    ui->tabWidget->setCornerWidget(btnFilter, Qt::TopRightCorner);
+    tabCornerLayout->addWidget(btnFilter);
+    ui->tabWidget->setCornerWidget(tabCornerWidget, Qt::TopRightCorner);
     //
     if (!safeCanary) RegisterHotkey(false);
     //
@@ -479,8 +501,8 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), ui(new Ui::MainWi
           quickRouteButton_->setText(tr("Добавить\nисключение"));
           quickRouteButton_->setToolTip(tr("Добавить исключение сайта, IP или приложения"));
           quickRouteButton_->setIcon(QIcon(QStringLiteral(":/icon/filter.png")));
-          quickRouteButton_->setIconSize(QSize(18, 18));
-          quickRouteButton_->setStyleSheet(QStringLiteral("QToolButton { padding-top: 2px; padding-bottom: 2px; }"));
+          quickRouteButton_->setIconSize(QSize(24, 24));
+          quickRouteButton_->setStyleSheet(QStringLiteral("QToolButton { padding-left: 8px; padding-right: 8px; }"));
           quickRouteButton_->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
           connect(quickRouteButton_, &QToolButton::clicked, this, openQuickDialog);
           bar->insertWidget(toolsIndex, quickRouteButton_);
@@ -517,10 +539,6 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), ui(new Ui::MainWi
         m_autoSelectorDialog->activateWindow();
     });
     connect(ui->actionCheck_For_Update, &QAction::triggered, this, [=,this] { runOnNewThread([=,this] { CheckUpdate(); }); });
-    if (!QFile::exists(QApplication::applicationDirPath() + "/updater") && !QFile::exists(QApplication::applicationDirPath() + "/updater.exe"))
-    {
-        ui->actionCheck_For_Update->setDisabled(true);
-    }
 
     // setup connection UI
     setupConnectionList();
@@ -791,7 +809,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), ui(new Ui::MainWi
         }
     });
     ui->profilesTableView->verticalHeader()->setStretchLastSection(false);
-    ui->profilesTableView->verticalHeader()->setDefaultSectionSize(24);
+    ui->profilesTableView->verticalHeader()->setDefaultSectionSize(26);
     ui->profilesTableView->verticalHeader()->setSectionResizeMode(QHeaderView::Fixed);
     ui->profilesTableView->setTabKeyNavigation(false);
     ui->profilesTableView->horizontalHeader()->setResizeContentsPrecision(0);
@@ -994,6 +1012,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), ui(new Ui::MainWi
 
     connect(ui->actionEdit_Group, &QAction::triggered, this, [=,this]{
         auto ent = Configs::dataManager->groupsRepo->CurrentGroup();
+        if (ent == nullptr) return;
         auto dialog = new DialogEditGroup(ent, this);
         connect(dialog, &QDialog::finished, this, [=,this] {
             if (dialog->result() == QDialog::Accepted) {
@@ -1007,8 +1026,10 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), ui(new Ui::MainWi
 
     connect(ui->actionDelete_Group, &QAction::triggered, this, [=,this]{
         if (Configs::dataManager->groupsRepo->GetAllGroupIds().size() <= 1) return;
-        auto id = Configs::dataManager->groupsRepo->CurrentGroup()->id;
-        if (QMessageBox::question(this, tr("Confirmation"), tr("Remove %1?").arg(Configs::dataManager->groupsRepo->GetGroup(id)->name)) ==
+        auto currentGroup = Configs::dataManager->groupsRepo->CurrentGroup();
+        if (currentGroup == nullptr) return;
+        auto id = currentGroup->id;
+        if (QMessageBox::question(this, tr("Confirmation"), tr("Remove %1?").arg(currentGroup->name)) ==
             QMessageBox::StandardButton::Yes) {
             if (running != nullptr) {
                 if (running->gid == id) profile_stop(false, true, false);
@@ -1026,6 +1047,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), ui(new Ui::MainWi
 
     connect(ui->actionRefresh_Column_Widths, &QAction::triggered, this, [=, this] {
         auto ent = Configs::dataManager->groupsRepo->CurrentGroup();
+        if (ent == nullptr) return;
         ent->column_width.clear();
         Configs::dataManager->groupsRepo->Save(ent);
         show_group(ent->id);
@@ -1124,7 +1146,9 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), ui(new Ui::MainWi
         testRunner->runUrlTests(get_now_selected_list());
     });
     connect(ui->actionUrl_Test_Group, &QAction::triggered, this, [=,this]() {
-        testRunner->runUrlTests(Configs::dataManager->groupsRepo->CurrentGroup()->Profiles());
+        if (auto group = Configs::dataManager->groupsRepo->CurrentGroup()) {
+            testRunner->runUrlTests(group->Profiles());
+        }
     });
     connect(ui->actionSpeedtest_Current, &QAction::triggered, this, [=,this]()
     {
@@ -1139,13 +1163,17 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), ui(new Ui::MainWi
     });
     connect(ui->actionSpeedtest_Group, &QAction::triggered, this, [=,this]()
     {
-        testRunner->runSpeedTests(Configs::dataManager->groupsRepo->CurrentGroup()->Profiles());
+        if (auto group = Configs::dataManager->groupsRepo->CurrentGroup()) {
+            testRunner->runSpeedTests(group->Profiles());
+        }
     });
     connect(ui->actionResolve_Selected_Out_IP, &QAction::triggered, this, [=,this]() {
         testRunner->runIpTests(get_now_selected_list());
     });
     connect(ui->actionResolve_Out_IP, &QAction::triggered, this, [=,this]() {
-        testRunner->runIpTests(Configs::dataManager->groupsRepo->CurrentGroup()->Profiles());
+        if (auto group = Configs::dataManager->groupsRepo->CurrentGroup()) {
+            testRunner->runIpTests(group->Profiles());
+        }
     });
     connect(ui->menu_stop_testing, &QAction::triggered, this, [=,this]() { testRunner->stop(); });
     //
