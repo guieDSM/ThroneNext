@@ -954,21 +954,22 @@ void MainWindow::CheckUpdate(bool manual) {
 
     runOnUiThread([=,this] {
         // Preserve an already verified local archive if the discovered tag matches.
-        if (pendingUpdate.tag == found.tag && pendingUpdate.downloadUrl == found.downloadUrl
+        auto resolved = found;
+        if (pendingUpdate.tag == resolved.tag && pendingUpdate.downloadUrl == resolved.downloadUrl
             && !pendingUpdate.downloadedPackagePath.isEmpty()) {
-            found.downloadedPackagePath = pendingUpdate.downloadedPackagePath;
-            found.downloadedSha256 = pendingUpdate.downloadedSha256;
+            resolved.downloadedPackagePath = pendingUpdate.downloadedPackagePath;
+            resolved.downloadedSha256 = pendingUpdate.downloadedSha256;
         }
-        pendingUpdate = found;
-        if (manual && Configs::dataManager->settingsRepo->skipped_update_version == found.tag) {
+        pendingUpdate = resolved;
+        if (manual && Configs::dataManager->settingsRepo->skipped_update_version == resolved.tag) {
             Configs::dataManager->settingsRepo->skipped_update_version.clear();
             Configs::dataManager->settingsRepo->Save();
         }
-        showUpdateBanner(found);
+        showUpdateBanner(resolved);
 
-        const QString displayVersion = found.version.isEmpty() ? found.tag : found.version;
-        if (!manual && tray != nullptr && isHidden() && notifiedUpdateTag != found.tag) {
-            notifiedUpdateTag = found.tag;
+        const QString displayVersion = resolved.version.isEmpty() ? resolved.tag : resolved.version;
+        if (!manual && tray != nullptr && isHidden() && notifiedUpdateTag != resolved.tag) {
+            notifiedUpdateTag = resolved.tag;
             tray->showMessage(
                 tr("Throne Next Update"),
                 tr("New version %1 is available. Open Throne Next to update.").arg(displayVersion),
