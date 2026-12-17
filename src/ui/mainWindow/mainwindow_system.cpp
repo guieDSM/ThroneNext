@@ -861,17 +861,30 @@ void MainWindow::CheckUpdate(bool manual) {
         return;
     }
 
-    auto resp = NetworkRequestHelper::HttpGet("https://api.github.com/repos/guieDSM/ThroneNext/releases", false, false, false);
-    if (!resp.error.isEmpty()) {
-        const auto& settings = *Configs::dataManager->settingsRepo;
-        if (settings.started_id >= 0 && (settings.spmode_vpn || settings.spmode_system_proxy || settings.net_use_proxy)) {
-            MW_show_log(tr("Update check failed through VPN/proxy; retrying via clean direct network."));
-            auto directResp = NetworkRequestHelper::HttpGet(
-                "https://api.github.com/repos/guieDSM/ThroneNext/releases", false, false, false, true);
-            if (directResp.error.isEmpty()) {
-                resp = std::move(directResp);
+    const bool allowBeta = Configs::dataManager->settingsRepo->allow_beta_update;
+    const QString primaryUrl = allowBeta
+        ? QStringLiteral("https://api.github.com/repos/guieDSM/ThroneNext/releases")
+        : QStringLiteral("https://api.github.com/repos/guieDSM/ThroneNext/releases/latest");
+    const QString fallbackUrl = QStringLiteral("https://api.github.com/repos/guieDSM/ThroneNext/releases");
+
+    auto fetchGithubJson = [&](const QString &url) {
+        auto r = NetworkRequestHelper::HttpGet(url, false, false, false);
+        if (!r.error.isEmpty()) {
+            const auto& settings = *Configs::dataManager->settingsRepo;
+            if (settings.started_id >= 0 && (settings.spmode_vpn || settings.spmode_system_proxy || settings.net_use_proxy)) {
+                MW_show_log(tr("Update check failed through VPN/proxy; retrying via clean direct network."));
+                auto directResp = NetworkRequestHelper::HttpGet(url, false, false, false, true);
+                if (directResp.error.isEmpty()) {
+                    r = std::move(directResp);
+                }
             }
         }
+        return r;
+    };
+
+    auto resp = fetchGithubJson(primaryUrl);
+    if (!allowBeta && !resp.error.isEmpty() && resp.error.contains("404", Qt::CaseInsensitive)) {
+        resp = fetchGithubJson(fallbackUrl);
     }
     if (!resp.error.isEmpty()) {
         if (manual) {
@@ -893,9 +906,14 @@ void MainWindow::CheckUpdate(bool manual) {
     }
 
     PendingUpdateInfo found;
-    const bool allowBeta = Configs::dataManager->settingsRepo->allow_beta_update;
 
     QJsonArray array = QString2QJsonArray(resp.data);
+    if (array.isEmpty()) {
+        const auto singleRelease = QString2QJsonObject(resp.data);
+        if (!singleRelease.isEmpty()) {
+            array.append(singleRelease);
+        }
+    }
     for (const QJsonValue value : array) {
         QJsonObject release = value.toObject();
         if (release["draft"].toBool()) continue;
