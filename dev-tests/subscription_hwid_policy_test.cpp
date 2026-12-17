@@ -35,8 +35,10 @@ int main() {
     // Plaintext title sanitization strips newlines/control chars and respects UTF-8 boundaries.
     assert(decodeHeaderMetadata("  My\r\nVPN\x07Title  ", false, 64) == "My VPNTitle");
     assert(decodeHeaderMetadata("base64:!!!invalid!!!", false, 64).empty());
-    const std::string utf8Bounded = sanitizeUtf8Metadata("Привет мир", false, 7);
-    assert(utf8Bounded == "Привет"); // 3 Cyrillic 2-byte chars = 6 bytes; 4th would exceed 7
+    const std::string utf8Bounded = sanitizeUtf8Metadata("\xD0\x9F\xD1\x80\xD0\xB8\xD0\xB2\xD0\xB5\xD1\x82", false, 7);
+    assert(utf8Bounded == "\xD0\x9F\xD1\x80\xD0\xB8"); // 3 Cyrillic 2-byte chars = 6 bytes; 4th would exceed 7
+    const std::string utf8EmojiBounded = sanitizeUtf8Metadata("\xF0\x9F\x8C\x90\xF0\x9F\x8C\x90", false, 6);
+    assert(utf8EmojiBounded == "\xF0\x9F\x8C\x90"); // 1 emoji = 4 bytes; 2nd would exceed 6
 
     // Windows model formatting never produces dangling slashes.
     assert(formatWindowsDeviceModel("Predator PH317-52", "Sienna_CFS", "Windows 11")
