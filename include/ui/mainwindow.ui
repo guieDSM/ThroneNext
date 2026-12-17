@@ -942,6 +942,7 @@ QTabBar::tab:selected {
     <addaction name="separator"/>
     <addaction name="actionRuntime_Stats"/>
     <addaction name="actionTraffic_Stats"/>
+    <addaction name="actionBrowser_Extension"/>
     <addaction name="actionCheck_For_Update"/>
    </widget>
    <widget class="QMenu" name="menuTesting">
@@ -1486,6 +1487,11 @@ QTabBar::tab:selected {
   <action name="actionCheck_For_Update">
    <property name="text">
     <string>Check For Update</string>
+   </property>
+  </action>
+  <action name="actionBrowser_Extension">
+   <property name="text">
+    <string>Browser extension...</string>
    </property>
   </action>
  </widget>

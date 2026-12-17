@@ -32,6 +32,15 @@ New-Item -ItemType Directory -Path $stage, $generated -Force | Out-Null
 Copy-Item (Join-Path $buildDir 'Throne.exe') $stage
 Copy-Item (Join-Path $buildDir 'ThroneCore.exe') $stage
 Copy-Item $cronetPath (Join-Path $stage 'libcronet.dll')
+$extSrc = Join-Path $sourceDir 'tools\chrome-route-capture'
+if (Test-Path $extSrc) {
+    $extDst = Join-Path $stage 'chrome-route-capture'
+    New-Item -ItemType Directory -Path $extDst -Force | Out-Null
+    foreach ($extFile in @('manifest.json', 'background.js', 'popup.html', 'popup.js', 'README.md')) {
+        $p = Join-Path $extSrc $extFile
+        if (Test-Path $p) { Copy-Item $p -Destination $extDst -Force }
+    }
+}
 $previousPath = $env:Path
 try {
     $env:Path = "$(Join-Path $qtRoot 'bin');$minGWBin;$previousPath"
@@ -53,7 +62,7 @@ $uninstallLines = @()
 $dirs = New-Object 'System.Collections.Generic.HashSet[string]'
 foreach ($file in $files) {
     $rel = $file.FullName.Substring($stage.Length + 1)
-    if ($rel -match '(?i)(^|\\)(config|data|logs|profiles|secrets)(\\|$)' -or $rel -match '(?i)\.(db|sqlite|sqlite3|log|json|pem|key|p12|pfx|bak)$') {
+    if ($rel -match '(?i)(^|\\)(config|data|logs|profiles|secrets)(\\|$)' -or ($rel -match '(?i)\.(db|sqlite|sqlite3|log|json|pem|key|p12|pfx|bak)$' -and $rel -notmatch '(?i)^chrome-route-capture\\manifest\.json$')) {
         throw "Private or mutable data found in package: $rel"
     }
     $relativeDir = [IO.Path]::GetDirectoryName($rel)

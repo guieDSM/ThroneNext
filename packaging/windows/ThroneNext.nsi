@@ -1,6 +1,6 @@
 Unicode true
 !ifndef APP_VERSION
-  !define APP_VERSION "1.0.0"
+  !define APP_VERSION "1.0.1"
 !endif
 
 Name "Throne Next"
@@ -15,6 +15,7 @@ SetCompressor /SOLID lzma
 !define MUI_ICON "${SOURCE_DIR}\res\Throne.ico"
 !define MUI_UNICON "${SOURCE_DIR}\res\ThroneDel.ico"
 !define MUI_FINISHPAGE_RUN "$INSTDIR\Throne.exe"
+!define MUI_FINISHPAGE_RUN_FUNCTION LaunchAfterInstall
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
@@ -23,23 +24,76 @@ SetCompressor /SOLID lzma
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "English"
 
+Var DetectMode
+Var LegacyInstallDir
+Var PortableVbsPath
+
+Function .onInit
+  InitPluginsDir
+  StrCpy $DetectMode "fresh"
+  StrCpy $LegacyInstallDir ""
+  StrCpy $PortableVbsPath ""
+
+  File "/oname=$PLUGINSDIR\detect-existing.ps1" "${SOURCE_DIR}\packaging\windows\detect-existing.ps1"
+  nsExec::ExecToStack 'powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "$PLUGINSDIR\detect-existing.ps1" -OutIni "$PLUGINSDIR\detect.ini"'
+  Pop $0
+  Pop $1
+
+  ${If} $0 == "0"
+    ReadINIStr $2 "$PLUGINSDIR\detect.ini" "Detect" "InstallDir"
+    ReadINIStr $DetectMode "$PLUGINSDIR\detect.ini" "Detect" "Mode"
+    ReadINIStr $LegacyInstallDir "$PLUGINSDIR\detect.ini" "Detect" "LegacyDir"
+    ReadINIStr $PortableVbsPath "$PLUGINSDIR\detect.ini" "Detect" "PortableVbs"
+    ${If} $2 != ""
+      StrCpy $INSTDIR $2
+    ${EndIf}
+  ${EndIf}
+FunctionEnd
+
+Function LaunchAfterInstall
+  ${If} $DetectMode == "portable-app"
+  ${AndIf} $PortableVbsPath != ""
+    ExecShell "" "wscript.exe" '"$PortableVbsPath"'
+  ${Else}
+    Exec '"$INSTDIR\Throne.exe"'
+  ${EndIf}
+FunctionEnd
+
 Section "Install"
   SetShellVarContext current
+  File "/oname=$PLUGINSDIR\stop-existing.ps1" "${SOURCE_DIR}\packaging\windows\stop-existing.ps1"
 
 retry_running_check:
-  nsExec::ExecToStack 'powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -Command "$$exe = Join-Path ''$INSTDIR'' ''Throne.exe''; if (Test-Path -LiteralPath $$exe) { $$locked = $$false; try { $$s = [IO.File]::Open($$exe, ''Open'', ''ReadWrite'', ''None''); $$s.Close() } catch { $$locked = $$true }; if ($$locked) { $$dir = [IO.Path]::GetFullPath(''$INSTDIR'').TrimEnd(''\'') + ''\''; foreach ($$p in (Get-Process -Name ''Throne'', ''ThroneCore'' -ErrorAction SilentlyContinue)) { try { if ($$p.Path -and $$p.Path.StartsWith($$dir, [StringComparison]::OrdinalIgnoreCase)) { Stop-Process -Id $$p.Id -Force -ErrorAction SilentlyContinue } } catch {} }; Start-Sleep -Milliseconds 700; try { $$s2 = [IO.File]::Open($$exe, ''Open'', ''ReadWrite'', ''None''); $$s2.Close() } catch { exit 2 } } }"'
+  nsExec::ExecToStack 'powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File "$PLUGINSDIR\stop-existing.ps1" -TargetDir "$INSTDIR" -LegacyDir "$LegacyInstallDir" -Mode "$DetectMode"'
   Pop $0
   Pop $1
   ${If} $0 == "2"
-    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Throne Next is currently running in '$INSTDIR'.$\n$\nPlease close Throne Next (Tray -> Exit) and click Retry to update in place without losing your profiles." IDRETRY retry_running_check
+    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "Throne Next is currently running in '$INSTDIR'.$\n$\nPlease close it (Tray -> Exit) and click Retry to update in place without losing your profiles." IDRETRY retry_running_check
     Abort
   ${EndIf}
 
   !include "${INSTALL_FILES}"
   Delete "$INSTDIR\updater.old"
+  Delete "$INSTDIR\uninstall.exe"
+
+  ; Clean up old upstream Throne shortcuts/uninstall entries so only one Throne Next remains.
+  Delete "$DESKTOP\Throne.lnk"
+  Delete "$SMPROGRAMS\Throne.lnk"
+  RMDir "$SMPROGRAMS\Throne"
+  DeleteRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\Throne"
+  DeleteRegKey HKCU "Software\Throne"
+
   WriteUninstaller "$INSTDIR\Uninstall.exe"
-  CreateShortcut "$DESKTOP\Throne Next.lnk" "$INSTDIR\Throne.exe" "" "$INSTDIR\Throne.exe" 0
-  CreateShortcut "$SMPROGRAMS\Throne Next.lnk" "$INSTDIR\Throne.exe" "" "$INSTDIR\Throne.exe" 0
+
+  ${If} $DetectMode == "portable-app"
+  ${AndIf} $PortableVbsPath != ""
+    CreateShortcut "$DESKTOP\Throne Next.lnk" "wscript.exe" '"$PortableVbsPath"' "$INSTDIR\Throne.exe" 0
+    CreateShortcut "$SMPROGRAMS\Throne Next.lnk" "wscript.exe" '"$PortableVbsPath"' "$INSTDIR\Throne.exe" 0
+  ${Else}
+    CreateShortcut "$DESKTOP\Throne Next.lnk" "$INSTDIR\Throne.exe" "" "$INSTDIR\Throne.exe" 0
+    CreateShortcut "$SMPROGRAMS\Throne Next.lnk" "$INSTDIR\Throne.exe" "" "$INSTDIR\Throne.exe" 0
+  ${EndIf}
+
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\ThroneNext" "DisplayName" "Throne Next"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\ThroneNext" "DisplayVersion" "${APP_VERSION}"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\ThroneNext" "InstallLocation" "$INSTDIR"

@@ -790,18 +790,21 @@ namespace Subscription {
             const bool retryable = networkError == QNetworkReply::TimeoutError
                 || networkError == QNetworkReply::ProxyTimeoutError
                 || networkError == QNetworkReply::ProxyConnectionRefusedError
+                || networkError == QNetworkReply::ConnectionRefusedError
+                || networkError == QNetworkReply::HostNotFoundError
                 || networkError == QNetworkReply::TemporaryNetworkFailureError
-                || networkError == QNetworkReply::RemoteHostClosedError;
-            if (retryable) {
-                const bool implicitProxy = !settings.net_use_proxy
-                    && settings.spmode_system_proxy && settings.started_id >= 0;
-                if (implicitProxy) {
+                || networkError == QNetworkReply::RemoteHostClosedError
+                || networkError == QNetworkReply::SslHandshakeFailedError;
+            if (retryable || !resp.error.isEmpty()) {
+                const bool throughVpnOrProxy = settings.started_id >= 0
+                    && (settings.spmode_vpn || settings.spmode_system_proxy || settings.net_use_proxy);
+                if (throughVpnOrProxy) {
                     const QString proxyError = resp.error;
-                    MW_show_log(QObject::tr("Subscription %1 failed through the local proxy; trying without it.")
+                    MW_show_log(QObject::tr("Subscription %1 failed through VPN/proxy; retrying via clean direct network.")
                                     .arg(groupName));
                     resp = NetworkRequestHelper::HttpGet(url, sendHwid, false, true, true);
                     if (!resp.error.isEmpty()) {
-                        combinedError = QObject::tr("Local proxy: %1; without local proxy: %2")
+                        combinedError = QObject::tr("VPN/proxy: %1; direct without VPN: %2")
                                             .arg(proxyError, resp.error);
                     }
                 } else {
@@ -812,11 +815,18 @@ namespace Subscription {
             return resp;
         }
 
-        bool looksLikeHwidPlaceholder(const RawUpdater& updater) {
-            if (updater.updated_order.size() != 1) return false;
-            const auto& ent = updater.updated_order.first();
-            if (!ent || !ent->outbound) return false;
-            return ent->outbound->server == "0.0.0.0" && ent->outbound->server_port <= 1;
+        bool looksLikeHwidPlaceholder(const RawUpdater& updater, bool hwidActiveHeader) {
+            std::vector<Subscription::SubscriptionProfileHint> hints;
+            hints.reserve(updater.updated_order.size());
+            for (const auto& ent : updater.updated_order) {
+                if (!ent || !ent->outbound) continue;
+                hints.push_back({
+                    ent->outbound->name.toStdString(),
+                    ent->outbound->server.toStdString(),
+                    ent->outbound->server_port,
+                });
+            }
+            return Subscription::looksLikeHwidPlaceholderProfiles(hints, hwidActiveHeader);
         }
 
         QString buildHwidRejectedReason(const Subscription::HwidResponseMeta& meta) {
@@ -1063,7 +1073,7 @@ namespace Subscription {
             return;
         }
         content.clear();
-        if (asURL && responseMeta.hwidActive && looksLikeHwidPlaceholder(*rawUpdater)) {
+        if (asURL && looksLikeHwidPlaceholder(*rawUpdater, responseMeta.hwidActive)) {
             if (!sendHwid) {
                 const auto prompt = QObject::tr(
                     "The subscription \"%1\" returned an unsupported-client placeholder while HWID sending is disabled.\n\n"
@@ -1091,7 +1101,7 @@ namespace Subscription {
                     return;
                 }
             }
-            if (responseMeta.hwidActive && looksLikeHwidPlaceholder(*rawUpdater)) {
+            if (looksLikeHwidPlaceholder(*rawUpdater, responseMeta.hwidActive)) {
                 reportFailure(buildHwidRejectedReason(responseMeta));
                 return;
             }

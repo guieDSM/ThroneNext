@@ -323,6 +323,8 @@ set(PROJECT_SOURCES
         include/ui/setting/RawRouteItem.h
         src/ui/setting/QuickRouteDialog.cpp
         include/ui/setting/QuickRouteDialog.h
+        src/ui/setting/BrowserExtensionDialog.cpp
+        include/ui/setting/BrowserExtensionDialog.h
         src/database/entities/QuickRoutePolicy.cpp
         include/database/entities/QuickRoutePolicy.hpp
 

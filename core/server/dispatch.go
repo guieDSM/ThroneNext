@@ -119,6 +119,7 @@ var handlers = map[string]handlerFn{
 	"IsPrivileged":        handle(globalServer.IsPrivileged),
 	"SetSystemDNS":        handle(globalServer.SetSystemDNS),
 	"GetDefaultInterface": handle(globalServer.GetDefaultInterface),
+	"DirectHttpGet":       handle(globalServer.DirectHttpGet),
 	"SpeedTest":           handle(globalServer.SpeedTest),
 	"QuerySpeedTest":      handle(globalServer.QuerySpeedTest),
 	"QueryCountryTest":    handle(globalServer.QueryCountryTest),

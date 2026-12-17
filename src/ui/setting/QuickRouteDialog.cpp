@@ -1,5 +1,6 @@
 #include "include/ui/setting/QuickRouteDialog.h"
 
+#include "include/ui/setting/BrowserExtensionDialog.h"
 #include "include/database/RoutesRepo.h"
 #include "include/database/SettingsRepo.h"
 #include "include/database/entities/QuickRoutePolicy.hpp"
@@ -263,6 +264,12 @@ QuickRouteDialog::QuickRouteDialog(QWidget* parent, StartTab initialTab,
     auto* diagnosticRow = new QHBoxLayout();
     scanButton_ = new QPushButton(tr("Открыть сайт для проверки"), relatedBox_);
     diagnosticRow->addWidget(scanButton_);
+    auto* extensionButton = new QPushButton(tr("Подключить расширение…"), relatedBox_);
+    connect(extensionButton, &QPushButton::clicked, this, [this] {
+        BrowserExtensionDialog extDialog(this, captureServer_ != nullptr && captureServer_->isListening());
+        extDialog.exec();
+    });
+    diagnosticRow->addWidget(extensionButton);
     auto* pasteErrors = new QPushButton(tr("Разобрать ошибки консоли…"), relatedBox_);
     diagnosticRow->addWidget(pasteErrors);
     auto* importHar = new QPushButton(tr("Разобрать HAR…"), relatedBox_);

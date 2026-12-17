@@ -631,4 +631,21 @@ namespace API {
         }
     }
 
+    libcore::DirectHttpGetResp Client::DirectHttpGet(bool *rpcOK, const libcore::DirectHttpGetReq &request) const
+    {
+        libcore::DirectHttpGetResp reply;
+        std::vector<uint8_t> resp;
+        const int reqTimeout = request.timeout_ms.value_or(20000);
+        const int ipcTimeout = std::max(reqTimeout, 20000) + 10000;
+        auto status = channel->Call("DirectHttpGet", spb::pb::serialize<std::string>(request), resp, ipcTimeout);
+
+        if (status == LocalSocketChannel::CallOK && tryDeserialize(resp, reply)) {
+            *rpcOK = true;
+            return reply;
+        } else {
+            NOT_OK
+            return {};
+        }
+    }
+
 } // namespace API

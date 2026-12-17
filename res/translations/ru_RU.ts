@@ -4747,6 +4747,14 @@ Name: %1</source>
         <source>application updates</source>
         <translation>обновления приложения</translation>
     </message>
+    <message>
+        <source>Browser extension...</source>
+        <translation>Расширение для браузера…</translation>
+    </message>
+    <message>
+        <source>Update check failed through VPN/proxy; retrying via clean direct network.</source>
+        <translation>Проверка обновлений через VPN/прокси не удалась; повторная попытка напрямую без VPN.</translation>
+    </message>
 </context>
 <context>
     <name>ProfilesTableFilterHeader</name>
@@ -5465,6 +5473,18 @@ Release note:
 
 Список изменений:
 %3</translation>
+    </message>
+    <message>
+        <source>Subscription %1 failed through VPN/proxy; retrying via clean direct network.</source>
+        <translation>Запрос подписки %1 через VPN/прокси не удался; повторная попытка по прямому каналу без VPN.</translation>
+    </message>
+    <message>
+        <source>VPN/proxy: %1; direct without VPN: %2</source>
+        <translation>Через VPN/прокси: %1; напрямую без VPN: %2</translation>
+    </message>
+    <message>
+        <source>Download %1 failed through VPN/proxy; retrying via clean direct network.</source>
+        <translation>Загрузка %1 через VPN/прокси не удалась; повторная попытка напрямую без VPN.</translation>
     </message>
 </context>
 <context>

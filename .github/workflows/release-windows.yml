@@ -121,6 +121,15 @@ jobs:
               throw "Missing packaged runtime file: $required"
             }
           }
+          $extSrc = Join-Path $PWD 'tools\chrome-route-capture'
+          if (Test-Path -LiteralPath $extSrc) {
+            $extDst = Join-Path $stage 'chrome-route-capture'
+            New-Item -ItemType Directory -Path $extDst -Force | Out-Null
+            foreach ($extFile in @('manifest.json', 'background.js', 'popup.html', 'popup.js', 'README.md')) {
+              $fp = Join-Path $extSrc $extFile
+              if (Test-Path -LiteralPath $fp) { Copy-Item -LiteralPath $fp -Destination $extDst -Force }
+            }
+          }
 
           $makensis = (Get-Command makensis.exe -ErrorAction SilentlyContinue).Source
           if (-not $makensis -and (Test-Path 'C:\Program Files (x86)\NSIS\makensis.exe')) {
@@ -142,7 +151,7 @@ jobs:
           $dirs = New-Object 'System.Collections.Generic.HashSet[string]'
           foreach ($file in $files) {
             $rel = $file.FullName.Substring($stage.Length + 1)
-            if ($rel -match '(?i)(^|\\)(config|data|logs|profiles|secrets)(\\|$)' -or $rel -match '(?i)\.(db|sqlite|sqlite3|log|json|pem|key|p12|pfx|bak)$') {
+            if ($rel -match '(?i)(^|\\)(config|data|logs|profiles|secrets)(\\|$)' -or ($rel -match '(?i)\.(db|sqlite|sqlite3|log|json|pem|key|p12|pfx|bak)$' -and $rel -notmatch '(?i)^chrome-route-capture\\manifest\.json$')) {
               throw "Private or mutable data found in package: $rel"
             }
             $relativeDir = [IO.Path]::GetDirectoryName($rel)
@@ -196,10 +205,10 @@ jobs:
             "Windows 10/11 x64 release built from commit ``$($env:GITHUB_SHA.Substring(0, 7))`` (version ``$version``).",
             "",
             "### Highlights",
-            "- **Semantic versioning & quiet update notifications**: moves to standard semantic versioning (``v1.0.0``), adds background stable-release checks, and surfaces a compact update banner inside the main window without modal popups.",
-            "- **Verified in-place updates**: downloads Windows update packages with mandatory ``.sha256`` verification and updates both installed and ``-appdata`` portable setups in place while preserving profiles and ``throne.db``.",
-            "- **Upgraded installer**: NSIS installer detects previous ``InstallLocation``, stops running instances in that folder safely before updating, and preserves user databases.",
-            "- **Per-subscription HWID & UI polish**: includes per-subscription Remnawave HWID auto-detection, one-click refresh, ``∞`` unlimited expiry display, and Russian UI translations."
+            "- **Clean bypass fallback without disabling VPN**: if a subscription or update download fails over the active VPN/TUN route, Throne Core ``DirectHttpGet`` retries directly via the physical network interface (filtering out FakeIP) so RU and non-VPN subscriptions refresh without disconnecting VPN.",
+            "- **Universal HWID prompt detection**: detects HWID-required placeholder profiles both by ``X-Hwid-Not-Supported`` / ``0.0.0.0:1`` and by localized/Custom Xray prompt names (e.g. ``Включите опцию HWID в приложении``).",
+            "- **In-place installer migration**: ``ThroneNext-Windows-x64-Setup.exe`` finds previous ``Throne`` / ``ThroneNext`` / portable ``Throne Next.vbs`` installations (including OneDrive Desktop shortcuts), cleans duplicate shortcuts, preserves/migrates ``throne.db``, and updates in place.",
+            "- **Guided browser extension setup**: bundles ``chrome-route-capture`` in the release and adds an intuitive step-by-step setup wizard in **Tools -> Browser extension...** and **Add Exception**."
           )
           $notesFile = Join-Path $env:RUNNER_TEMP 'release-notes.md'
           Set-Content -LiteralPath $notesFile -Encoding utf8 -Value ($notesLines -join "`n")

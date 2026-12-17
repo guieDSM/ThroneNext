@@ -126,4 +126,23 @@ int main() {
     const std::vector<std::string> rawArgs{"-tray", "-appdata", "D:\\Throne Next\\data", "-flag_restart_tun_on", "-debug"};
     const auto keptArgs = filterRestartArguments(rawArgs);
     assert((keptArgs == std::vector<std::string>{"-appdata", "D:\\Throne Next\\data", "-debug"}));
+
+    // HWID placeholder detection handles both 0.0.0.0:1 and named prompt banners (e.g. Custom Xray Config).
+    // "Включите опцию HWID в приложении"
+    assert(isHwidPromptProfileName("\xD0\x92\xD0\xBA\xD0\xBB\xD1\x8E\xD1\x87\xD0\xB8\xD1\x82\xD0\xB5 \xD0\xBE\xD0\xBF\xD1\x86\xD0\xB8\xD1\x8E HWID \xD0\xB2 \xD0\xBF\xD1\x80\xD0\xB8\xD0\xBB\xD0\xBE\xD0\xB6\xD0\xB5\xD0\xBD\xD0\xB8\xD0\xB8"));
+    assert(isHwidPromptProfileName("Please ENABLE HWID in client"));
+    assert(!isHwidPromptProfileName("Finland, Helsinki"));
+
+    const std::vector<SubscriptionProfileHint> customMultiPlaceholder{
+        {"\xD0\x92\xD0\xBA\xD0\xBB\xD1\x8E\xD1\x87\xD0\xB8\xD1\x82\xD0\xB5 \xD0\xBE\xD0\xBF\xD1\x86\xD0\xB8\xD1\x8E HWID \xD0\xB2 \xD0\xBF\xD1\x80\xD0\xB8\xD0\xBB\xD0\xBE\xD0\xB6\xD0\xB5\xD0\xBD\xD0\xB8\xD0\xB8", "", 0},
+        {"Germany DE", "", 0},
+        {"Germany 2 DE", "", 0},
+    };
+    assert(looksLikeHwidPlaceholderProfiles(customMultiPlaceholder, false));
+
+    const std::vector<SubscriptionProfileHint> monkSinglePlaceholder{
+        {"Placeholder", "0.0.0.0", 1},
+    };
+    assert(looksLikeHwidPlaceholderProfiles(monkSinglePlaceholder, true));
+    assert(!looksLikeHwidPlaceholderProfiles({{"Finland", "1.2.3.4", 443}}, true));
 }

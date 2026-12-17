@@ -17,6 +17,7 @@
 #include "include/sys/UrlScheme.hpp"
 
 #include "include/ui/setting/ThemeManager.hpp"
+#include "include/ui/setting/BrowserExtensionDialog.h"
 #include "include/ui/setting/QuickRouteDialog.h"
 #include "include/database/entities/QuickRoutePolicy.hpp"
 #include "include/ui/setting/Icon.hpp"
@@ -539,6 +540,14 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), ui(new Ui::MainWi
         m_autoSelectorDialog->activateWindow();
     });
     connect(ui->actionCheck_For_Update, &QAction::triggered, this, [=,this] { runOnNewThread([=,this] { CheckUpdate(true); }); });
+    connect(ui->actionBrowser_Extension, &QAction::triggered, this, [this] {
+        BrowserExtensionDialog extDialog(this, false, [this] {
+            if (quickRouteButton_ != nullptr) {
+                QTimer::singleShot(0, this, [this] { quickRouteButton_->click(); });
+            }
+        });
+        extDialog.exec();
+    });
 
     ui->updateBanner->hide();
     connect(ui->btn_update_now, &QPushButton::clicked, this, [this] { startPendingUpdateDownload(); });

@@ -448,6 +448,106 @@ inline std::string parseSha256ChecksumLine(std::string_view raw) {
     return out;
 }
 
+inline std::string toLowerUtf8AsciiAndCyrillic(std::string_view input) {
+    std::string out;
+    out.reserve(input.size());
+    for (std::size_t i = 0; i < input.size();) {
+        const auto c = static_cast<unsigned char>(input[i]);
+        if (c < 0x80) {
+            out.push_back(static_cast<char>(std::tolower(c)));
+            ++i;
+            continue;
+        }
+        if (i + 1 < input.size()) {
+            const auto c2 = static_cast<unsigned char>(input[i + 1]);
+            // Cyrillic UTF-8 uppercase:
+            // D0 81 (Ё) -> D1 91 (ё)
+            if (c == 0xD0 && c2 == 0x81) {
+                out.push_back(static_cast<char>(0xD1));
+                out.push_back(static_cast<char>(0x91));
+                i += 2;
+                continue;
+            }
+            // D0 90..9F (А..П) -> D0 B0..BF (а..п)
+            if (c == 0xD0 && c2 >= 0x90 && c2 <= 0x9F) {
+                out.push_back(static_cast<char>(0xD0));
+                out.push_back(static_cast<char>(c2 + 0x20));
+                i += 2;
+                continue;
+            }
+            // D0 A0..AF (Р..Я) -> D1 80..8F (р..я)
+            if (c == 0xD0 && c2 >= 0xA0 && c2 <= 0xAF) {
+                out.push_back(static_cast<char>(0xD1));
+                out.push_back(static_cast<char>(c2 - 0x20));
+                i += 2;
+                continue;
+            }
+        }
+        out.push_back(static_cast<char>(c));
+        ++i;
+    }
+    return out;
+}
+
+struct SubscriptionProfileHint {
+    std::string name;
+    std::string server;
+    int port = 0;
+};
+
+inline bool isHwidPromptProfileName(std::string_view rawName) {
+    const std::string lower = toLowerUtf8AsciiAndCyrillic(trimAscii(rawName));
+    if (lower.empty()) return false;
+    static constexpr std::array<std::string_view, 19> kPhrases{
+        "включите опцию hwid",
+        "включите hwid",
+        "включить hwid",
+        "включите отправку hwid",
+        "отправку hwid",
+        "отправка hwid",
+        "не передан hwid",
+        "нужен hwid",
+        "требуется hwid",
+        "без hwid",
+        "enable hwid",
+        "turn on hwid",
+        "hwid required",
+        "hwid is required",
+        "missing hwid",
+        "no hwid",
+        "приложение не поддерживается",
+        "app not supported",
+        "unsupported client",
+    };
+    for (const auto phrase : kPhrases) {
+        if (lower.find(phrase) != std::string::npos) {
+            return true;
+        }
+    }
+    return false;
+}
+
+inline bool looksLikeHwidPlaceholderProfiles(
+    const std::vector<SubscriptionProfileHint>& profiles,
+    bool hwidActiveHeader) {
+    if (profiles.empty()) return false;
+    if (profiles.size() == 1) {
+        const auto& only = profiles.front();
+        if (only.server == "0.0.0.0" && only.port <= 1
+            && (hwidActiveHeader || isHwidPromptProfileName(only.name))) {
+            return true;
+        }
+    }
+    if (profiles.size() <= 25) {
+        for (const auto& p : profiles) {
+            if (isHwidPromptProfileName(p.name)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 inline std::vector<std::string> filterRestartArguments(const std::vector<std::string>& rawArgs) {
     std::vector<std::string> out;
     for (std::size_t i = 0; i < rawArgs.size(); ++i) {

@@ -70,6 +70,8 @@ namespace API {
         QString AutoSelectorAction(bool *rpcOK, const QString &tag, const QString &action,
                                    const QString &member = {}) const;
 
+        [[nodiscard]] libcore::DirectHttpGetResp DirectHttpGet(bool *rpcOK, const libcore::DirectHttpGetReq &request) const;
+
     private:
         class LocalSocketChannel;
         std::unique_ptr<LocalSocketChannel> channel;

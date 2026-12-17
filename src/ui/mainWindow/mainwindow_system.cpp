@@ -863,6 +863,17 @@ void MainWindow::CheckUpdate(bool manual) {
 
     auto resp = NetworkRequestHelper::HttpGet("https://api.github.com/repos/guieDSM/ThroneNext/releases", false, false, false);
     if (!resp.error.isEmpty()) {
+        const auto& settings = *Configs::dataManager->settingsRepo;
+        if (settings.started_id >= 0 && (settings.spmode_vpn || settings.spmode_system_proxy || settings.net_use_proxy)) {
+            MW_show_log(tr("Update check failed through VPN/proxy; retrying via clean direct network."));
+            auto directResp = NetworkRequestHelper::HttpGet(
+                "https://api.github.com/repos/guieDSM/ThroneNext/releases", false, false, false, true);
+            if (directResp.error.isEmpty()) {
+                resp = std::move(directResp);
+            }
+        }
+    }
+    if (!resp.error.isEmpty()) {
         if (manual) {
             runOnUiThread([=,this] {
                 MessageBoxWarning(QObject::tr("Update"), QObject::tr("Requesting update error: %1").arg(resp.error + "\n" + resp.data));
