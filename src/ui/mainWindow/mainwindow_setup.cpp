@@ -1336,7 +1336,7 @@ MainWindow::MainWindow(QWidget *parent) : QMainWindow(parent), ui(new Ui::MainWi
         });
         runner->Add({
             tr("application updates"),
-            [] { return Configs::dataManager->settingsRepo->auto_check_update ? 720 : 0; },
+            [] { return Configs::dataManager->settingsRepo->auto_check_update ? 60 : 0; },
             [] { return Configs::dataManager->settingsRepo->update_last_check; },
             [](qint64 t) {
                 Configs::dataManager->settingsRepo->update_last_check = t;

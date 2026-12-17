@@ -880,12 +880,19 @@ void MainWindow::CheckUpdate(bool manual) {
             });
         } else {
             MW_show_log(tr("Background update check failed: %1").arg(resp.error));
+            // Retry in ~5 minutes rather than waiting a full 60-minute interval after a startup/network glitch.
+            const qint64 retryAnchor = QDateTime::currentSecsSinceEpoch() - 55 * 60;
+            runOnUiThread([retryAnchor] {
+                if (Configs::dataManager && Configs::dataManager->settingsRepo) {
+                    Configs::dataManager->settingsRepo->update_last_check = retryAnchor;
+                    Configs::dataManager->settingsRepo->Save();
+                }
+            });
         }
         return;
     }
 
     PendingUpdateInfo found;
-    bool exitFlag = false;
     const bool allowBeta = Configs::dataManager->settingsRepo->allow_beta_update;
 
     QJsonArray array = QString2QJsonArray(resp.data);
@@ -895,6 +902,7 @@ void MainWindow::CheckUpdate(bool manual) {
         const bool isPre = release["prerelease"].toBool();
         if (isPre && !allowBeta) continue;
 
+        PendingUpdateInfo candidate;
         std::vector<Subscription::ReleaseAssetCandidate> candidates;
         for (const QJsonValue asset : release["assets"].toArray()) {
             const auto obj = asset.toObject();
@@ -906,34 +914,38 @@ void MainWindow::CheckUpdate(bool manual) {
         }
 #ifdef Q_OS_WIN
         if (auto selected = Subscription::selectWindowsReleaseAsset(candidates, search.toStdString(), true)) {
-            found.isPreRelease = isPre;
-            found.tag = release["tag_name"].toString();
-            found.version = found.tag.startsWith('v', Qt::CaseInsensitive) ? found.tag.mid(1) : found.tag;
-            found.releaseUrl = release["html_url"].toString();
-            found.releaseNote = release["body"].toString();
-            found.assetName = QString::fromStdString(selected->name);
-            found.downloadUrl = QString::fromStdString(selected->downloadUrl);
-            found.sha256Url = QString::fromStdString(Subscription::selectWindowsSha256AssetUrl(candidates, selected->name));
-            found.isInstaller = selected->isInstaller;
-            exitFlag = true;
+            candidate.isPreRelease = isPre;
+            candidate.tag = release["tag_name"].toString();
+            candidate.version = candidate.tag.startsWith('v', Qt::CaseInsensitive) ? candidate.tag.mid(1) : candidate.tag;
+            candidate.releaseUrl = release["html_url"].toString();
+            candidate.releaseNote = release["body"].toString();
+            candidate.assetName = QString::fromStdString(selected->name);
+            candidate.downloadUrl = QString::fromStdString(selected->downloadUrl);
+            candidate.sha256Url = QString::fromStdString(Subscription::selectWindowsSha256AssetUrl(candidates, selected->name));
+            candidate.isInstaller = selected->isInstaller;
         }
 #else
         for (const auto &c : candidates) {
             const QString assetName = QString::fromStdString(c.name);
             if (assetName.contains(search) && assetName.section('.', -1) == QString("zip")) {
-                found.isPreRelease = isPre;
-                found.tag = release["tag_name"].toString();
-                found.version = found.tag.startsWith('v', Qt::CaseInsensitive) ? found.tag.mid(1) : found.tag;
-                found.releaseUrl = release["html_url"].toString();
-                found.releaseNote = release["body"].toString();
-                found.assetName = assetName;
-                found.downloadUrl = QString::fromStdString(c.downloadUrl);
-                exitFlag = true;
+                candidate.isPreRelease = isPre;
+                candidate.tag = release["tag_name"].toString();
+                candidate.version = candidate.tag.startsWith('v', Qt::CaseInsensitive) ? candidate.tag.mid(1) : candidate.tag;
+                candidate.releaseUrl = release["html_url"].toString();
+                candidate.releaseNote = release["body"].toString();
+                candidate.assetName = assetName;
+                candidate.downloadUrl = QString::fromStdString(c.downloadUrl);
                 break;
             }
         }
 #endif
-        if (exitFlag) break;
+        if (candidate.downloadUrl.isEmpty()) continue;
+        if (found.downloadUrl.isEmpty()
+            || Subscription::isBetterReleaseCandidate(
+                candidate.tag.toStdString(), candidate.assetName.toStdString(),
+                found.tag.toStdString(), found.assetName.toStdString())) {
+            found = std::move(candidate);
+        }
     }
 
     const QString currentVersion = QString(NKR_VERSION).trimmed();

@@ -416,6 +416,22 @@ inline std::optional<ReleaseAssetCandidate> selectWindowsReleaseAsset(
     return zipMatch;
 }
 
+inline std::string_view selectReleaseVersionToken(std::string_view tag, std::string_view assetName) {
+    if (parseReleaseVersion(tag).valid) return tag;
+    return assetName;
+}
+
+inline bool isBetterReleaseCandidate(std::string_view candidateTag,
+                                     std::string_view candidateAsset,
+                                     std::string_view currentBestTag,
+                                     std::string_view currentBestAsset) {
+    const auto candToken = selectReleaseVersionToken(candidateTag, candidateAsset);
+    const auto bestToken = selectReleaseVersionToken(currentBestTag, currentBestAsset);
+    if (!parseReleaseVersion(candToken).valid) return false;
+    if (!parseReleaseVersion(bestToken).valid) return true;
+    return isNewerReleaseVersion(candToken, bestToken);
+}
+
 inline std::string selectWindowsSha256AssetUrl(
     const std::vector<ReleaseAssetCandidate>& assets,
     std::string_view selectedAssetName) {

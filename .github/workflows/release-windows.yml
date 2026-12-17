@@ -205,6 +205,7 @@ jobs:
             "Windows 10/11 x64 release built from commit ``$($env:GITHUB_SHA.Substring(0, 7))`` (version ``$version``).",
             "",
             "### Highlights",
+            "- **Automatic update discovery & hourly checks**: ``CheckUpdate`` now scans all non-draft releases to select the highest SemVer version regardless of GitHub API sort order, checks hourly in the background with a 5-minute retry on transient startup/network errors, and installs verified updates in place.",
             "- **Clean bypass fallback without disabling VPN**: if a subscription or update download fails over the active VPN/TUN route, Throne Core ``DirectHttpGet`` retries directly via the physical network interface (filtering out FakeIP) so RU and non-VPN subscriptions refresh without disconnecting VPN.",
             "- **Universal HWID prompt detection**: detects HWID-required placeholder profiles both by ``X-Hwid-Not-Supported`` / ``0.0.0.0:1`` and by localized/Custom Xray prompt names (e.g. ``Включите опцию HWID в приложении``).",
             "- **In-place installer migration**: ``ThroneNext-Windows-x64-Setup.exe`` finds previous ``Throne`` / ``ThroneNext`` / portable ``Throne Next.vbs`` installations (including OneDrive Desktop shortcuts), cleans duplicate shortcuts, preserves/migrates ``throne.db``, and updates in place.",

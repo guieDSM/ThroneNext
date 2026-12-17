@@ -145,4 +145,12 @@ int main() {
     };
     assert(looksLikeHwidPlaceholderProfiles(monkSinglePlaceholder, true));
     assert(!looksLikeHwidPlaceholderProfiles({{"Finland", "1.2.3.4", 443}}, true));
+
+    // Selecting best release when GitHub returns v2026.12.17 before v1.0.1.
+    assert(isBetterReleaseCandidate("v1.0.1", "Throne-1.0.1-windows64.zip",
+                                    "v2026.12.17", "Throne-2026.12.17-windows64.zip"));
+    assert(!isBetterReleaseCandidate("v2026.12.17", "Throne-2026.12.17-windows64.zip",
+                                     "v1.0.1", "Throne-1.0.1-windows64.zip"));
+    assert(isBetterReleaseCandidate("v1.0.2", "Throne-1.0.2-windows64.zip",
+                                    "v1.0.1", "Throne-1.0.1-windows64.zip"));
 }
