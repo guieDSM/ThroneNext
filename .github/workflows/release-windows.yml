@@ -99,8 +99,8 @@ jobs:
           cd build
           curl -fLso srslist.h https://raw.githubusercontent.com/throneproj/routeprofiles/rule-set/srslist.h
           cmake -GNinja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DTHRONE_BUILD_DEV_TESTS=ON ..
-          cmake --build . --target Throne throne_asset_path_policy_test throne_subscription_hwid_policy_test throne_subscription_refresh_policy_test throne_xhttp_validation_policy_test throne_route_decision_policy_test throne_safe_canary_policy_test throne_system_proxy_ownership_policy_test throne_diagnostic_log_policy_test throne_ruleset_policy_test throne_subscription_json_test throne_dns_address_policy_test throne_simple_route_input_policy_test --parallel 4
-          ctest --output-on-failure -R '^throne_(asset_path_policy|subscription_hwid_policy|subscription_refresh_policy|xhttp_validation_policy|route_decision_policy|safe_canary_policy|system_proxy_ownership_policy|diagnostic_log_policy|ruleset_policy|subscription_json|dns_address_policy|simple_route_input_policy)_test$'
+          cmake --build . --target Throne throne_asset_path_policy_test throne_subscription_hwid_policy_test throne_subscription_refresh_policy_test throne_xhttp_validation_policy_test throne_route_decision_policy_test throne_safe_canary_policy_test throne_system_proxy_ownership_policy_test throne_diagnostic_log_policy_test throne_ruleset_policy_test throne_subscription_json_test throne_dns_address_policy_test throne_simple_route_input_policy_test throne_process_route_policy_test throne_raw_route_policy_test --parallel 4
+          ctest --output-on-failure -R '^throne_(asset_path_policy|subscription_hwid_policy|subscription_refresh_policy|xhttp_validation_policy|route_decision_policy|safe_canary_policy|system_proxy_ownership_policy|diagnostic_log_policy|ruleset_policy|subscription_json|dns_address_policy|simple_route_input_policy|process_route_policy|raw_route_policy)_test$'
       - uses: actions/download-artifact@v8.0.1
         with:
           name: ThroneCore-release-windows-amd64
@@ -205,6 +205,7 @@ jobs:
             "Windows 10/11 x64 release built from commit ``$($env:GITHUB_SHA.Substring(0, 7))`` (version ``$version``).",
             "",
             "### Highlights",
+            "- **Direct DNS, TUN IP bypass, and sniffing for raw routing profiles**: raw profiles (like ``Default``) now populate ``dns.rules`` for both direct domains and direct-routed apps (``process_name`` / ``process_path`` / ``process_path_regex``), exclude normalized direct ``ip_cidr`` prefixes from TUN via ``route_exclude_address``, and inject ``sniff`` + ``hijack-dns`` when not locked with ``prevent_modifications``.",
             "- **Automatic update discovery & hourly checks**: ``CheckUpdate`` queries ``/releases/latest`` directly on the stable channel (and scans all releases with ``allow_beta_update``), checks hourly with a 5-minute retry on transient errors, and installs verified updates in place.",
             "- **Clean bypass fallback without disabling VPN**: if a subscription or update download fails over the active VPN/TUN route, Throne Core ``DirectHttpGet`` retries directly via the physical network interface (filtering out FakeIP) so RU and non-VPN subscriptions refresh without disconnecting VPN.",
             "- **Universal HWID prompt detection**: detects HWID-required placeholder profiles both by ``X-Hwid-Not-Supported`` / ``0.0.0.0:1`` and by localized/Custom Xray prompt names (e.g. ``Включите опцию HWID в приложении``).",

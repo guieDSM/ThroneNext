@@ -3,6 +3,7 @@
 #include <QJsonDocument>
 #include <QUrlQuery>
 #include "include/database/entities/ProcessRoutePolicy.hpp"
+#include "include/database/entities/RawRoutePolicy.hpp"
 #include "include/database/entities/RouteProfile.h"
 #include "include/database/entities/SimpleRouteInputPolicy.hpp"
 #include <iostream>
@@ -528,6 +529,10 @@ namespace Configs {
 
     std::shared_ptr<QStringList> RouteProfile::get_used_rule_sets() {
         auto res = std::make_shared<QStringList>();
+        if (isRaw) {
+            *res = RawRoutePolicy::extractRawUsedRuleSets(QString2QJsonObject(rawRoute));
+            return res;
+        }
         for (const auto& item: Rules) {
             for (const auto& ruleItem: item->rule_set) {
                 res->push_back(ruleItem);
@@ -537,9 +542,12 @@ namespace Configs {
     }
 
     QStringList RouteProfile::get_direct_sites() {
+        if (isRaw) {
+            return RawRoutePolicy::extractRawDirectSites(QString2QJsonObject(rawRoute));
+        }
         auto res = QStringList();
         for (const auto& item: Rules) {
-            if (item->outboundID == directID && item->action == "route") {
+            if (item->outboundID == directID && item->action == "route" && !item->invert) {
                 for (const auto& rset: item->rule_set) {
                     if (rset.startsWith("geosite-")) res << QString("ruleset:" + rset);
                 }
@@ -560,10 +568,37 @@ namespace Configs {
         return res;
     }
 
+    RawRoutePolicy::DirectProcessSelectors RouteProfile::get_direct_process_selectors() {
+        if (isRaw) {
+            return RawRoutePolicy::extractRawDirectProcessSelectors(QString2QJsonObject(rawRoute));
+        }
+        RawRoutePolicy::DirectProcessSelectors res;
+        QSet<QString> seenNames;
+        QSet<QString> seenPaths;
+        QSet<QString> seenRegexes;
+        for (const auto& item: Rules) {
+            if (item->outboundID == directID && item->action == "route" && !item->invert) {
+                for (const auto& name : item->process_name) {
+                    RawRoutePolicy::appendUnique(res.processNames, seenNames, name.trimmed());
+                }
+                for (const auto& path : item->process_path) {
+                    RawRoutePolicy::appendUnique(res.processPaths, seenPaths, path.trimmed());
+                }
+                for (const auto& regex : item->process_path_regex) {
+                    RawRoutePolicy::appendUnique(res.processPathRegexes, seenRegexes, regex.trimmed());
+                }
+            }
+        }
+        return res;
+    }
+
     QStringList RouteProfile::get_proxy_sites() {
+        if (isRaw) {
+            return RawRoutePolicy::extractRawProxySites(QString2QJsonObject(rawRoute));
+        }
         auto res = QStringList();
         for (const auto& item: Rules) {
-            if (item->outboundID == proxyID && item->action == "route") {
+            if (item->outboundID == proxyID && item->action == "route" && !item->invert) {
                 for (const auto& rset: item->rule_set) {
                     if (rset.startsWith("geosite-")) res << QString("ruleset:" + rset);
                 }
@@ -586,14 +621,18 @@ namespace Configs {
 
     QStringList RouteProfile::get_direct_ips()
     {
+        if (isRaw) {
+            return RawRoutePolicy::extractRawDirectIps(QString2QJsonObject(rawRoute));
+        }
         auto res = QStringList();
         for (const auto& item: Rules) {
-            if (item->outboundID == directID && item->action == "route") {
+            if (item->outboundID == directID && item->action == "route" && !item->invert) {
                 for (const auto& rset: item->rule_set) {
                     if (rset.startsWith("geoip-")) res << QString("ruleset:" + rset);
                 }
                 for (const auto& domain: item->ip_cidr) {
-                    res << QString("ip:" + domain);
+                    const QString normalized = RawRoutePolicy::normalizeIpCidr(domain);
+                    if (!normalized.isEmpty()) res << QString("ip:" + normalized);
                 }
             }
         }
@@ -602,14 +641,21 @@ namespace Configs {
 
     QStringList RouteProfile::get_hijacked_ips()
     {
+        if (isRaw) {
+            return RawRoutePolicy::extractRawHijackedIps(QString2QJsonObject(rawRoute), tunBypassablePrivateRanges());
+        }
         auto res = QStringList();
         for (const auto& item: Rules) {
+            if (item->invert) continue;
             if (item->action == "route" && item->outboundID == directID) continue;
             if (item->action != "route" && item->action != "reject") continue;
             // ip_is_private covers every range the Tun bypass carves out, so it
             // hijacks all of them at once.
             if (item->ip_is_private) res << tunBypassablePrivateRanges();
-            for (const auto& cidr: item->ip_cidr) res << cidr;
+            for (const auto& cidr: item->ip_cidr) {
+                const QString normalized = RawRoutePolicy::normalizeIpCidr(cidr);
+                if (!normalized.isEmpty()) res << normalized;
+            }
         }
         return res;
     }

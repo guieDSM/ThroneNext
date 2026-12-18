@@ -84,8 +84,8 @@ jobs:
           cd build
           curl -fLso srslist.h https://raw.githubusercontent.com/throneproj/routeprofiles/rule-set/srslist.h
           cmake -GNinja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DTHRONE_BUILD_DEV_TESTS=ON ..
-          cmake --build . --target Throne throne_asset_path_policy_test throne_subscription_hwid_policy_test throne_subscription_refresh_policy_test throne_xhttp_validation_policy_test throne_route_decision_policy_test throne_safe_canary_policy_test throne_system_proxy_ownership_policy_test throne_diagnostic_log_policy_test throne_ruleset_policy_test throne_subscription_json_test throne_dns_address_policy_test throne_simple_route_input_policy_test --parallel 4
-          ctest --output-on-failure -R '^throne_(asset_path_policy|subscription_hwid_policy|subscription_refresh_policy|xhttp_validation_policy|route_decision_policy|safe_canary_policy|system_proxy_ownership_policy|diagnostic_log_policy|ruleset_policy|subscription_json|dns_address_policy|simple_route_input_policy)_test$'
+          cmake --build . --target Throne throne_asset_path_policy_test throne_subscription_hwid_policy_test throne_subscription_refresh_policy_test throne_xhttp_validation_policy_test throne_route_decision_policy_test throne_safe_canary_policy_test throne_system_proxy_ownership_policy_test throne_diagnostic_log_policy_test throne_ruleset_policy_test throne_subscription_json_test throne_dns_address_policy_test throne_simple_route_input_policy_test throne_process_route_policy_test throne_raw_route_policy_test --parallel 4
+          ctest --output-on-failure -R '^throne_(asset_path_policy|subscription_hwid_policy|subscription_refresh_policy|xhttp_validation_policy|route_decision_policy|safe_canary_policy|system_proxy_ownership_policy|diagnostic_log_policy|ruleset_policy|subscription_json|dns_address_policy|simple_route_input_policy|process_route_policy|raw_route_policy)_test$'
       - uses: actions/download-artifact@v8.0.1
         with:
           name: ThroneCore-windows-amd64

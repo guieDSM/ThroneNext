@@ -1,5 +1,6 @@
 #pragma once
 
+#include "include/database/entities/RawRoutePolicy.hpp"
 #include "include/database/entities/RouteRule.h"
 #include <QUrl>
 #include <QJsonArray>
@@ -90,6 +91,8 @@ namespace Configs {
         std::shared_ptr<QStringList> get_used_rule_sets();
 
         QStringList get_direct_sites();
+
+        RawRoutePolicy::DirectProcessSelectors get_direct_process_selectors();
 
         QStringList get_proxy_sites();
 

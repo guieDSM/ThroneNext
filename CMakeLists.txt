@@ -603,6 +603,10 @@ if (THRONE_BUILD_DEV_TESTS)
             dev-tests/process_route_policy_test.cpp)
     target_link_libraries(throne_process_route_policy_test PRIVATE Qt6::Core)
 
+    throne_add_dev_test(throne_raw_route_policy_test
+            dev-tests/raw_route_policy_test.cpp)
+    target_link_libraries(throne_raw_route_policy_test PRIVATE Qt6::Core)
+
     throne_add_dev_test(throne_bounded_download_test dev-tests/bounded_download_test.cpp)
     target_link_libraries(throne_bounded_download_test PRIVATE Qt6::Network)
 
@@ -645,6 +649,7 @@ if (THRONE_BUILD_DEV_TESTS)
     if (NOT THRONE_RUN_QT_DEV_TESTS)
         set_tests_properties(
                 throne_process_route_policy_test
+                throne_raw_route_policy_test
                 throne_bounded_download_test
                 throne_subscription_json_test
                 throne_dns_address_policy_test

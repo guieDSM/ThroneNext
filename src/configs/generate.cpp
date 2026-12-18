@@ -131,6 +131,7 @@ namespace Configs {
         struct DNSDeps {
             bool needDirectDnsRules = false;
             DomainSelectors direct;
+            RawRoutePolicy::DirectProcessSelectors directProcesses;
             bool needProxyDnsRules = false;
             DomainSelectors proxy;
         };
@@ -601,11 +602,14 @@ namespace Configs {
                 preReqs.routing.neededRuleSets << item;
             }
 
-            // Direct domains
+            // Direct domains and direct-routed apps
             if (settings.enable_dns_routing) {
                 auto sets = routeChain->get_direct_sites();
                 parseSelectorList(sets, sinkFor(preReqs.dns.direct));
                 if (!sets.isEmpty()) preReqs.dns.needDirectDnsRules = true;
+
+                preReqs.dns.directProcesses = routeChain->get_direct_process_selectors();
+                if (!preReqs.dns.directProcesses.isEmpty()) preReqs.dns.needDirectDnsRules = true;
 
                 // Proxy sites (symmetric to direct sites): when the final DNS is
                 // direct these need an explicit remote-DNS carve-out, otherwise
@@ -961,6 +965,29 @@ namespace Configs {
 
             if (dns.needDirectDnsRules) {
                 appendDnsRoutingRules(rules, dns.direct, tags::dnsDirect);
+                if (!ctx.forTest) {
+                    if (!dns.directProcesses.processNames.isEmpty()) {
+                        rules += QJsonObject{
+                            {"process_name", QListStr2QJsonArray(dns.directProcesses.processNames)},
+                            {"action", "route"},
+                            {"server", tags::dnsDirect},
+                        };
+                    }
+                    if (!dns.directProcesses.processPaths.isEmpty()) {
+                        rules += QJsonObject{
+                            {"process_path", QListStr2QJsonArray(dns.directProcesses.processPaths)},
+                            {"action", "route"},
+                            {"server", tags::dnsDirect},
+                        };
+                    }
+                    if (!dns.directProcesses.processPathRegexes.isEmpty()) {
+                        rules += QJsonObject{
+                            {"process_path_regex", QListStr2QJsonArray(dns.directProcesses.processPathRegexes)},
+                            {"action", "route"},
+                            {"server", tags::dnsDirect},
+                        };
+                    }
+                }
             }
 
             const bool useDirectFinalDNS = settings.dns_final_out == tags::direct;
@@ -1868,6 +1895,20 @@ namespace Configs {
                         {"inbound", QJsonArray{tags::redirectIn}},
                         {"action", "sniff"},
                         {"override_destination", true},
+                    };
+                }
+            } else {
+                // Non-locked raw profiles (preventModifications == false) still rely
+                // on Throne's standard sniffing and DNS hijack plumbing unless the
+                // raw profile explicitly defines them.
+                const auto rawRules = rawRouteObj.value("rules").toArray();
+                if (!RawRoutePolicy::rawRulesHaveSniff(rawRules)) {
+                    injected.sniff = QJsonObject{{"action", "sniff"}};
+                }
+                if (!RawRoutePolicy::rawRulesHaveDnsHijack(rawRules)) {
+                    injected.dnsHijack = QJsonObject{
+                        {"protocol", "dns"},
+                        {"action", "hijack-dns"},
                     };
                 }
             }
