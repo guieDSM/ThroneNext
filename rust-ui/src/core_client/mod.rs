@@ -1,8 +1,8 @@
 //! The sole dependency boundary with the core. The UI never owns a transport,
 //! starts an engine, touches Windows proxy settings, or opens a control port.
 pub use throne_ipc::{
-    Command, Event, ExportFormat, Frame, Level as WireLevel, Log, Preview, Reply, Request, Topic,
-    VERSION, model as dto,
+    Command, Event, ExportFormat, Frame, Level as WireLevel, Log, Preview, Reply, Request, Source,
+    Topic, VERSION, model as dto,
 };
 
 use crate::validation::{Checked, Issue};
@@ -15,8 +15,14 @@ pub mod mock;
 
 #[derive(Clone)]
 pub enum Backend {
-    Mock { empty: bool },
-    Process(PathBuf),
+    Mock {
+        empty: bool,
+    },
+    Process {
+        executable: PathBuf,
+        data_dir: Option<PathBuf>,
+        engine_dir: Option<PathBuf>,
+    },
 }
 
 impl Backend {
@@ -28,7 +34,16 @@ impl Backend {
         let (client, worker) = channel(wake);
         match self {
             Self::Mock { empty } => mock::spawn(worker, *empty)?,
-            Self::Process(path) => ipc::spawn(worker, path)?,
+            Self::Process {
+                executable,
+                data_dir,
+                engine_dir,
+            } => ipc::spawn(
+                worker,
+                executable,
+                data_dir.as_deref(),
+                engine_dir.as_deref(),
+            )?,
         }
         Ok(client)
     }

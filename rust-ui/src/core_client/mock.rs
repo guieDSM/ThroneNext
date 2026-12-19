@@ -33,6 +33,8 @@ struct Peer {
     job: u64,
     group_order: BTreeMap<Id, usize>,
     profile_order: BTreeMap<Id, usize>,
+    otp: BTreeMap<Id, Otp>,
+    otp_order: BTreeMap<Id, usize>,
 }
 
 impl Peer {
@@ -47,6 +49,20 @@ impl Peer {
             job: 0,
             group_order: BTreeMap::new(),
             profile_order: BTreeMap::new(),
+            otp: if empty {
+                BTreeMap::new()
+            } else {
+                BTreeMap::from([(
+                    1,
+                    Otp {
+                        name: "Demo".into(),
+                        issuer: "example.org".into(),
+                        secret: Secret("JBSWY3DPEHPK3PXP".into()),
+                        ..Default::default()
+                    },
+                )])
+            },
+            otp_order: BTreeMap::new(),
             stats: Stats::default(),
         }
     }
@@ -155,8 +171,93 @@ impl Peer {
                 Reply::Ok
             }
             Status {} => Reply::Status(self.runtime.clone()),
+            Migration {} => Reply::Migration(None),
+            OtpList {} => {
+                let mut entries = self
+                    .otp
+                    .iter()
+                    .map(|(&id, e)| OtpInfo {
+                        id,
+                        name: e.name.clone(),
+                        issuer: e.issuer.clone(),
+                        kind: e.kind,
+                    })
+                    .collect::<Vec<_>>();
+                entries.sort_by_key(|entry| {
+                    self.otp_order.get(&entry.id).copied().unwrap_or(usize::MAX)
+                });
+                Reply::OtpList(entries)
+            }
+            OrderOtp { ids } => {
+                self.otp_order = checked_order(&ids, self.otp.keys().copied())?;
+                Reply::Ok
+            }
+            OtpSave { id, entry } => {
+                let id = valid_or_next(id, &self.otp)?;
+                text(&entry.name, 256)?;
+                text(&entry.secret.0, 1024)?;
+                self.otp.insert(id, entry);
+                Reply::Id(id)
+            }
+            OtpDelete { id } => {
+                self.otp.remove(&id).ok_or(Error::NotFound)?;
+                self.otp_order.remove(&id);
+                Reply::Ok
+            }
+            OtpCode { id } => {
+                let e = self.otp.get(&id).ok_or(Error::NotFound)?;
+                Reply::Code(super::dto::OtpCode {
+                    code: Secret("0".repeat(usize::from(e.digits.min(10)))),
+                    remaining: (e.kind == OtpKind::Totp).then_some(30),
+                })
+            }
+            OtpImport { data } => {
+                let id = valid_or_next(None, &self.otp)?;
+                let mut entry = Otp::default();
+                if let Ok(url) = url::Url::parse(data.0.trim()) {
+                    if url.scheme() != "otpauth" {
+                        return Err(Error::InvalidInput);
+                    }
+                    entry.kind = if url.host_str() == Some("hotp") {
+                        OtpKind::Hotp
+                    } else {
+                        OtpKind::Totp
+                    };
+                    entry.name = url.path().trim_start_matches('/').to_owned();
+                    for (key, v) in url.query_pairs() {
+                        match key.as_ref() {
+                            "secret" => entry.secret = Secret(v.into_owned()),
+                            "issuer" => entry.issuer = v.into_owned(),
+                            _ => {}
+                        }
+                    }
+                } else {
+                    entry.name = "OTP".into();
+                    entry.secret = data;
+                }
+                text(&entry.secret.0, 1024)?;
+                self.otp.insert(id, entry);
+                Reply::Id(id)
+            }
+            OtpExport { id } => {
+                let entry = self.otp.get(&id).ok_or(Error::NotFound)?;
+                let mut url = url::Url::parse(if entry.kind == OtpKind::Totp {
+                    "otpauth://totp/"
+                } else {
+                    "otpauth://hotp/"
+                })
+                .map_err(|_| Error::InvalidInput)?;
+                url.set_path(&entry.name);
+                url.query_pairs_mut()
+                    .append_pair("secret", &entry.secret.0)
+                    .append_pair("issuer", &entry.issuer);
+                Reply::Export(Secret(url.into()))
+            }
             Settings {} => Reply::Settings(Box::new(self.settings.clone())),
             SetSettings { settings } => {
+                if self.runtime.profile_id.is_some() {
+                    return Err(Error::Busy);
+                }
                 crate::validation::settings(&settings).map_err(|_| Error::InvalidConfig)?;
                 self.settings = *settings;
                 Reply::Ok
@@ -350,6 +451,12 @@ impl Peer {
                     })
                     .collect(),
             ),
+            PreviewSource { data } => Reply::Sources(demo_data::sources(data.0.trim())?),
+            PreviewRoute { data } => Reply::Route(Box::new(
+                Document::parse(&data.0, "Imported")
+                    .and_then(Document::into_route)
+                    .map_err(|_| Error::InvalidRoute)?,
+            )),
             Import {
                 group_id,
                 data,
@@ -431,6 +538,9 @@ impl Peer {
                 self.data.routes.get(&id).ok_or(Error::NotFound)?.clone(),
             )),
             SaveRoute { id, route } => {
+                if id.is_some() && self.runtime.route_id == id {
+                    return Err(Error::Busy);
+                }
                 let id = valid_or_next(id, &self.data.routes)?;
                 text(&route.name, 256)?;
                 if let Some(url) = &route.remote_url {
@@ -562,6 +672,12 @@ impl Peer {
     }
 
     fn exceptions(&mut self, ids: Vec<Id>, lines: &[String], remove: bool) -> Result<()> {
+        if self.runtime.route_id.is_some_and(|id| ids.contains(&id)) {
+            return Err(Error::Busy);
+        }
+        if ids.len() > 64 {
+            return Err(Error::LimitExceeded);
+        }
         if ids.is_empty() || lines.is_empty() || lines.len() > 256 {
             return Err(Error::InvalidRoute);
         }

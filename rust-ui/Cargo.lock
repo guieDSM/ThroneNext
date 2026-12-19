@@ -2916,6 +2916,7 @@ dependencies = [
  "serde",
  "serde_json",
  "throne-model",
+ "zeroize",
 ]
 
 [[package]]
@@ -2941,6 +2942,7 @@ dependencies = [
  "global-hotkey",
  "image",
  "ipnet",
+ "percent-encoding",
  "psl",
  "qrcode",
  "rfd",

@@ -9,7 +9,12 @@ use std::{
     thread,
 };
 
-pub(super) fn spawn(worker: Worker, path: &Path) -> Checked<()> {
+pub(super) fn spawn(
+    worker: Worker,
+    path: &Path,
+    data_dir: Option<&Path>,
+    engine_dir: Option<&Path>,
+) -> Checked<()> {
     if !path.is_absolute() || !path.is_file() {
         return Err(Issue::Missing);
     }
@@ -19,6 +24,14 @@ pub(super) fn spawn(worker: Worker, path: &Path) -> Checked<()> {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
+    for (flag, value) in [("--data-dir", data_dir), ("--engine-dir", engine_dir)] {
+        if let Some(dir) = value {
+            if !dir.is_absolute() {
+                return Err(Issue::File);
+            }
+            command.arg(flag).arg(dir);
+        }
+    }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

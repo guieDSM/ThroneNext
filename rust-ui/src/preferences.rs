@@ -58,7 +58,7 @@ pub struct Options {
     pub no_save: bool,
     pub preview: Option<PathBuf>,
 }
-pub const USAGE: &str = "throne-ui [--mock | --empty | --core ABSOLUTE_PATH] [--lang ru|en] [--theme system|light|dark] [--no-tray] [--no-save] [--preview-dir DIRECTORY]";
+pub const USAGE: &str = "throne-ui [--mock | --empty | --core ABSOLUTE_PATH [--data-dir ABSOLUTE_DIR] [--engine-dir ABSOLUTE_DIR]] [--lang ru|en] [--theme system|light|dark] [--no-tray] [--no-save] [--preview-dir DIRECTORY]";
 
 impl Options {
     pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Self, &'static str> {
@@ -83,7 +83,31 @@ impl Options {
                     {
                         return Err(USAGE);
                     }
-                    backend = Some(Backend::Process(path));
+                    backend = Some(Backend::Process {
+                        executable: path,
+                        data_dir: None,
+                        engine_dir: None,
+                    });
+                }
+                Some("--data-dir" | "--engine-dir") => {
+                    let Some(Backend::Process {
+                        data_dir,
+                        engine_dir,
+                        ..
+                    }) = &mut backend
+                    else {
+                        return Err(USAGE);
+                    };
+                    let field = if arg == "--data-dir" {
+                        data_dir
+                    } else {
+                        engine_dir
+                    };
+                    let dir = PathBuf::from(args.next().ok_or(USAGE)?);
+                    if !dir.is_absolute() || field.is_some() {
+                        return Err(USAGE);
+                    }
+                    *field = Some(dir);
                 }
                 Some("--mock" | "--empty") if backend.is_none() => {
                     backend = Some(Backend::Mock {

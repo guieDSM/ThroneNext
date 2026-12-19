@@ -262,6 +262,7 @@ pub fn connections() -> Vec<Connection> {
     .into_iter()
     .enumerate()
     .map(|(i, (process, dest, out, net))| Connection {
+        closed_at: None,
         id: i.to_string(),
         network: net.into(),
         destination: format!("192.0.2.{}:443", i + 1),
@@ -274,4 +275,61 @@ pub fn connections() -> Vec<Connection> {
         },
     })
     .collect()
+}
+
+pub fn sources(link: &str) -> Result<Vec<super::Source>> {
+    use crate::routes::strip_scheme;
+    let (route, path) = if let Some(encoded) = strip_scheme(link, "throne://remoteroute/") {
+        (true, encoded)
+    } else if let Some(encoded) = strip_scheme(link, "throne://addsub/") {
+        (false, encoded)
+    } else {
+        return Err(Error::InvalidUrl);
+    };
+    let raw = Secret(String::from_utf8(decode64(path)?).map_err(|_| Error::InvalidInput)?);
+    let mut sources: Vec<super::Source> = Vec::new();
+    for line in raw.0.lines() {
+        if sources.len() >= if route { 32 } else { 1 } {
+            return Err(Error::LimitExceeded);
+        }
+        let (src, fragment) = line.split_once('#').unwrap_or((line, ""));
+        let url = remote_url(src)?;
+        let name = if fragment.is_empty() {
+            url.host_str().ok_or(Error::InvalidUrl)?.to_owned()
+        } else {
+            percent_encoding::percent_decode_str(fragment)
+                .decode_utf8()
+                .map_err(|_| Error::InvalidInput)?
+                .into_owned()
+        };
+        text(&name, 256)?;
+        if sources.iter().all(|entry| entry.url.0 != url.as_str()) {
+            sources.push(super::Source {
+                url: Secret(url.into()),
+                name,
+                route,
+            });
+        }
+    }
+    if sources.is_empty() {
+        return Err(Error::InvalidUrl);
+    }
+    Ok(sources)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn remote_sources_are_checked_before_any_mutation() {
+        let link = |text: &str| format!("throne://remoteroute/{}", encode64(text.as_bytes()));
+        let items = sources(&link(
+            "https://example.org/a#Work%20VPN\nhttps://example.com/b",
+        ))
+        .unwrap();
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].name, "Work VPN");
+        assert_eq!(items[0].url.0, "https://example.org/a");
+        assert!(sources(&link("https://example.com\nhttp://example.org")).is_err());
+    }
 }
