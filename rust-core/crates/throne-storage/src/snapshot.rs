@@ -240,6 +240,21 @@ impl Store {
                     DROP TABLE saved_totals;").db()?;
             }
             sequences.extend(["groups", "profiles"]);
+            self.db
+                .execute("DELETE FROM meta WHERE name GLOB 'selector/*'", [])
+                .db()?;
+            let mut query = src
+                .prepare(
+                    "SELECT owner,payload FROM selector_refs JOIN meta ON name='selector/'||owner",
+                )
+                .db()?;
+            let mut rows = query.query([]).db()?;
+            while let Some(row) = rows.next().db()? {
+                let id = row.get::<_, Id>(0).db()?;
+                let data = row.get::<_, Vec<u8>>(1).db()?;
+                let values: Vec<SelectorUsage> = self.vault.open("selector", id, &data)?;
+                self.put_history(id, &values)?;
+            }
             for g in self.groups()? {
                 if g.count as usize > MAX_PROFILES {
                     return Err(Error::LimitExceeded);

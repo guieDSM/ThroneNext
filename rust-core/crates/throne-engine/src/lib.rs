@@ -260,6 +260,7 @@ impl Engines {
             port: p.plan.mixed_port,
             profiles: p.plan.profiles,
             selector: p.plan.selector,
+            selector_members: p.plan.selector_members,
             tracker: telemetry::Tracker::new(p.plan.tags, p.aggregate),
         };
         running.ensure_running()?;
@@ -288,6 +289,7 @@ pub struct Running {
     port: u16,
     profiles: HashSet<Id>,
     selector: Option<String>,
+    selector_members: Vec<Id>,
     tracker: telemetry::Tracker,
 }
 impl Running {
@@ -326,11 +328,28 @@ impl Running {
         let tag = self.selector.clone().ok_or(Error::Unsupported)?;
         self.authenticated()?.select(&tag, id)
     }
-    pub fn recheck(&mut self, url: &str, timeout: u32) -> Result<()> {
+    pub fn selector_members(&self) -> &[Id] {
+        &self.selector_members
+    }
+
+    pub fn recheck(&mut self, url: &str, timeout: u32) -> Result<Vec<(Id, u32)>> {
+        self.prepare_recheck(url, timeout)?.run()
+    }
+
+    pub fn prepare_recheck(&mut self, url: &str, timeout: u32) -> Result<Recheck> {
         if self.selector.is_none() {
             return Err(Error::Unsupported);
         }
-        self.authenticated()?.recheck(url, timeout)
+        remote_url(url)?;
+        let control = self.authenticated()?.clone();
+        Ok(Recheck {
+            control,
+            pid: self.children.last().ok_or(Error::EngineExited)?.id(),
+            port: self.controller,
+            url: Secret(url.into()),
+            timeout,
+            members: self.selector_members.clone(),
+        })
     }
     pub fn sample(&mut self) -> Result<Vec<(Subject, Bytes)>> {
         let data = self.authenticated()?.connections()?;
@@ -341,5 +360,28 @@ impl Running {
     }
     pub fn connections(&self, offset: u32, limit: u16) -> Result<Vec<Connection>> {
         self.tracker.page(offset, limit)
+    }
+}
+
+pub struct Recheck {
+    control: Control,
+    pid: u32,
+    port: u16,
+    url: Secret,
+    timeout: u32,
+    members: Vec<Id>,
+}
+
+impl Recheck {
+    pub fn run(self) -> Result<Vec<(Id, u32)>> {
+        if !owns_listener(self.pid, (Ipv4Addr::LOCALHOST, self.port).into(), false)? {
+            return Err(Error::EngineExited);
+        }
+        let values = self.control.recheck(&self.url.0, self.timeout)?;
+        let ids: HashSet<Id> = self.members.into_iter().collect();
+        if values.iter().any(|(id, _)| !ids.contains(id)) {
+            return Err(Error::Network);
+        }
+        Ok(values)
     }
 }

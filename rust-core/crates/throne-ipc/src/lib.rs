@@ -187,6 +187,12 @@ pub enum Command {
         job_id: u64,
     },
     Selector {},
+    SelectorPlan {
+        profile_id: Id,
+    },
+    SelectorHistory {
+        profile_id: Id,
+    },
     Select {
         member: Id,
     },
@@ -287,6 +293,8 @@ pub enum Reply {
     History(Vec<Bucket>),
     Traffic(TrafficPage),
     Selection(Selection),
+    SelectorPlan(SelectorPlan),
+    SelectorHistory(Vec<SelectorUsage>),
     Keys(KeyPair),
     OtpList(Vec<OtpInfo>),
     Code(OtpCode),

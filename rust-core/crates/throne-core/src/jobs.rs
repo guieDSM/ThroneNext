@@ -39,11 +39,21 @@ struct Batch {
     error: Option<Error>,
 }
 
+struct Sweep {
+    id: u64,
+    selector: Id,
+    members: Vec<Id>,
+    complete: bool,
+    cancel: Flag,
+    worker: JoinHandle<Result<Vec<(Id, u32)>>>,
+}
+
 #[derive(Default)]
 pub(crate) struct Jobs {
     next: u64,
     downloads: Vec<Fetch>,
     tests: Option<Batch>,
+    sweep: Option<Sweep>,
     attempts: HashMap<SourceKey, Instant>,
 }
 
@@ -66,7 +76,7 @@ impl Jobs {
         Ok(self.next)
     }
     pub fn busy(&self) -> bool {
-        self.tests.is_some() || !self.downloads.is_empty()
+        self.tests.is_some() || !self.downloads.is_empty() || self.sweep.is_some()
     }
 
     pub fn protect_tests(&self, protected: &mut HashSet<Id>) {
@@ -96,6 +106,12 @@ impl Jobs {
             .find(|f| f.id == id)
             .map(|f| &f.cancel)
             .or_else(|| {
+                self.sweep
+                    .as_ref()
+                    .filter(|t| t.id == id)
+                    .map(|t| &t.cancel)
+            })
+            .or_else(|| {
                 self.tests
                     .as_ref()
                     .filter(|t| t.id == id)
@@ -104,6 +120,45 @@ impl Jobs {
             .ok_or(Error::NotFound)?;
         flag.store(true, Ordering::Release);
         Ok(())
+    }
+
+    pub fn stop_recheck(&self) {
+        if let Some(sweep) = &self.sweep {
+            sweep.cancel.store(true, Ordering::Release);
+        }
+    }
+
+    pub fn recheck(
+        &mut self,
+        task: throne_engine::Recheck,
+        selector: Id,
+        members: &[Id],
+        complete: bool,
+    ) -> Result<u64> {
+        if self.sweep.is_some() || self.tests.is_some() {
+            return Err(Error::Busy);
+        }
+        let id = self.id()?;
+        let cancel = Flag::default();
+        let flag = cancel.clone();
+        let worker = Builder::new()
+            .name("selector-check".into())
+            .spawn(move || {
+                if flag.load(Ordering::Acquire) {
+                    return Err(Error::Cancelled);
+                }
+                task.run()
+            })
+            .map_err(|_| Error::Unavailable)?;
+        self.sweep = Some(Sweep {
+            id,
+            selector,
+            members: members.to_vec(),
+            complete,
+            cancel,
+            worker,
+        });
+        Ok(id)
     }
     pub fn refresh(&mut self, db: &Store, route: bool, id: Id) -> Result<u64> {
         if self.downloads.len() >= MAX_DOWNLOADS {
@@ -170,7 +225,7 @@ impl Jobs {
         url: Option<Secret>,
         settings: &Settings,
     ) -> Result<u64> {
-        if self.tests.is_some() {
+        if self.tests.is_some() || self.sweep.is_some() {
             return Err(Error::Busy);
         }
         if ids.is_empty() || ids.len() > MAX_PROFILES {
@@ -210,6 +265,34 @@ impl Jobs {
         active_route: Option<Id>,
     ) -> Vec<Event> {
         let mut events = Vec::new();
+        if self.sweep.as_ref().is_some_and(|s| s.worker.is_finished())
+            && let Some(s) = self.sweep.take()
+        {
+            let result = s.worker.join().unwrap_or(Err(Error::Internal));
+            let result = if s.cancel.load(Ordering::Acquire) {
+                Err(Error::Cancelled)
+            } else {
+                result.and_then(|delays| {
+                    db.record_recheck(s.selector, &s.members, &delays, s.complete)
+                })
+            };
+            let error = match result {
+                Ok(results) => {
+                    events.extend(results.into_iter().map(|result| Event::Test {
+                        job_id: s.id,
+                        result,
+                    }));
+                    events.push(Event::Catalog);
+                    None
+                }
+                Err(e) => Some(e),
+            };
+            events.push(Event::Finished {
+                job_id: s.id,
+                error,
+                changes: None,
+            });
+        }
         for i in (0..self.downloads.len()).rev() {
             if !self.downloads[i].worker.is_finished() {
                 continue;
@@ -275,6 +358,8 @@ impl Jobs {
     }
 
     pub fn shutdown(&mut self) {
+        self.stop_recheck();
+        self.sweep = None;
         for f in &self.downloads {
             f.cancel.store(true, Ordering::Release);
         }

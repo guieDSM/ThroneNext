@@ -40,11 +40,25 @@ pub(super) fn profile(
                     | "tolerance_ms"
                     | "test_url"
                     | "pinned_id"
+                    | "result_validity_mins"
+                    | "interrupt_on_switch"
+                    | "connectivity_url"
+                    | "bench_interval_sec"
+                    | "watch_interval_sec"
+                    | "active_size"
+                    | "sampling"
+                    | "max_rtt_ms"
+                    | "expected"
+                    | "dial_retries"
+                    | "balance"
+                    | "balance_mode"
+                    | "balance_interval_sec"
             )
         });
         if m.get("test_url") == Some(&json!("")) {
             m.remove("test_url");
         }
+        m.insert("mode".into(), json!("throne"));
         if m.get("pinned_id") == Some(&json!(-1)) {
             m.remove("pinned_id");
         }

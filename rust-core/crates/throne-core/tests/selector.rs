@@ -12,6 +12,13 @@ use throne_storage::Store;
 #[test]
 #[ignore = "requires THRONE_TEST_ENGINES"]
 fn multiple_xray_members_share_a_child_and_support_switching() {
+    switching("THRONE_TEST_ENGINES", "urltest");
+    if std::env::var_os("THRONE_TEST_FORK").is_some() {
+        switching("THRONE_TEST_FORK", "throne");
+    }
+}
+
+fn switching(directory: &str, mode: &str) {
     let store = Store::memory().unwrap();
     store.defaults().unwrap();
     let group = store.groups().unwrap()[0].id;
@@ -27,7 +34,7 @@ fn multiple_xray_members_share_a_child_and_support_switching() {
         .unwrap();
         members.push(store.save_profile(None, group, p).unwrap());
     }
-    let selector=from_value(json!({"type":"autoselector","gid":group,"test_url":"https://fixture.invalid/","pinned_id":members[1]})).unwrap();
+    let selector=from_value(json!({"type":"autoselector","mode":mode,"gid":group,"test_url":"https://fixture.invalid/","pinned_id":members[1],"balance":mode=="throne"})).unwrap();
     let id = store.save_profile(None, group, selector).unwrap();
     let prepared = Prepared::new(
         &store,
@@ -45,7 +52,7 @@ fn multiple_xray_members_share_a_child_and_support_switching() {
         },
     )
     .unwrap();
-    let root = PathBuf::from(std::env::var_os("THRONE_TEST_ENGINES").unwrap());
+    let root = PathBuf::from(std::env::var_os(directory).unwrap());
     let engines = Engines::new(&root).unwrap();
     let handle = std::thread::spawn(move || {
         use std::io::{Read, Write};
@@ -65,6 +72,8 @@ fn multiple_xray_members_share_a_child_and_support_switching() {
     let mut running = engines.start(prepared, &cancel).unwrap();
     assert_eq!(running.process_count(), 2);
     let info = running.selector().unwrap();
+    assert_eq!(info.active_id, Some(members[1]));
+    assert_eq!(info.pinned_id, Some(members[1]));
     assert_eq!(info.selected, format!("member-{}", members[1]));
     assert_eq!(info.members.len(), 4);
     assert_eq!(running.select(10000), Err(Error::NotFound));

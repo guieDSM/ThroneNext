@@ -3,11 +3,13 @@
 
 mod build;
 mod dns;
+mod selector;
 mod validate;
 mod xray;
 
 pub use build::{Catalog, Plan, PortAllocator, compile};
 pub use dns::validate_settings;
+pub use selector::selector_plan;
 pub use validate::{endpoint, from_value, normalize, protocol, validate_group};
 
 use serde_json::{Map, Value};

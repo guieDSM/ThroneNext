@@ -139,4 +139,61 @@ pub struct Selection {
     pub selected: String,
     pub members: Vec<String>,
     pub history: Vec<u32>,
+    pub active_id: Option<Id>,
+    pub pinned_id: Option<Id>,
+    pub measurements: Vec<LiveLatency>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct LiveLatency {
+    pub id: Id,
+    pub delay_ms: u32,
+    pub measured_at: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct MemberLatency {
+    pub id: Id,
+    pub delay_ms: i32,
+    pub age_sec: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SkipReason {
+    Unsupported,
+    ChainMember,
+    Name,
+    Country,
+    Unavailable,
+    PoolLimit,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RejectedMember {
+    pub id: Id,
+    pub reason: SkipReason,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SelectorPlan {
+    pub pool: Vec<Id>,
+    pub built: Vec<Id>,
+    pub fresh: Vec<MemberLatency>,
+    pub rejected: Vec<RejectedMember>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SelectorUsage {
+    pub id: Id,
+    pub first: i64,
+    pub last: i64,
+    pub builds: u32,
+    pub fails: u32,
+    pub name: String,
 }

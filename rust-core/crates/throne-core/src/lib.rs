@@ -199,6 +199,13 @@ impl Service {
                 return Err(e);
             }
         }
+        if !engine.selector_members().is_empty()
+            && let Err(e) = self
+                .db
+                .selector_built(start.profile_id, engine.selector_members())
+        {
+            self.log(Level::Warn, Log::Storage, Some(e));
+        }
         self.active = Some(Active {
             engine,
             start,
@@ -232,6 +239,7 @@ impl Service {
         Ok(())
     }
     fn stop(&mut self) -> Result<()> {
+        self.jobs.stop_recheck();
         let was_active = self.active.is_some();
         if was_active && self.settings.stats {
             let _ = self.sample();

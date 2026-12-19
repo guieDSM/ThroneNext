@@ -4,6 +4,7 @@
 mod catalog;
 mod migration;
 mod otp;
+mod selector;
 mod snapshot;
 mod traffic;
 

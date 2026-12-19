@@ -688,6 +688,17 @@ pub fn normalize(p: &mut Profile) -> Result<()> {
                 || !(1..=512).contains(&sel.build_limit)
                 || sel.build_limit > sel.pool_cap
                 || !(10..=86400).contains(&sel.interval_sec)
+                || !(10..=86400).contains(&sel.bench_interval_sec)
+                || !(3..=86400).contains(&sel.watch_interval_sec)
+                || !(5..=86400).contains(&sel.balance_interval_sec)
+                || !(1..=512).contains(&sel.active_size)
+                || !(1..=512).contains(&sel.expected)
+                || !(1..=100).contains(&sel.sampling)
+                || sel.dial_retries > 16
+                || sel.max_rtt_ms > 60000
+                || sel.result_validity_mins > 525600
+                || sel.mode == SelectorMode::Urltest
+                    && (sel.balance || !sel.connectivity_url.is_empty() || sel.max_rtt_ms != 0)
                 || sel.pinned_id.is_some_and(|id| id < 0)
             {
                 return Err(BAD);
@@ -695,7 +706,12 @@ pub fn normalize(p: &mut Profile) -> Result<()> {
             if !sel.name_filter.is_empty() {
                 throne_routing::regex(&sel.name_filter)?;
             }
-            remote_url(&sel.test_url)?;
+            if !sel.test_url.is_empty() {
+                remote_url(&sel.test_url)?;
+            }
+            if !sel.connectivity_url.is_empty() {
+                remote_url(&sel.connectivity_url)?;
+            }
             if !sel.country_filter.is_empty()
                 && sel.country_filter.split(',').any(|s| {
                     s.trim().len() != 2 || !s.trim().bytes().all(|b| b.is_ascii_alphabetic())

@@ -48,15 +48,35 @@ impl Control {
     }
     pub fn selector(&self, tag: &str) -> Result<Selection> {
         let tag = selector_tag(tag)?;
-        let value = self.get(&format!("/proxies/{tag}"), 256 * 1024)?;
+        let proxies = self.get("/proxies", MAX_DOCUMENT)?;
+        let entries = &proxies["proxies"];
+        let value = &entries[tag];
         let selected = text(value["now"].as_str().ok_or(Error::Network)?, 128)?.to_string();
         let mut members = Vec::new();
+        let mut measurements = Vec::new();
         for s in value["all"]
             .as_array()
             .filter(|a| a.len() <= 513)
             .ok_or(Error::Network)?
         {
-            members.push(text(s.as_str().ok_or(Error::Network)?, 128)?.to_owned());
+            let name = text(s.as_str().ok_or(Error::Network)?, 128)?;
+            if let Some(id) = member_id(name)
+                && let Some(history) = entries[name]["history"].as_array().and_then(|v| v.last())
+                && let Some(delay_ms) = history["delay"]
+                    .as_u64()
+                    .and_then(|n| u32::try_from(n).ok())
+            {
+                let measured_at = history["time"]
+                    .as_str()
+                    .and_then(|s| text(s, 64).ok())
+                    .map(str::to_owned);
+                measurements.push(LiveLatency {
+                    id,
+                    delay_ms,
+                    measured_at,
+                });
+            }
+            members.push(name.to_owned());
         }
         let history = value["history"]
             .as_array()
@@ -65,10 +85,19 @@ impl Control {
             .take(128)
             .filter_map(|v| u32::try_from(v["delay"].as_u64()?).ok())
             .collect();
+        let pinned_id = member_id(&selected);
+        let active_id = if selected == "automatic" {
+            entries["automatic"]["now"].as_str().and_then(member_id)
+        } else {
+            pinned_id
+        };
         Ok(Selection {
             selected,
             members,
             history,
+            active_id,
+            pinned_id,
+            measurements,
         })
     }
     pub fn select(&self, tag: &str, member: Id) -> Result<()> {
@@ -93,8 +122,11 @@ impl Control {
         }
         Ok(())
     }
-    pub fn recheck(&self, url: &str, timeout_ms: u32) -> Result<()> {
+    pub fn recheck(&self, url: &str, timeout_ms: u32) -> Result<Vec<(Id, u32)>> {
         remote_url(url)?;
+        if !(250..=60000).contains(&timeout_ms) {
+            return Err(Error::InvalidInput);
+        }
         let query = url::form_urlencoded::Serializer::new(String::new())
             .append_pair("url", url)
             .append_pair("timeout", &timeout_ms.to_string())
@@ -108,9 +140,30 @@ impl Control {
             .header("Authorization", &self.auth.0)
             .call()
             .map_err(map_error)?;
-        body(response, 256 * 1024)?;
-        Ok(())
+        let value = strict_json(&body(response, 256 * 1024)?, 256 * 1024)?;
+        let fields = value
+            .as_object()
+            .filter(|m| m.len() <= 512)
+            .ok_or(Error::Network)?;
+        fields
+            .iter()
+            .map(|(tag, ms)| {
+                let id = member_id(tag).ok_or(Error::Network)?;
+                let delay = ms
+                    .as_u64()
+                    .and_then(|n| u32::try_from(n).ok())
+                    .ok_or(Error::Network)?;
+                Ok((id, delay))
+            })
+            .collect()
     }
+}
+
+fn member_id(tag: &str) -> Option<Id> {
+    tag.strip_prefix("member-")?
+        .parse::<Id>()
+        .ok()
+        .filter(|n| *n >= 0)
 }
 
 fn selector_tag(tag: &str) -> Result<&str> {

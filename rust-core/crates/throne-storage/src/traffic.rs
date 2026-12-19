@@ -46,6 +46,8 @@ impl Store {
                 ON CONFLICT(subject,seconds,bucket) DO UPDATE SET up=up+excluded.up,down=down+excluded.down",[cutoff]).db()?;
             self.db.execute("DELETE FROM traffic WHERE seconds=60 AND bucket<?",[cutoff]).db()?;
             self.db.execute("DELETE FROM traffic WHERE bucket<?",[expiry]).db()?;
+            self.db.execute("DELETE FROM meta WHERE name GLOB 'selector/*'
+                AND NOT EXISTS (SELECT 1 FROM selector_refs WHERE owner=CAST(substr(meta.name,10) AS INTEGER))",[]).db()?;
             Ok(())
         })
     }

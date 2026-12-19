@@ -26,12 +26,14 @@ pub struct Plan {
     pub controller: u16,
     pub bearer: Secret,
     pub selector: Option<String>,
+    pub selector_members: Vec<Id>,
     pub profiles: HashSet<Id>,
     pub tags: HashMap<String, Id>,
 }
 
 struct Builder<'a> {
     catalog: &'a dyn Catalog,
+    settings: &'a Settings,
     ports: &'a mut dyn PortAllocator,
     plan: Plan,
     out: Vec<Value>,
@@ -89,11 +91,13 @@ pub fn compile(
         controller,
         bearer,
         selector: None,
+        selector_members: Vec::new(),
         profiles: HashSet::new(),
         tags: HashMap::new(),
     };
     let mut b = Builder {
         catalog,
+        settings: s,
         ports,
         plan,
         inbounds,
@@ -239,52 +243,30 @@ impl Builder<'_> {
     }
 
     fn selector(&mut self, s: Selector, tag: &str, g: &Group) -> Result<()> {
-        let filter = if s.name_filter.is_empty() {
-            None
-        } else {
-            Some(routing::regex(&s.name_filter)?)
-        };
-        let mut members = self.catalog.members(s.gid)?;
-        members.retain(|m| {
-            !matches!(
-                m.kind,
-                Protocol::Autoselector | Protocol::Chain | Protocol::Direct
-            ) && ![g.front, g.landing].contains(&Some(m.id))
-                && !(s.exclude_unavailable && m.latency_ms.is_some_and(|ms| ms < 0))
-                && filter.as_ref().is_none_or(|f| f.is_match(&m.name))
-                && (s.country_filter.is_empty()
-                    || m.country.as_ref().is_some_and(|c| {
-                        s.country_filter
-                            .split(',')
-                            .any(|v| v.trim().eq_ignore_ascii_case(c))
-                    }))
-        });
-        members.sort_by_key(|m| {
-            (
-                s.pinned_id != Some(m.id),
-                m.latency_ms.filter(|ms| *ms > 0).unwrap_or(i32::MAX),
-                m.id,
-            )
-        });
-        members.truncate(s.pool_cap.min(s.build_limit));
-        if members.is_empty() {
+        let ranked = crate::selector::rank(self.catalog, &s, g, now())?;
+        if ranked.built.is_empty() {
             return Err(Error::NotFound);
         }
-        let mut tags = Vec::with_capacity(members.len());
-        for m in members {
-            let name = format!("member-{}", m.id);
-            self.chain(&[m.id], &name, g)?;
+        let mut tags = Vec::with_capacity(ranked.built.len() + 1);
+        for &id in &ranked.built {
+            let name = format!("member-{id}");
+            self.chain(&[id], &name, g)?;
             tags.push(name);
         }
-        self.out.push(json!({"type":"urltest","tag":"automatic","outbounds":tags,"url":s.test_url,
-            "interval":format!("{}s",s.interval_sec),"tolerance":s.tolerance_ms,"interrupt_exist_connections":true}));
+        self.out.push(crate::selector::automatic(
+            &s,
+            self.settings,
+            &ranked,
+            &tags,
+        ));
+        self.plan.selector_members = ranked.built;
         let selected = s
             .pinned_id
             .map(|id| format!("member-{id}"))
             .filter(|t| tags.contains(t))
             .unwrap_or_else(|| "automatic".into());
         tags.insert(0, "automatic".into());
-        self.out.push(json!({"type":"selector","tag":tag,"default":selected,"outbounds":tags,"interrupt_exist_connections":true}));
+        self.out.push(json!({"type":"selector","tag":tag,"default":selected,"outbounds":tags,"interrupt_exist_connections":s.interrupt_on_switch}));
         self.plan.selector = Some(tag.to_owned());
         Ok(())
     }

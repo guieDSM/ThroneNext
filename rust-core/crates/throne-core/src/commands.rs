@@ -409,13 +409,35 @@ impl Service {
                     .selector()?,
             )),
             C::Select { member } => self.select(member),
+            C::SelectorPlan { profile_id } => Ok(Reply::SelectorPlan(
+                throne_config::selector_plan(&self.db, profile_id)?,
+            )),
+            C::SelectorHistory { profile_id } => Ok(Reply::SelectorHistory(
+                self.db.selector_history(profile_id)?,
+            )),
             C::Recheck {} => {
-                self.active
-                    .as_mut()
-                    .ok_or(Error::Unavailable)?
+                let active = self.active.as_mut().ok_or(Error::Unavailable)?;
+                let id = active.start.profile_id;
+                let (_, profile) = self.db.get_profile(id)?;
+                if profile.kind != Protocol::Autoselector {
+                    return Err(Error::Unsupported);
+                }
+                let options: Selector =
+                    serde_json::from_value(profile.settings).map_err(|_| Error::InvalidProfile)?;
+                let url = if options.test_url.is_empty() {
+                    &self.settings.test_url
+                } else {
+                    &options.test_url
+                };
+                let task = active
                     .engine
-                    .recheck(&self.settings.test_url, self.settings.test_timeout_ms)?;
-                Ok(Reply::Ok)
+                    .prepare_recheck(url, self.settings.test_timeout_ms)?;
+                Ok(Reply::Job(self.jobs.recheck(
+                    task,
+                    id,
+                    active.engine.selector_members(),
+                    options.mode == SelectorMode::Throne,
+                )?))
             }
             C::WireguardKeys {} => Ok(Reply::Keys(wireguard()?)),
             C::OtpList {} => Ok(Reply::OtpList(self.db.list_otp()?)),

@@ -305,7 +305,13 @@ impl Store {
                 self.put_profile(Some(pid),gid,&mut p,true)?;
                 valid.insert(pid);
                 if !matches!(p.kind,Protocol::Chain | Protocol::Autoselector){simple.insert(pid);}
-                if p.kind==Protocol::Autoselector{self.archive("selector",pid,&row)?;}
+                if p.kind==Protocol::Autoselector{
+                    self.archive("selector",pid,&row)?;
+                    let mut raw=strict_json(string(&row,"outbound_json").as_bytes(),MAX_PROFILE)?;
+                    if let Ok(entries)=serde_json::from_value::<Vec<SelectorUsage>>(raw["history"].take())
+                        && let Err(e)=self.put_history(pid,&entries)
+                        && e!=Error::InvalidInput {return Err(e);}
+                }
                 let pos=indexes.get(&(gid,pid)).copied().unwrap_or(MAX_PROFILES+*count);
                 let latency=row["latency"].as_i64().filter(|x|(-1..=i64::from(i32::MAX)).contains(x)&& *x!=0);
                 let country=string(&row,"test_country");
