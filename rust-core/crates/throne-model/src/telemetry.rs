@@ -81,6 +81,28 @@ pub enum Subject {
     App(String),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TrafficScope {
+    Apps,
+    Profiles,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct TrafficRow {
+    pub subject: Subject,
+    pub bytes: Bytes,
+    pub last_bucket: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct TrafficPage {
+    pub rows: Vec<TrafficRow>,
+    pub has_more: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Bucket {

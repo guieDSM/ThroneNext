@@ -122,6 +122,53 @@ fn subscription_rotation_protection_and_rollup() {
 }
 
 #[test]
+fn ranked_subject_totals_have_stable_pages_and_disjoint_scopes() {
+    use TrafficScope::*;
+    let db = Store::memory().unwrap();
+    let a = Subject::App("a.exe".into());
+    let b = Subject::App("b.exe".into());
+    let c = Subject::App("C.exe".into());
+    let p = Subject::Profile(0);
+    let bytes = Bytes { up: 10, down: 20 };
+    db.record(
+        10,
+        &[
+            (a.clone(), bytes),
+            (b.clone(), bytes),
+            (c.clone(), bytes),
+            (p.clone(), bytes),
+        ],
+    )
+    .unwrap();
+    db.record(90, &[(c, bytes)]).unwrap();
+    let top = db.traffic(Apps, 0, 120, 0, 2).unwrap();
+    assert!(top.has_more);
+    assert_eq!(
+        top.rows[0],
+        TrafficRow {
+            subject: Subject::App("c.exe".into()),
+            last_bucket: 60,
+            bytes: Bytes { up: 20, down: 40 }
+        }
+    );
+    assert_eq!(top.rows[1].subject, a);
+    let last = db.traffic(Apps, 0, 120, 2, 2).unwrap();
+    assert!(!last.has_more);
+    assert_eq!(last.rows[0].subject, b);
+    assert_eq!(
+        db.traffic(Profiles, 0, 120, 0, 3).unwrap().rows[0].subject,
+        p
+    );
+    assert!(db.traffic(Profiles, 60, 120, 0, 3).unwrap().rows.is_empty());
+    assert!(db.traffic(Profiles, 120, 60, 0, 3).is_err());
+    assert!(db.traffic(Apps, 0, 120, 0, 501).is_err());
+    db.maintain(50 * 3600, 90).unwrap();
+    let rolled = db.traffic(Apps, 0, 120, 0, 2).unwrap();
+    assert_eq!(rolled.rows[0].bytes, top.rows[0].bytes);
+    assert_eq!(rolled.rows[0].last_bucket, 0);
+}
+
+#[test]
 fn disk_records_backup_and_tampering() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("core.db");

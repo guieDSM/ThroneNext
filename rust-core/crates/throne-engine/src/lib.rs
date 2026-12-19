@@ -48,6 +48,7 @@ pub struct Prepared {
     reservations: Reservations,
     assets: Vec<String>,
     needs_privileges: bool,
+    aggregate: Option<Id>,
 }
 impl Prepared {
     pub fn new(
@@ -59,11 +60,19 @@ impl Prepared {
         let mut reservations = Reservations::default();
         let plan = throne_config::compile(catalog, &mut reservations, settings, start, route)?;
         let assets = route.rule_set.iter().map(|r| r.file.clone()).collect();
+        // Aggregate counters include connections that start and finish between
+        // snapshots. Only attribute them when all bytes belong to one profile.
+        let aggregate = (route.default_outbound == Target::PROXY
+            && route.rules.is_empty()
+            && plan.profiles.len() == 1
+            && plan.tags.get("proxy") == Some(&start.profile_id))
+        .then_some(start.profile_id);
         Ok(Self {
             plan,
             reservations,
             assets,
             needs_privileges: start.tun || start.system_dns,
+            aggregate,
         })
     }
     pub fn port(&self) -> u16 {
@@ -247,7 +256,7 @@ impl Engines {
             port: p.plan.mixed_port,
             profiles: p.plan.profiles,
             selector: p.plan.selector,
-            tracker: telemetry::Tracker::new(p.plan.tags),
+            tracker: telemetry::Tracker::new(p.plan.tags, p.aggregate),
         };
         running.ensure_running()?;
         Ok(running)

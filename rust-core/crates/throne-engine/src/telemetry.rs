@@ -10,6 +10,7 @@ const MAX_CLOSED: usize = 256;
 
 pub(crate) struct Tracker {
     tags: HashMap<String, Id>,
+    aggregate: Option<Id>,
     pub stats: Stats,
     previous: Instant,
     active: Vec<Connection>,
@@ -74,9 +75,10 @@ fn connection(v: &Value) -> Option<Connection> {
     })
 }
 impl Tracker {
-    pub fn new(tags: HashMap<String, Id>) -> Self {
+    pub fn new(tags: HashMap<String, Id>, aggregate: Option<Id>) -> Self {
         Self {
             tags,
+            aggregate,
             stats: Stats::default(),
             previous: Instant::now(),
             active: Vec::new(),
@@ -121,7 +123,7 @@ impl Tracker {
                 }
                 let mut charged = Vec::new();
                 for id in c.chain.iter().filter_map(|tag| self.tags.get(tag)) {
-                    if !charged.contains(id) {
+                    if self.aggregate != Some(*id) && !charged.contains(id) {
                         by_subject
                             .entry(Subject::Profile(*id))
                             .or_default()
@@ -154,6 +156,11 @@ impl Tracker {
             core_cpu_micros: usage.map(|v| v.cpu_micros),
         };
         self.previous = current;
+        if let Some(id) = self.aggregate
+            && self.stats.delta != Bytes::default()
+        {
+            by_subject.insert(Subject::Profile(id), self.stats.delta);
+        }
         Ok(by_subject.into_iter().collect())
     }
     pub fn page(&self, offset: u32, limit: u16) -> Result<Vec<Connection>> {
@@ -177,7 +184,10 @@ mod tests {
     use serde_json::json;
     #[test]
     fn counters_handle_duplicate_ids_and_reset() {
-        let mut t = Tracker::new(HashMap::from([("proxy".into(), 7), ("hop".into(), 7)]));
+        let mut t = Tracker::new(
+            HashMap::from([("proxy".into(), 7), ("hop".into(), 7)]),
+            None,
+        );
         let row = |n| {
             json!({"id":"a","chains":["proxy","hop"],"upload":n,"download":42,
             "metadata":{"processPath":"C:\\apps\\Browser.exe","destinationIP":"::1","destinationPort":"80"}})

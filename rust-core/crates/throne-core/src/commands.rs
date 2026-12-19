@@ -356,6 +356,18 @@ impl Service {
                 self.flush()?;
                 Ok(Reply::History(self.db.history(&subject, from, until)?))
             }
+            C::Traffic {
+                scope,
+                from,
+                until,
+                offset,
+                limit,
+            } => {
+                self.flush()?;
+                Ok(Reply::Traffic(
+                    self.db.traffic(scope, from, until, offset, limit)?,
+                ))
+            }
             C::ResetTraffic { profile_id } => {
                 self.flush()?;
                 self.db.reset_traffic(profile_id)?;

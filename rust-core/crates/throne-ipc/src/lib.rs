@@ -162,6 +162,13 @@ pub enum Command {
         from: i64,
         until: i64,
     },
+    Traffic {
+        scope: TrafficScope,
+        from: i64,
+        until: i64,
+        offset: u32,
+        limit: u16,
+    },
     ResetTraffic {
         profile_id: Id,
     },
@@ -262,6 +269,7 @@ pub enum Reply {
     Stats(Stats),
     Connections(Vec<Connection>),
     History(Vec<Bucket>),
+    Traffic(TrafficPage),
     Selection(Selection),
     Keys(KeyPair),
     OtpList(Vec<OtpInfo>),

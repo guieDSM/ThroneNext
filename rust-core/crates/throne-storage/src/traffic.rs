@@ -4,8 +4,12 @@ use throne_model::*;
 
 pub(super) fn key(subject: &Subject) -> Result<String> {
     match subject {
-        Subject::Profile(id) => Ok(format!("profile/{id}")),
-        Subject::App(name) => Ok(format!("app/{}", text(name, 512)?.to_lowercase())),
+        Subject::Profile(id) if *id >= 0 => Ok(format!("profile/{id}")),
+        Subject::Profile(_) => Err(Error::InvalidInput),
+        Subject::App(name) => {
+            let app = text(name, 512)?.to_lowercase();
+            Ok(format!("app/{}", text(&app, 512)?))
+        }
     }
 }
 
@@ -75,6 +79,70 @@ impl Store {
             return Err(Error::LimitExceeded);
         }
         Ok(rows)
+    }
+
+    /// Count each stored bucket once. Minute and hourly buckets are disjoint
+    /// after maintenance. Separate applications and profiles so a chart never
+    /// adds both views of the same connection.
+    pub fn traffic(
+        &self,
+        scope: TrafficScope,
+        from: i64,
+        until: i64,
+        offset: u32,
+        limit: u16,
+    ) -> Result<TrafficPage> {
+        if from < 0 || from >= until {
+            return Err(Error::InvalidInput);
+        }
+        if !(1..=500).contains(&limit) {
+            return Err(Error::LimitExceeded);
+        }
+        let (prefix, end) = match scope {
+            TrafficScope::Apps => ("app/", "app0"),
+            TrafficScope::Profiles => ("profile/", "profile0"),
+        };
+        let mut stmt = self
+            .db
+            .prepare_cached(
+                "SELECT subject, SUM(up) AS upload, SUM(down) AS download,
+                MAX(bucket) FROM traffic
+                WHERE subject >= ? AND subject < ? AND bucket >= ? AND bucket < ?
+                GROUP BY subject ORDER BY upload+download DESC, subject ASC LIMIT ? OFFSET ?",
+            )
+            .db()?;
+        let mut result = stmt
+            .query(params![prefix, end, from, until, limit + 1, offset])
+            .db()?;
+        let mut rows = Vec::with_capacity(usize::from(limit));
+        while let Some(row) = result.next().db()? {
+            if rows.len() == usize::from(limit) {
+                return Ok(TrafficPage {
+                    rows,
+                    has_more: true,
+                });
+            }
+            let key = row.get::<_, String>(0).db()?;
+            let name = key.strip_prefix(prefix).ok_or(Error::Storage)?;
+            let subject = match scope {
+                TrafficScope::Apps => Subject::App(text(name, 512)?.to_owned()),
+                TrafficScope::Profiles => {
+                    Subject::Profile(name.parse().map_err(|_| Error::Storage)?)
+                }
+            };
+            rows.push(TrafficRow {
+                subject,
+                bytes: Bytes {
+                    up: row.get(1).db()?,
+                    down: row.get(2).db()?,
+                },
+                last_bucket: row.get(3).db()?,
+            });
+        }
+        Ok(TrafficPage {
+            rows,
+            has_more: false,
+        })
     }
 
     pub fn reset_traffic(&self, id: Id) -> Result<()> {

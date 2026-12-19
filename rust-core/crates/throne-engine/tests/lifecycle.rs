@@ -142,8 +142,12 @@ fn roundtrip_via_real_mixed_and_xray() {
         client.read_to_string(&mut data).unwrap();
         assert!(data.ends_with("OK"));
         drop(client);
-        running.sample().unwrap();
+        let last = running.sample().unwrap();
         assert!(running.stats().totals.down > 0);
+        assert!(
+            last.iter()
+                .any(|(subject, bytes)| *subject == Subject::Profile(id) && bytes.down > 0)
+        );
         drop(running);
         assert!(
             !throne_sys::owns_listener(
