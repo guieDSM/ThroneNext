@@ -5,6 +5,7 @@ use model::*;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::io::{Read, Write};
 pub use throne_model as model;
+use zeroize::Zeroizing;
 
 pub const VERSION: u16 = 1;
 
@@ -35,6 +36,7 @@ pub enum Command {
         topics: Vec<Topic>,
     },
     Status {},
+    Migration {},
     Settings {},
     SetSettings {
         settings: Box<Settings>,
@@ -85,6 +87,19 @@ pub enum Command {
     PreviewImport {
         data: Secret,
     },
+    PreviewSource {
+        data: Secret,
+    },
+    CopyProfiles {
+        ids: Vec<Id>,
+        group_id: Id,
+    },
+    Deduplicate {
+        group_id: Id,
+    },
+    RemoveUnavailable {
+        group_id: Id,
+    },
     Export {
         ids: Vec<Id>,
         format: ExportFormat,
@@ -104,6 +119,9 @@ pub enum Command {
         id: Id,
     },
     ImportRoute {
+        data: Secret,
+    },
+    PreviewRoute {
         data: Secret,
     },
     ExportRoute {
@@ -162,6 +180,9 @@ pub enum Command {
     Recheck {},
     WireguardKeys {},
     OtpList {},
+    OrderOtp {
+        ids: Vec<Id>,
+    },
     OtpSave {
         id: Option<Id>,
         entry: Otp,
@@ -225,6 +246,7 @@ pub enum Reply {
     Id(Id),
     Job(u64),
     Status(Runtime),
+    Migration(Option<Migration>),
     Settings(Box<Settings>),
     Groups(Vec<GroupInfo>),
     Group(Group),
@@ -232,6 +254,7 @@ pub enum Reply {
     Profile(Profile),
     Changes(Changes),
     Preview(Vec<Preview>),
+    Sources(Vec<Source>),
     Export(Secret),
     Routes(Vec<RouteInfo>),
     Route(Box<Route>),
@@ -250,6 +273,14 @@ pub enum Reply {
 pub struct Preview {
     pub name: String,
     pub kind: Protocol,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Source {
+    pub name: String,
+    pub url: Secret,
+    pub route: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -354,7 +385,7 @@ pub fn read<T: DeserializeOwned>(r: &mut impl Read) -> Result<Option<T>> {
     if !(1..=MAX_FRAME).contains(&size) {
         return Err(Error::InvalidFrame);
     }
-    let mut bytes = vec![0; size];
+    let mut bytes = Zeroizing::new(vec![0; size]);
     r.read_exact(&mut bytes).map_err(|_| Error::InvalidFrame)?;
     let value = strict_json(&bytes, MAX_FRAME).map_err(|_| Error::InvalidFrame)?;
     serde_json::from_value(value)
@@ -363,7 +394,7 @@ pub fn read<T: DeserializeOwned>(r: &mut impl Read) -> Result<Option<T>> {
 }
 
 pub fn write<T: Serialize>(w: &mut impl Write, message: &T) -> Result<()> {
-    let buf = serde_json::to_vec(message).map_err(|_| Error::InvalidFrame)?;
+    let buf = Zeroizing::new(serde_json::to_vec(message).map_err(|_| Error::InvalidFrame)?);
     if buf.len() > MAX_FRAME {
         return Err(Error::LimitExceeded);
     }

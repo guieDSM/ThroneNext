@@ -1,0 +1,357 @@
+use std::{
+    collections::{HashMap, HashSet, VecDeque},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread::{Builder, JoinHandle},
+    time::{Duration, Instant},
+};
+use throne_engine::{Engines, prepare_probe};
+use throne_ipc::{Event, Level, Log};
+use throne_model::*;
+use throne_storage::Store;
+
+type Flag = Arc<AtomicBool>;
+type SourceKey = (bool, Id);
+const RETRY: Duration = Duration::from_secs(300);
+const MAX_DOWNLOADS: usize = 3;
+
+struct Fetch {
+    id: u64,
+    key: SourceKey,
+    cancel: Flag,
+    worker: JoinHandle<Result<Fetched>>,
+}
+enum Fetched {
+    Servers(Vec<Profile>, Quota),
+    Route(Box<Route>),
+}
+
+struct Batch {
+    id: u64,
+    cancel: Flag,
+    queue: VecDeque<Id>,
+    running: Vec<(Id, JoinHandle<TestResult>)>,
+    kind: TestKind,
+    url: Option<Secret>,
+    settings: Settings,
+    error: Option<Error>,
+}
+
+#[derive(Default)]
+pub(crate) struct Jobs {
+    next: u64,
+    downloads: Vec<Fetch>,
+    tests: Option<Batch>,
+    attempts: HashMap<SourceKey, Instant>,
+}
+
+fn log(message: Log, error: Option<Error>) -> Event {
+    Event::Log {
+        at: now(),
+        level: if error.is_some() {
+            Level::Warn
+        } else {
+            Level::Info
+        },
+        message,
+        code: error,
+    }
+}
+
+impl Jobs {
+    fn id(&mut self) -> Result<u64> {
+        self.next = self.next.checked_add(1).ok_or(Error::LimitExceeded)?;
+        Ok(self.next)
+    }
+    pub fn busy(&self) -> bool {
+        self.tests.is_some() || !self.downloads.is_empty()
+    }
+
+    pub fn protect_tests(&self, protected: &mut HashSet<Id>) {
+        if let Some(t) = &self.tests {
+            protected.extend(t.queue.iter().copied());
+            protected.extend(t.running.iter().map(|(id, _)| *id));
+        }
+    }
+    pub fn available(&self, route: bool, id: Id) -> Result<()> {
+        if self.downloads.iter().any(|f| f.key == (route, id)) {
+            return Err(Error::Busy);
+        }
+        Ok(())
+    }
+    pub fn allow_profiles(&self, db: &Store, ids: &[Id]) -> Result<()> {
+        if self.downloads.iter().any(|f| !f.key.0) {
+            for &id in ids {
+                self.available(false, db.profile_group(id)?)?;
+            }
+        }
+        Ok(())
+    }
+    pub fn cancel(&self, id: u64) -> Result<()> {
+        let flag = self
+            .downloads
+            .iter()
+            .find(|f| f.id == id)
+            .map(|f| &f.cancel)
+            .or_else(|| {
+                self.tests
+                    .as_ref()
+                    .filter(|t| t.id == id)
+                    .map(|t| &t.cancel)
+            })
+            .ok_or(Error::NotFound)?;
+        flag.store(true, Ordering::Release);
+        Ok(())
+    }
+    pub fn refresh(&mut self, db: &Store, route: bool, id: Id) -> Result<u64> {
+        if self.downloads.len() >= MAX_DOWNLOADS {
+            return Err(Error::Busy);
+        }
+        self.available(route, id)?;
+        let (source, hwid) = if route {
+            (db.get_route(id)?.remote_url.ok_or(Error::InvalidUrl)?, None)
+        } else {
+            let g = db.get_group(id)?;
+            (g.subscription.ok_or(Error::InvalidUrl)?, g.hwid)
+        };
+        let job = self.id()?;
+        let cancel = Flag::default();
+        let flag = cancel.clone();
+        let worker = Builder::new()
+            .name("refresh".into())
+            .spawn(move || {
+                let data = throne_net::download(&source, hwid.as_ref(), &flag)?;
+                if route {
+                    Ok(Fetched::Route(Box::new(throne_routing::from_share(
+                        &data.data.0,
+                    )?)))
+                } else {
+                    let profiles = throne_subscription::parse_remote(&data.data.0)?;
+                    Ok(Fetched::Servers(profiles, data.quota))
+                }
+            })
+            .map_err(|_| Error::Unavailable)?;
+        let key = (route, id);
+        self.attempts.insert(key, Instant::now());
+        self.downloads.push(Fetch {
+            id: job,
+            key,
+            cancel,
+            worker,
+        });
+        Ok(job)
+    }
+    pub fn automatic(&mut self, db: &Store, minutes: u32, active_route: Option<Id>) -> Result<()> {
+        self.attempts.retain(|_, v| v.elapsed() < RETRY);
+        if minutes == 0 {
+            return Ok(());
+        }
+        for (route, id) in db.due_sources(now() - i64::from(minutes) * 60)? {
+            if self.downloads.len() >= MAX_DOWNLOADS {
+                break;
+            }
+            if (route && active_route == Some(id))
+                || self.attempts.contains_key(&(route, id))
+                || self.available(route, id).is_err()
+            {
+                continue;
+            }
+            self.refresh(db, route, id)?;
+        }
+        Ok(())
+    }
+
+    pub fn test(
+        &mut self,
+        ids: Vec<Id>,
+        kind: TestKind,
+        url: Option<Secret>,
+        settings: &Settings,
+    ) -> Result<u64> {
+        if self.tests.is_some() {
+            return Err(Error::Busy);
+        }
+        if ids.is_empty() || ids.len() > MAX_PROFILES {
+            return Err(Error::LimitExceeded);
+        }
+        let mut seen = HashSet::with_capacity(ids.len());
+        if ids.iter().any(|&id| id < 0 || !seen.insert(id)) {
+            return Err(Error::InvalidInput);
+        }
+        match (&url, kind) {
+            (None, TestKind::Tcp | TestKind::Url) => (),
+            (Some(_), TestKind::Tcp) => return Err(Error::InvalidInput),
+            (Some(u), _) => {
+                remote_url(&u.0)?;
+            }
+            _ => return Err(Error::InvalidUrl),
+        }
+        let job = self.id()?;
+        self.tests = Some(Batch {
+            id: job,
+            cancel: Flag::default(),
+            queue: ids.into(),
+            running: Vec::new(),
+            kind,
+            url,
+            settings: settings.clone(),
+            error: None,
+        });
+        Ok(job)
+    }
+
+    pub fn poll(
+        &mut self,
+        db: &Store,
+        engines: &Engines,
+        protected: &HashSet<Id>,
+        active_route: Option<Id>,
+    ) -> Vec<Event> {
+        let mut events = Vec::new();
+        for i in (0..self.downloads.len()).rev() {
+            if !self.downloads[i].worker.is_finished() {
+                continue;
+            }
+            let Fetch {
+                id,
+                key: (_, target),
+                cancel,
+                worker,
+            } = self.downloads.swap_remove(i);
+            let result = worker
+                .join()
+                .unwrap_or(Err(Error::Internal))
+                .and_then(|fetched| {
+                    if cancel.load(Ordering::Acquire) {
+                        return Err(Error::Cancelled);
+                    }
+                    match fetched {
+                        Fetched::Servers(items, quota) => db
+                            .import(target, items, true, protected, Some(&quota))
+                            .map(Some),
+                        Fetched::Route(r) => {
+                            if active_route == Some(target) {
+                                return Err(Error::Busy);
+                            }
+                            db.update_remote_route(target, *r)?;
+                            Ok(None)
+                        }
+                    }
+                });
+            let (changes, error) = match result {
+                Ok(changes) => {
+                    events.push(Event::Catalog);
+                    (changes, None)
+                }
+                Err(e) => (None, Some(e)),
+            };
+            events.push(log(Log::Refresh, error));
+            events.push(Event::Finished {
+                job_id: id,
+                error,
+                changes,
+            });
+        }
+        if let Some(batch) = self.tests.as_mut()
+            && batch.poll(db, engines, &mut events)
+        {
+            let error = if batch.cancel.load(Ordering::Acquire) {
+                Some(Error::Cancelled)
+            } else {
+                batch.error
+            };
+            events.push(log(Log::Probe, error));
+            events.push(Event::Catalog);
+            events.push(Event::Finished {
+                job_id: batch.id,
+                error,
+                changes: None,
+            });
+            self.tests = None;
+        }
+        events
+    }
+
+    pub fn shutdown(&mut self) {
+        for f in &self.downloads {
+            f.cancel.store(true, Ordering::Release);
+        }
+        if let Some(batch) = self.tests.take() {
+            batch.cancel.store(true, Ordering::Release);
+            // A probe can own child processes. Allow it to terminate and reap
+            // them before exiting, even if the UI has gone away.
+            for (_, worker) in batch.running {
+                let _ = worker.join();
+            }
+        }
+        self.downloads.clear();
+    }
+}
+impl Drop for Jobs {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+impl Batch {
+    fn result(&mut self, db: &Store, result: TestResult, events: &mut Vec<Event>) {
+        if let Err(e) = db.save_test(self.kind, &result) {
+            self.error = Some(e);
+        }
+        events.push(Event::Test {
+            job_id: self.id,
+            result,
+        });
+    }
+
+    fn poll(&mut self, db: &Store, engines: &Engines, events: &mut Vec<Event>) -> bool {
+        if self.cancel.load(Ordering::Acquire) {
+            self.queue.clear();
+        }
+        for idx in (0..self.running.len()).rev() {
+            if !self.running[idx].1.is_finished() {
+                continue;
+            }
+            let (id, worker) = self.running.swap_remove(idx);
+            let result = worker.join().unwrap_or(TestResult {
+                profile_id: id,
+                error: Some(Error::Internal),
+                ..Default::default()
+            });
+            self.result(db, result, events);
+        }
+        let limit = usize::from(self.settings.test_concurrency)
+            .min(if self.kind == TestKind::Tcp { 16 } else { 4 });
+        // Also cap immediate errors per iteration so a bad list cannot starve IPC.
+        for _ in self.running.len()..limit {
+            let Some(id) = self.queue.pop_front() else {
+                break;
+            };
+            let flag = self.cancel.clone();
+            let engine = engines.clone();
+            let run = prepare_probe(db, id, self.kind, self.url.as_ref(), &self.settings).and_then(
+                |plan| {
+                    Builder::new()
+                        .name("probe".into())
+                        .spawn(move || plan.run(&engine, &flag))
+                        .map_err(|_| Error::Unavailable)
+                },
+            );
+            match run {
+                Ok(worker) => self.running.push((id, worker)),
+                Err(e) => self.result(
+                    db,
+                    TestResult {
+                        profile_id: id,
+                        error: Some(e),
+                        ..Default::default()
+                    },
+                    events,
+                ),
+            }
+        }
+        self.queue.is_empty() && self.running.is_empty()
+    }
+}

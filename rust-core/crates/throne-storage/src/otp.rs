@@ -210,6 +210,26 @@ impl Store {
         )?;
         Ok(id)
     }
+    pub fn order_otp(&self, ids: &[Id]) -> Result<()> {
+        crate::batch(ids)?;
+        self.atomic(|| {
+            let n: usize = self
+                .db
+                .query_row("SELECT count(*) FROM otp", [], |r| r.get(0))
+                .db()?;
+            if n != ids.len() {
+                return Err(Error::Conflict);
+            }
+            let mut st = self
+                .db
+                .prepare_cached("UPDATE otp SET position=? WHERE id=?")
+                .db()?;
+            for (position, id) in ids.iter().enumerate() {
+                require_row(st.execute(params![position, id]).db()?)?;
+            }
+            Ok(())
+        })
+    }
     pub fn list_otp(&self) -> Result<Vec<OtpInfo>> {
         let mut query = self
             .db

@@ -1107,6 +1107,7 @@ dependencies = [
  "serde",
  "serde_json",
  "throne-model",
+ "zeroize",
 ]
 
 [[package]]

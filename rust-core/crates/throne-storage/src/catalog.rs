@@ -167,6 +167,13 @@ impl Store {
         Ok(result)
     }
 
+    pub fn profile_group(&self, id: Id) -> Result<Id> {
+        self.db
+            .prepare_cached("SELECT gid FROM profiles WHERE id=?")
+            .db()?
+            .query_row([id], |r| r.get(0))
+            .db()
+    }
     pub fn get_profile(&self, id: Id) -> Result<(Id, Profile)> {
         let (gid, data): (Id, Vec<u8>) = self
             .db
@@ -283,6 +290,47 @@ impl Store {
             return Err(Error::Conflict);
         }
         Ok(id)
+    }
+
+    pub fn copy_profiles(&self, ids: &[Id], group: Id) -> Result<Changes> {
+        batch(ids)?;
+        self.atomic(|| {
+            self.ensure_space(group, ids.len())?;
+            let mut result = Changes::default();
+            let mut remaining = MAX_FRAME;
+            for &id in ids {
+                let (_, mut p) = self.get_profile(id)?;
+                let bytes = serde_json::to_vec(&p).map_err(|_| Error::InvalidProfile)?;
+                remaining = remaining
+                    .checked_sub(bytes.len())
+                    .ok_or(Error::LimitExceeded)?;
+                result
+                    .added
+                    .push(self.put_profile(None, group, &mut p, false)?);
+            }
+            Ok(result)
+        })
+    }
+    pub fn prune(&self, group: Id, unavailable: bool, protected: &HashSet<Id>) -> Result<Changes> {
+        self.get_group(group)?;
+        let mut seen = HashSet::new();
+        let mut changes = Changes::default();
+        for item in self.members(group)? {
+            let remove = if unavailable {
+                item.latency_ms.is_some_and(|v| v < 0)
+            } else {
+                !seen.insert(identity(&self.get_profile(item.id)?.1)?)
+            };
+            if remove && !protected.contains(&item.id) {
+                changes.removed.push(item.id);
+            } else {
+                changes.unchanged += 1;
+            }
+        }
+        if !changes.removed.is_empty() {
+            self.delete_profiles(&changes.removed)?;
+        }
+        Ok(changes)
     }
 
     pub fn delete_profiles(&self, ids: &[Id]) -> Result<()> {
