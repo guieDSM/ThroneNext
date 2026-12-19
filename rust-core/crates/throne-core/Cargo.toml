@@ -29,3 +29,7 @@ url.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
+
+[[bench]]
+name = "daemon"
+harness = false

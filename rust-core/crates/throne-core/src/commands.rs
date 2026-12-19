@@ -325,12 +325,18 @@ impl Service {
                 self.emit(Event::State(status.clone()));
                 Ok(Reply::Status(status))
             }
-            C::Stats {} => Ok(Reply::Stats(
-                self.active
+            C::Stats {} => {
+                let mut stats = self
+                    .active
                     .as_ref()
                     .map(|a| a.engine.stats())
-                    .unwrap_or_default(),
-            )),
+                    .unwrap_or_default();
+                if let Some(usage) = throne_sys::usage() {
+                    stats.core_memory_bytes = Some(usage.rss);
+                    stats.core_cpu_micros = Some(usage.cpu_micros);
+                }
+                Ok(Reply::Stats(stats))
+            }
             C::Connections { offset, limit } => {
                 if !(1..=500).contains(&limit) {
                     return Err(Error::LimitExceeded);
