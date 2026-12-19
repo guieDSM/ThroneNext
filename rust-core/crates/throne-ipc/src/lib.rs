@@ -37,6 +37,12 @@ pub enum Command {
     },
     Status {},
     Migration {},
+    Backups {},
+    Backup {},
+    Restore {
+        at: i64,
+        parts: Vec<BackupPart>,
+    },
     Settings {},
     SetSettings {
         settings: Box<Settings>,
@@ -262,6 +268,8 @@ pub enum Reply {
     Job(u64),
     Status(Runtime),
     Migration(Option<Migration>),
+    Backups(Vec<BackupInfo>),
+    Backup(BackupInfo),
     Settings(Box<Settings>),
     Groups(Vec<GroupInfo>),
     Group(Group),

@@ -153,6 +153,32 @@ pub struct Migration {
     pub settings: u32,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, PartialEq, Hash)]
+#[serde(rename_all = "snake_case")]
+pub enum BackupPart {
+    Profiles,
+    Routes,
+    Settings,
+    Traffic,
+    Otp,
+}
+impl BackupPart {
+    pub const ALL: [Self; 5] = [
+        Self::Profiles,
+        Self::Routes,
+        Self::Settings,
+        Self::Traffic,
+        Self::Otp,
+    ];
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct BackupInfo {
+    pub at: i64,
+    pub bytes: u64,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Otp {

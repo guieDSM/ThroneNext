@@ -10,7 +10,7 @@ use zeroize::Zeroizing;
 
 mod batch;
 
-fn key(e: &Otp) -> Result<Zeroizing<Vec<u8>>> {
+pub(super) fn key(e: &Otp) -> Result<Zeroizing<Vec<u8>>> {
     text(&e.name, 256)?;
     if !e.issuer.is_empty() {
         text(&e.issuer, 256)?;

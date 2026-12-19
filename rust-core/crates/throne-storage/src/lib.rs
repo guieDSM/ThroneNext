@@ -4,6 +4,7 @@
 mod catalog;
 mod migration;
 mod otp;
+mod snapshot;
 mod traffic;
 
 pub use otp::{export_otp, parse_otp};
@@ -212,14 +213,6 @@ impl Store {
     pub fn checkpoint(&self) -> Result<()> {
         self.db
             .execute_batch("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA optimize;")
-            .db()
-    }
-    pub fn backup(&self, path: &Path) -> Result<()> {
-        if !path.is_absolute() || path.try_exists().map_err(|_| Error::Io)? {
-            return Err(Error::Conflict);
-        }
-        self.db
-            .backup("main", path, None::<fn(rusqlite::backup::Progress)>)
             .db()
     }
 }

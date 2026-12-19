@@ -1,9 +1,9 @@
 #![forbid(unsafe_code)]
 
 use std::{env, ffi::OsString, path::PathBuf, process::ExitCode};
-use throne_core::{Service, observe, serve};
+use throne_core::{Service, backup, observe, restore, serve};
 use throne_engine::Engines;
-use throne_model::{Error, Result, now};
+use throne_model::{BackupPart, Error, Result};
 use throne_storage::Store;
 use throne_sys::{Network, StateDir, checked_database, default_base};
 
@@ -11,6 +11,8 @@ const HELP: &str = "ThroneNext Core
   throne-core serve [--data-dir DIR] [--engine-dir DIR]
   throne-core migrate LEGACY_DB [--stats STATS_DB] [--data-dir DIR]
   throne-core backup [--data-dir DIR]
+  throne-core backups [--data-dir DIR]
+  throne-core restore TIMESTAMP [--only profiles,routes,settings,traffic,otp] [--data-dir DIR]
   throne-core recover [--data-dir DIR]
 
 Use absolute paths. The data directory contains a private core-v1 folder.
@@ -24,6 +26,8 @@ struct Options {
     engines: Option<PathBuf>,
     source: Option<PathBuf>,
     stats: Option<PathBuf>,
+    snapshot: Option<i64>,
+    parts: Vec<BackupPart>,
 }
 fn absolute(p: Option<OsString>) -> Result<PathBuf> {
     let p = PathBuf::from(p.ok_or(Error::InvalidInput)?);
@@ -46,6 +50,14 @@ impl Options {
         if o.mode == "migrate" {
             o.source = Some(absolute(args.next())?);
         }
+        if o.mode == "restore" {
+            let at = args
+                .next()
+                .and_then(|s| s.to_str()?.parse::<i64>().ok())
+                .filter(|n| *n >= 0)
+                .ok_or(Error::InvalidInput)?;
+            o.snapshot = Some(at);
+        }
         while let Some(arg) = args.next() {
             if arg == "--data-dir" && o.base.is_none() {
                 o.base = Some(absolute(args.next())?);
@@ -53,6 +65,22 @@ impl Options {
                 o.engines = Some(absolute(args.next())?);
             } else if arg == "--stats" && o.mode == "migrate" && o.stats.is_none() {
                 o.stats = Some(absolute(args.next())?);
+            } else if arg == "--only" && o.mode == "restore" && o.parts.is_empty() {
+                let arg = args.next().ok_or(Error::InvalidInput)?;
+                for field in arg.to_str().ok_or(Error::InvalidInput)?.split(',') {
+                    let part = match field {
+                        "profiles" => BackupPart::Profiles,
+                        "routes" => BackupPart::Routes,
+                        "settings" => BackupPart::Settings,
+                        "traffic" => BackupPart::Traffic,
+                        "otp" => BackupPart::Otp,
+                        _ => return Err(Error::InvalidInput),
+                    };
+                    if o.parts.contains(&part) {
+                        return Err(Error::InvalidInput);
+                    }
+                    o.parts.push(part);
+                }
             } else {
                 return Err(Error::InvalidInput);
             }
@@ -83,7 +111,7 @@ fn run() -> Result<()> {
                 &mut std::io::stdout(),
             );
         }
-        "serve" | "migrate" | "backup" | "recover" => (),
+        "serve" | "migrate" | "backup" | "backups" | "restore" | "recover" => (),
         _ => return Err(Error::InvalidInput),
     }
     let base = opts.base.map_or_else(default_base, Ok)?;
@@ -109,9 +137,27 @@ fn run() -> Result<()> {
         }
         "backup" => {
             let db = Store::open(&dir.database(), dir.vault())?;
-            let timestamp = now();
-            db.backup(&dir.backup(timestamp)?)?;
+            let timestamp = backup(&dir, &db)?.at;
             println!("core-v1/copy-{timestamp}.db");
+            Ok(())
+        }
+        "backups" => {
+            println!(
+                "{}",
+                serde_json::to_string(&dir.backups()?).map_err(|_| Error::Internal)?
+            );
+            Ok(())
+        }
+        "restore" => {
+            let db = Store::open(&dir.database(), dir.vault())?;
+            let parts = if opts.parts.is_empty() {
+                BackupPart::ALL.as_slice()
+            } else {
+                opts.parts.as_slice()
+            };
+            let before = restore(&dir, &db, opts.snapshot.ok_or(Error::InvalidInput)?, parts)?;
+            db.checkpoint()?;
+            println!("undo=core-v1/copy-{}.db", before.at);
             Ok(())
         }
         "migrate" => {
@@ -157,6 +203,10 @@ mod tests {
             vec!["watch", "--engine-dir", "."],
             vec!["migrate", "../throne.db"],
             vec!["serve", "--data-dir"],
+            vec!["restore", "-1"],
+            vec!["restore", "../"],
+            vec!["restore", "1", "--only", "unknown"],
+            vec!["restore", "1", "--only", "otp,otp"],
         ] {
             assert!(Options::parse(args.into_iter().map(OsString::from)).is_err());
         }

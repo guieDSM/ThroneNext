@@ -136,6 +136,24 @@ impl Service {
             }
             C::Status {} => Ok(Reply::Status(self.status())),
             C::Migration {} => Ok(Reply::Migration(self.db.migration()?)),
+            C::Backups {} => Ok(Reply::Backups(self.dir.backups()?)),
+            C::Backup {} => {
+                if self.active.is_some() || self.jobs.busy() {
+                    return Err(Error::Busy);
+                }
+                self.flush()?;
+                Ok(Reply::Backup(backup(&self.dir, &self.db)?))
+            }
+            C::Restore { at, parts } => {
+                if self.active.is_some() || self.jobs.busy() {
+                    return Err(Error::Busy);
+                }
+                self.flush()?;
+                let undo = restore(&self.dir, &self.db, at, &parts)?;
+                self.settings = self.db.settings()?;
+                self.refresh_at = Instant::now() + Duration::from_secs(30);
+                self.changed(Reply::Backup(undo))
+            }
             C::Settings {} => Ok(Reply::Settings(Box::new(self.settings.clone()))),
             C::SetSettings { settings } => {
                 if self.active.is_some() {

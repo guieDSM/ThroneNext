@@ -6,7 +6,7 @@ use std::{
     path::{Component, Path, PathBuf},
     sync::Arc,
 };
-use throne_model::{Error, Result};
+use throne_model::{BackupInfo, Error, Result};
 use throne_vault::Vault;
 use zeroize::Zeroizing;
 
@@ -242,7 +242,14 @@ impl StateDir {
             let encoded = read_file(&path, 16384)?;
             os::unprotect(&encoded)?
         } else {
-            if regular(&root.join(DATABASE))? || regular(&root.join(JOURNAL))? {
+            if regular(&root.join(DATABASE))?
+                || regular(&root.join(JOURNAL))?
+                || fs::read_dir(&root).map_err(|_| DENY)?.any(|e| {
+                    e.map_or(true, |f| {
+                        f.file_name().to_string_lossy().starts_with("copy-")
+                    })
+                })
+            {
                 return Err(Error::SecretProtection);
             }
             let mut key = Zeroizing::new([0u8; 32]);
@@ -288,12 +295,65 @@ impl StateDir {
         Ok(RunDir(dir))
     }
     pub fn backup(&self, at: i64) -> Result<PathBuf> {
+        if at < 0 {
+            return Err(Error::InvalidInput);
+        }
         let path = self.0.root.join(format!("copy-{at}.db"));
         sqlite_files(&path, true)?;
-        if regular(&path)? {
+        if regular(&path)? || regular(&path.with_extension("proof"))? {
             return Err(Error::Conflict);
         }
         Ok(path)
+    }
+    pub fn publish_backup(&self, at: i64, proof: &[u8]) -> Result<BackupInfo> {
+        if proof.len() > 1024 || proof.is_empty() || at < 0 {
+            return Err(Error::InvalidInput);
+        }
+        let path = self.0.root.join(format!("copy-{at}.db"));
+        checked_file(&path)?;
+        os::check_private(&path, false)?;
+        let bytes = path.metadata().map_err(|_| Error::Io)?.len();
+        persist(&self.0.root, &format!("copy-{at}.proof"), proof)?;
+        Ok(BackupInfo { at, bytes })
+    }
+    pub fn snapshot(&self, at: i64) -> Result<(PathBuf, Zeroizing<Vec<u8>>)> {
+        if at < 0 {
+            return Err(Error::InvalidInput);
+        }
+        let path = self.0.root.join(format!("copy-{at}.db"));
+        checked_file(&path)?;
+        os::check_private(&path, false)?;
+        let proof = read_file(&path.with_extension("proof"), 1024)?;
+        Ok((path, proof))
+    }
+    pub fn backups(&self) -> Result<Vec<BackupInfo>> {
+        let mut out = Vec::new();
+        for entry in fs::read_dir(&self.0.root).map_err(|_| Error::Io)? {
+            let entry = entry.map_err(|_| Error::Io)?;
+            let name = entry.file_name();
+            let Some(at) = name
+                .to_str()
+                .and_then(|s| s.strip_prefix("copy-"))
+                .and_then(|s| s.strip_suffix(".proof"))
+                .and_then(|s| s.parse::<i64>().ok())
+                .filter(|at| *at >= 0)
+            else {
+                continue;
+            };
+            if name != std::ffi::OsStr::new(&format!("copy-{at}.proof")) {
+                continue;
+            }
+            let path = entry.path().with_extension("db");
+            if regular(&entry.path())? && regular(&path)? {
+                let bytes = path.metadata().map_err(|_| Error::Io)?.len();
+                out.push(BackupInfo { at, bytes });
+                if out.len() > 4096 {
+                    return Err(Error::LimitExceeded);
+                }
+            }
+        }
+        out.sort_unstable_by_key(|b| std::cmp::Reverse(b.at));
+        Ok(out)
     }
     pub fn pending(&self) -> Result<bool> {
         regular(&self.0.root.join(JOURNAL))

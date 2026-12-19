@@ -1,11 +1,13 @@
 //! Single-owner coordinator for the Throne desktop client.
 #![forbid(unsafe_code)]
 
+mod backups;
 mod commands;
 mod jobs;
 mod server;
 mod watch;
 
+pub use backups::{backup, restore};
 pub use server::serve;
 use std::{
     collections::{HashMap, HashSet},
