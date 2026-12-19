@@ -8,6 +8,8 @@ use throne_model::*;
 use url::Url;
 use zeroize::Zeroizing;
 
+mod batch;
+
 fn key(e: &Otp) -> Result<Zeroizing<Vec<u8>>> {
     text(&e.name, 256)?;
     if !e.issuer.is_empty() {
@@ -18,6 +20,7 @@ fn key(e: &Otp) -> Result<Zeroizing<Vec<u8>>> {
         || !(4..=10).contains(&e.digits)
         || !(1..=3600).contains(&e.period)
         || e.secret.0.len() > 1024
+        || e.kind == OtpKind::Totp && e.counter != 0
         || e.counter > i64::MAX as u64
     {
         return Err(Error::InvalidInput);
@@ -27,7 +30,7 @@ fn key(e: &Otp) -> Result<Zeroizing<Vec<u8>>> {
             .0
             .trim()
             .trim_end_matches('=')
-            .replace(' ', "")
+            .replace([' ', '-'], "")
             .to_ascii_uppercase(),
     );
     let bytes = Zeroizing::new(
@@ -77,15 +80,19 @@ fn code(e: &Otp, at: i64) -> Result<OtpCode> {
 }
 
 pub fn parse_otp(input: &str) -> Result<Otp> {
-    text(input, 4096)?;
+    if input.len() > 4096 {
+        return Err(Error::LimitExceeded);
+    }
+    if !input.starts_with('{') {
+        text(input, 4096)?;
+    }
     let mut e = Otp {
         digits: 6,
         period: 30,
         ..Otp::default()
     };
     if input.starts_with('{') {
-        e = serde_json::from_value(strict_json(input.as_bytes(), 4096)?)
-            .map_err(|_| Error::InvalidInput)?;
+        e = batch::json_entry(strict_json(input.as_bytes(), 4096)?)?;
     } else if input.starts_with("otpauth://") {
         let u = Url::parse(input).map_err(|_| Error::InvalidUrl)?;
         if u.port().is_some()
@@ -252,7 +259,7 @@ impl Store {
             .collect::<rusqlite::Result<Vec<_>>>()
             .db()
     }
-    fn get_otp(&self, id: Id) -> Result<Otp> {
+    pub(super) fn get_otp(&self, id: Id) -> Result<Otp> {
         let data: Vec<u8> = self
             .db
             .query_row("SELECT body FROM otp WHERE id=?", [id], |r| r.get(0))

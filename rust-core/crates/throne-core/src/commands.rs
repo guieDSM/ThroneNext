@@ -414,6 +414,13 @@ impl Service {
                 let id = self.db.save_otp(None, &entry)?;
                 self.changed(Reply::Id(id))
             }
+            C::OtpImportBatch { data } => {
+                let ids = self.db.import_otp_batch(&data.0)?;
+                self.changed(Reply::Ids(ids))
+            }
+            C::OtpExportBatch { ids, format } => {
+                Ok(Reply::Export(self.db.export_otp_batch(&ids, format)?))
+            }
             C::OtpCode { id } => Ok(Reply::Code(self.db.otp_code(id)?)),
             C::OtpExport { id } => Ok(Reply::Export(self.db.otp_export(id)?)),
             C::OtpDelete { id } => {

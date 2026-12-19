@@ -197,6 +197,13 @@ pub enum Command {
     OtpImport {
         data: Secret,
     },
+    OtpImportBatch {
+        data: Secret,
+    },
+    OtpExportBatch {
+        ids: Vec<Id>,
+        format: OtpFormat,
+    },
     OtpExport {
         id: Id,
     },
@@ -251,6 +258,7 @@ pub enum Reply {
     },
     Ok,
     Id(Id),
+    Ids(Vec<Id>),
     Job(u64),
     Status(Runtime),
     Migration(Option<Migration>),

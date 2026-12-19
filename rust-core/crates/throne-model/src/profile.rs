@@ -197,6 +197,14 @@ pub enum OtpKind {
     Hotp,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OtpFormat {
+    Links,
+    Json,
+    Migration,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct OtpInfo {
