@@ -8,7 +8,7 @@ mod simple;
 
 pub use compile::{compile, dns_rules, tun_exclusions};
 pub use matcher::explain;
-pub use share::{from_share, legacy_rule, to_share};
+pub use share::{from_share, from_share_named, legacy_rule, to_share, to_share_named};
 pub use simple::{apply_exceptions, parse_line, validate_capture};
 
 use regex::{Regex, RegexBuilder};

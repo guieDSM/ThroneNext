@@ -149,6 +149,10 @@ fn optional_bool(m: &mut Map<String, Value>, key: &str) -> Result<Option<bool>> 
 /// Decode the portable subset of raw route objects. Unknown fields fail closed
 /// instead of weakening a rule when the profile is saved again.
 pub fn from_share(input: &str) -> Result<Route> {
+    parse_root(decode(input)?)
+}
+
+fn decode(input: &str) -> Result<Value> {
     if input.len() > MAX_DOCUMENT {
         return Err(Error::LimitExceeded);
     }
@@ -169,7 +173,10 @@ pub fn from_share(input: &str) -> Result<Route> {
         };
         decode64(payload)?
     };
-    let root = strict_json(&data, MAX_DOCUMENT)?;
+    strict_json(&data, MAX_DOCUMENT)
+}
+
+fn parse_root(root: Value) -> Result<Route> {
     let mut out = Route {
         name: "Imported".into(),
         ..Route::default()
@@ -240,6 +247,10 @@ pub fn from_share(input: &str) -> Result<Route> {
 }
 
 pub fn to_share(route: &Route, link: bool) -> Result<String> {
+    format_share(share_object(route)?, link)
+}
+
+fn share_object(route: &Route) -> Result<Value> {
     let mut r = route.clone();
     normalize(&mut r)?;
     let mut root = json!({"kind":"throne-route-profile","v":1,"name":r.name});
@@ -265,10 +276,134 @@ pub fn to_share(route: &Route, link: bool) -> Result<String> {
             .unwrap()
             .extend(fields.as_object_mut().unwrap().clone());
     }
+    Ok(root)
+}
+
+fn format_share(root: Value, link: bool) -> Result<String> {
     let json = serde_json::to_string(&root).map_err(|_| Error::InvalidRoute)?;
+    if json.len() > MAX_DOCUMENT || (link && json.len() > MAX_DOCUMENT * 3 / 4 - 64) {
+        return Err(Error::LimitExceeded);
+    }
     Ok(if link {
         format!("throne://route/{}", encode64(json.as_bytes()))
     } else {
         json
     })
+}
+
+fn visit_targets(
+    value: &mut Value,
+    update: &mut impl FnMut(&mut Value) -> Result<()>,
+) -> Result<()> {
+    match value {
+        Value::Object(object) => {
+            for (key, field) in object {
+                match key.as_str() {
+                    "outbound" | "outbound_id" | "outboundID" | "final" | "default_outbound" => {
+                        update(field)?
+                    }
+                    "route" | "rules" => visit_targets(field, update)?,
+                    _ => (),
+                }
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                visit_targets(item, update)?;
+            }
+        }
+        _ => (),
+    }
+    Ok(())
+}
+
+fn builtin(name: &str) -> bool {
+    matches!(name, "proxy" | "direct" | "block" | "warp-bypass")
+}
+
+/// Portable names belong to the receiver's catalog. Ambiguous or missing names
+/// must not silently fall back to another outbound.
+pub fn from_share_named(input: &str, mut find: impl FnMut(&str) -> Result<Id>) -> Result<Route> {
+    let mut root = decode(input)?;
+    let mut mapping = Map::new();
+    if root["kind"] == "throne-route-profile"
+        && root["raw"] == true
+        && let Some(map) = root
+            .as_object_mut()
+            .and_then(|m| m.remove("outbound_names"))
+    {
+        let Value::Object(names) = map else {
+            return Err(Error::InvalidRoute);
+        };
+        if names.len() > MAX_RULES + 1 {
+            return Err(Error::LimitExceeded);
+        }
+        for (key, name) in &names {
+            let id = key.parse::<Id>().map_err(|_| Error::InvalidRoute)?;
+            if id < 0 || key != &id.to_string() {
+                return Err(Error::InvalidRoute);
+            }
+            text(name.as_str().ok_or(Error::InvalidRoute)?, 256)?;
+        }
+        mapping = names;
+    }
+    let mut cache = std::collections::HashMap::new();
+    visit_targets(&mut root, &mut |value| {
+        let name = if let Some(key) = value.as_i64().filter(|id| *id >= 0) {
+            if mapping.is_empty() {
+                return Ok(());
+            }
+            mapping
+                .get(&key.to_string())
+                .and_then(Value::as_str)
+                .ok_or(Error::InvalidRoute)?
+        } else if let Some(name) = value.as_str().filter(|s| !builtin(s)) {
+            text(name, 256)?
+        } else {
+            return Ok(());
+        };
+        let id = if let Some(id) = cache.get(name) {
+            *id
+        } else {
+            let id = find(name)?;
+            if id < 0 {
+                return Err(Error::InvalidRoute);
+            }
+            cache.insert(name.to_owned(), id);
+            id
+        };
+        *value = json!(id);
+        Ok(())
+    })?;
+    parse_root(root)
+}
+
+pub fn to_share_named(
+    route: &Route,
+    link: bool,
+    mut name: impl FnMut(Id) -> Result<String>,
+) -> Result<String> {
+    let mut root = share_object(route)?;
+    let mut names = Map::new();
+    visit_targets(&mut root, &mut |value| {
+        if let Some(id) = value.as_i64().filter(|id| *id >= 0) {
+            let key = id.to_string();
+            if !names.contains_key(&key) {
+                let label = name(id)?;
+                text(&label, 256)?;
+                if !route.raw && builtin(&label) {
+                    return Err(Error::Conflict);
+                }
+                names.insert(key.clone(), json!(label));
+            }
+            if !route.raw {
+                *value = names[&key].clone();
+            }
+        }
+        Ok(())
+    })?;
+    if route.raw {
+        root["outbound_names"] = Value::Object(names);
+    }
+    format_share(root, link)
 }

@@ -265,17 +265,14 @@ impl Service {
                 self.changed(Reply::Ok)
             }
             C::ImportRoute { data } => {
-                let route = throne_routing::from_share(&data.0)?;
+                let route = self.db.importable_route(&data.0)?;
                 let id = self.db.save_route(None, &route)?;
                 self.changed(Reply::Id(id))
             }
             C::PreviewRoute { data } => {
-                Ok(Reply::Route(Box::new(throne_routing::from_share(&data.0)?)))
+                Ok(Reply::Route(Box::new(self.db.importable_route(&data.0)?)))
             }
-            C::ExportRoute { id, link } => Ok(Reply::Export(Secret(throne_routing::to_share(
-                &self.db.get_route(id)?,
-                link,
-            )?))),
+            C::ExportRoute { id, link } => Ok(Reply::Export(self.db.export_route(id, link)?)),
             C::RefreshRoute { id } => {
                 self.editable_route(id)?;
                 Ok(Reply::Job(self.jobs.refresh(&self.db, true, id)?))

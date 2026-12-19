@@ -506,6 +506,39 @@ impl Store {
         })
     }
 
+    pub fn lookup(&self, name: &str) -> Result<Id> {
+        text(name, 256)?;
+        let mut st = self
+            .db
+            .prepare_cached("SELECT id FROM profiles WHERE name=? LIMIT 2")
+            .db()?;
+        let mut rows = st.query([name]).db()?;
+        let first = rows.next().db()?.ok_or(Error::NotFound)?.get(0).db()?;
+        if rows.next().db()?.is_some() {
+            return Err(Error::Conflict);
+        }
+        Ok(first)
+    }
+
+    pub fn importable_route(&self, input: &str) -> Result<Route> {
+        let route = routing::from_share_named(input, |name| self.lookup(name))?;
+        for id in routing::references(&route) {
+            self.profile_group(id)?;
+        }
+        Ok(route)
+    }
+
+    pub fn export_route(&self, id: Id, link: bool) -> Result<Secret> {
+        let content = routing::to_share_named(&self.get_route(id)?, link, |id| {
+            let name = self.get_profile(id)?.1.name;
+            if self.lookup(&name)? != id {
+                return Err(Error::Conflict);
+            }
+            Ok(name)
+        })?;
+        Ok(Secret(content))
+    }
+
     pub fn routes(&self) -> Result<Vec<RouteInfo>> {
         let mut query=self.db.prepare_cached("SELECT id,name,rule_count,raw,remote,last_update FROM routes ORDER BY id LIMIT 1025").db()?;
         let rows = query
