@@ -26,14 +26,14 @@ hmac = "0.12"
 ipnet = { version = "2", features = ["serde"] }
 percent-encoding = "2"
 regex = { version = "1.11", default-features = false, features = ["std", "perf", "unicode"] }
-rusqlite = { version = "0.38", features = ["bundled", "limits", "hooks", "backup"] }
-saphyr-parser = "0.0.6"
+rusqlite = { version = "0.44", features = ["bundled", "limits", "hooks", "backup"] }
+saphyr-parser = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha1 = "0.10"
 sha2 = "0.10"
 tempfile = "3"
-ureq = { version = "3.2", default-features = false, features = ["native-tls"] }
+ureq = { version = "3.6", default-features = false, features = ["native-tls-no-default"] }
 url = "2.5"
 uuid = "1"
 windows-sys = "0.61"
