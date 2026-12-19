@@ -68,6 +68,10 @@ pub fn compile(
         ports.reserve(port)?;
         inbounds
             .push(json!({"type":"direct","tag":"dns-in","listen":"127.0.0.1","listen_port":port}));
+        if start.system_dns {
+            inbounds
+                .push(json!({"type":"direct","tag":"dns-in-v6","listen":"::1","listen_port":port}));
+        }
     }
     if start.tun {
         let tun = &s.tun;
@@ -119,6 +123,12 @@ pub fn compile(
         b.add(id, &Target::Profile(id).tag(), false)?;
     }
     let mut rules = routing::compile(&route, start.tun, s.stats, s.dns.listen_port.is_some())?;
+    if start.system_dns {
+        rules["rules"]
+            .as_array_mut()
+            .ok_or(Error::Internal)?
+            .insert(0, json!({"inbound":"dns-in-v6","action":"hijack-dns"}));
+    }
     if !b.bridge_rules.is_empty() {
         if route.prevent_modifications {
             return Err(Error::InvalidConfig);
