@@ -1,0 +1,288 @@
+//! Native pickers, bounded import and clipboard lifetime. None of these paths
+//! are passed to the core as file operations.
+use crate::{
+    core_client::dto::{MAX_DOCUMENT, Secret},
+    preferences::atomic_write,
+    validation::{Checked, Issue},
+};
+use eframe::egui;
+use std::{
+    io::{Cursor, Read},
+    path::{Path, PathBuf},
+    sync::mpsc,
+    time::{Duration, Instant},
+};
+use zeroize::Zeroizing;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Destination {
+    Auto,
+    Profiles,
+    Route,
+    Application,
+    Har,
+    Otp,
+}
+
+pub enum FileJob {
+    Read(Option<PathBuf>, Destination),
+    Save {
+        data: Secret,
+        filename: &'static str,
+    },
+}
+
+pub enum FileResult {
+    Read(Secret, Destination),
+    Saved,
+}
+
+fn qr_text(bytes: &[u8]) -> Checked<Secret> {
+    let mut image = image::ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|_| Issue::NoQr)?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(4096);
+    limits.max_image_height = Some(4096);
+    limits.max_alloc = Some(64 * 1024 * 1024);
+    image.limits(limits);
+    let luma = image.decode().map_err(|_| Issue::NoQr)?.into_luma8();
+    let w = luma.width() as usize;
+    let h = luma.height() as usize;
+    if w < 21 || h < 21 {
+        return Err(Issue::NoQr);
+    }
+    let mut prepared = rqrr::PreparedImage::prepare_from_greyscale(w, h, |x, y| {
+        luma.get_pixel(x as u32, y as u32)[0]
+    });
+    let codes = prepared
+        .detect_grids()
+        .into_iter()
+        .filter_map(|grid| grid.decode().ok().map(|(_, text)| text))
+        .collect::<Vec<_>>();
+    if codes.is_empty() {
+        return Err(Issue::NoQr);
+    }
+    Ok(Secret(codes.join("\n")))
+}
+
+pub fn qr(data: &str) -> Checked<image::GrayImage> {
+    if data.len() > 4096 {
+        return Err(Issue::TooLarge);
+    }
+    let code = qrcode::QrCode::new(data.as_bytes()).map_err(|_| Issue::TooLarge)?;
+    let side = code.width() as u32 + 8;
+    let mut pixels = image::GrayImage::from_pixel(side, side, image::Luma([255]));
+    for y in 0..code.width() {
+        for x in 0..code.width() {
+            if code[(x, y)] == qrcode::Color::Dark {
+                pixels.put_pixel(x as u32 + 4, y as u32 + 4, image::Luma([0]));
+            }
+        }
+    }
+    Ok(pixels)
+}
+
+fn read(path: &Path, mut dest: Destination) -> Checked<FileResult> {
+    if dest == Destination::Application {
+        return Ok(FileResult::Read(
+            Secret(path.to_str().ok_or(Issue::Encoding)?.to_owned()),
+            dest,
+        ));
+    }
+    let file = std::fs::File::open(path).map_err(|_| Issue::File)?;
+    let meta = file.metadata().map_err(|_| Issue::File)?;
+    if !meta.is_file() {
+        return Err(Issue::File);
+    }
+    if meta.len() > MAX_DOCUMENT as u64 {
+        return Err(Issue::TooLarge);
+    }
+    let mut data = Zeroizing::new(Vec::with_capacity(meta.len() as usize));
+    file.take(MAX_DOCUMENT as u64 + 1)
+        .read_to_end(&mut data)
+        .map_err(|_| Issue::File)?;
+    if data.len() > MAX_DOCUMENT {
+        return Err(Issue::TooLarge);
+    }
+    let name = path
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_lowercase();
+    let text = if name.ends_with(".png") || name.ends_with(".jpg") || name.ends_with(".jpeg") {
+        qr_text(&data)?
+    } else {
+        if dest == Destination::Auto && name.ends_with(".throne-route.json") {
+            dest = Destination::Route;
+        }
+        let text = std::str::from_utf8(&data).map_err(|_| Issue::Encoding)?;
+        Secret(text.trim_start_matches('\u{feff}').trim().to_owned())
+    };
+    Ok(FileResult::Read(text, dest))
+}
+
+impl FileJob {
+    fn run(self) -> Checked<FileResult> {
+        match self {
+            Self::Read(path, dest) => {
+                let path = path
+                    .or_else(|| {
+                        let picker = rfd::FileDialog::new();
+                        let picker = match dest {
+                            Destination::Application if cfg!(windows) => {
+                                picker.add_filter("Windows", &["exe"])
+                            }
+                            Destination::Application => picker,
+                            Destination::Route => picker
+                                .add_filter("ThroneNext", &["json", "txt", "png", "jpg", "jpeg"]),
+                            Destination::Har => picker.add_filter("HAR", &["har", "json"]),
+                            _ => picker.add_filter(
+                                "ThroneNext / QR",
+                                &["json", "txt", "yaml", "yml", "conf", "png", "jpg", "jpeg"],
+                            ),
+                        };
+                        picker.pick_file()
+                    })
+                    .ok_or(Issue::Cancelled)?;
+                read(&path, dest)
+            }
+            Self::Save { data, filename } => {
+                let path = rfd::FileDialog::new()
+                    .set_file_name(filename)
+                    .save_file()
+                    .ok_or(Issue::Cancelled)?;
+                atomic_write(&path, data.0.as_bytes())?;
+                Ok(FileResult::Saved)
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct Files(Option<mpsc::Receiver<Checked<FileResult>>>);
+
+impl Files {
+    pub fn start(&mut self, job: FileJob, ctx: &egui::Context) -> Checked<()> {
+        if self.0.is_some() {
+            return Err(Issue::Busy);
+        }
+        let (tx, rx) = mpsc::channel();
+        let ctx = ctx.clone();
+        std::thread::Builder::new()
+            .name("ui-file".into())
+            .spawn(move || {
+                let _ = tx.send(job.run());
+                ctx.request_repaint();
+            })
+            .map_err(|_| Issue::File)?;
+        self.0 = Some(rx);
+        Ok(())
+    }
+
+    pub fn poll(&mut self) -> Option<Checked<FileResult>> {
+        let result = match self.0.as_ref()?.try_recv() {
+            Ok(result) => result,
+            Err(mpsc::TryRecvError::Empty) => return None,
+            Err(mpsc::TryRecvError::Disconnected) => Err(Issue::File),
+        };
+        self.0 = None;
+        Some(result)
+    }
+}
+
+#[derive(Default)]
+pub struct Clipboard {
+    handle: Option<arboard::Clipboard>,
+    expires: Option<(Instant, Secret)>,
+}
+
+impl Clipboard {
+    fn open(&mut self) -> Checked<&mut arboard::Clipboard> {
+        if self.handle.is_none() {
+            self.handle = arboard::Clipboard::new().ok();
+        }
+        self.handle.as_mut().ok_or(Issue::Clipboard)
+    }
+
+    pub fn read(&mut self) -> Checked<Secret> {
+        let text = Secret(self.open()?.get_text().map_err(|_| Issue::Clipboard)?);
+        if text.0.len() > MAX_DOCUMENT {
+            return Err(Issue::TooLarge);
+        }
+        Ok(text)
+    }
+
+    pub fn write(&mut self, text: &str, expire: bool) -> Checked<()> {
+        self.open()?.set_text(text).map_err(|_| Issue::Clipboard)?;
+        self.expires = expire.then(|| {
+            (
+                Instant::now() + Duration::from_secs(30),
+                Secret(text.to_owned()),
+            )
+        });
+        Ok(())
+    }
+
+    pub fn tick(&mut self, ctx: &egui::Context) {
+        if let Some((time, _)) = self.expires.as_ref() {
+            let remaining = time.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                self.clear_own();
+            } else {
+                ctx.request_repaint_after(remaining);
+            }
+        }
+    }
+
+    fn clear_own(&mut self) {
+        if let Some((_, previous)) = self.expires.take()
+            && let Ok(handle) = self.open()
+            && let Ok(current) = handle.get_text()
+            && Secret(current) == previous
+        {
+            let _ = handle.clear();
+        }
+    }
+}
+impl Drop for Clipboard {
+    fn drop(&mut self) {
+        self.clear_own();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn qr_round_trip_and_source_limits() {
+        let text = "throne://route/ZXhhbXBsZQ";
+        let small = qr(text).unwrap();
+        let scaled = image::imageops::resize(
+            &small,
+            small.width() * 6,
+            small.height() * 6,
+            image::imageops::FilterType::Nearest,
+        );
+        let mut file = Cursor::new(Vec::new());
+        scaled.write_to(&mut file, image::ImageFormat::Png).unwrap();
+        assert_eq!(qr_text(file.get_ref()).unwrap().0, text);
+        assert_eq!(qr_text(b"invalid").unwrap_err(), Issue::NoQr);
+        assert!(matches!(qr(&"x".repeat(9999)), Err(Issue::TooLarge)));
+    }
+
+    #[test]
+    fn file_type_and_utf8_are_checked_before_import() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sample.throne-route.json");
+        std::fs::write(&path, "\u{feff}  {}").unwrap();
+        assert!(
+            matches!(read(&path,Destination::Auto),Ok(FileResult::Read(data,Destination::Route)) if data.0=="{}")
+        );
+        std::fs::write(&path, [255, 254]).unwrap();
+        assert!(matches!(
+            read(&path, Destination::Auto),
+            Err(Issue::Encoding)
+        ));
+    }
+}
