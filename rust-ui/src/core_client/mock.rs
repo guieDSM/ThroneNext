@@ -1,0 +1,649 @@
+//! In-memory v1 peer for previews. Does not change Windows, open sockets, read
+//! existing profiles, or synthesize success for unsupported core operations.
+use super::{
+    Command, Event, ExportFormat, Frame, Log, Output, Preview, Reply, Topic, WireLevel, Worker,
+    demo_data::{self, Records},
+    dto::*,
+};
+use crate::{
+    routes::{Decision as PreviewDecision, Document, Target as Selector},
+    validation::Issue,
+};
+use std::{collections::BTreeMap, thread};
+
+pub(super) fn spawn(worker: Worker, empty: bool) -> crate::validation::Checked<()> {
+    thread::Builder::new()
+        .name("preview-core".into())
+        .spawn(move || {
+            let mut peer = Peer::new(empty);
+            peer.run(worker);
+        })
+        .map_err(|_| Issue::Offline)?;
+    Ok(())
+}
+
+struct Peer {
+    data: Records,
+    settings: Settings,
+    runtime: Runtime,
+    stats: Stats,
+    topics: Vec<Topic>,
+    sequence: u64,
+    events: Vec<Event>,
+    job: u64,
+}
+
+impl Peer {
+    fn new(empty: bool) -> Self {
+        Self {
+            data: Records::new(empty),
+            settings: Settings::default(),
+            runtime: Runtime::default(),
+            topics: vec![],
+            sequence: 0,
+            events: vec![],
+            job: 0,
+            stats: Stats::default(),
+        }
+    }
+
+    fn run(&mut self, mut worker: Worker) {
+        let mut session = throne_ipc::Session::default();
+        while let Some(request) = worker.requests.blocking_recv() {
+            let id = request.id;
+            let last = matches!(request.command, Command::Shutdown {});
+            let result = session
+                .accept(&request)
+                .and_then(|_| self.execute(request.command));
+            let frame = match result {
+                Ok(result) => Frame::Response { id, result },
+                Err(code) => Frame::Error { id, code },
+            };
+            if !worker.output.send(Ok(frame)) || last {
+                break;
+            }
+            for event in std::mem::take(&mut self.events) {
+                if !self.emit(event, &worker.output) {
+                    return;
+                }
+            }
+        }
+    }
+
+    fn emit(&mut self, event: Event, output: &Output) -> bool {
+        if self.topics.contains(&event.topic()) {
+            self.sequence += 1;
+            return output.send(Ok(Frame::Event {
+                sequence: self.sequence,
+                event,
+            }));
+        }
+        true
+    }
+
+    fn log(&mut self, message: Log) {
+        self.events.push(Event::Log {
+            at: now(),
+            level: WireLevel::Info,
+            message,
+            code: None,
+        });
+    }
+
+    fn finish(&mut self, changes: Option<Changes>) -> Reply {
+        self.job += 1;
+        self.events.push(Event::Finished {
+            job_id: self.job,
+            error: None,
+            changes,
+        });
+        Reply::Job(self.job)
+    }
+
+    fn next_stats(&mut self) -> Stats {
+        let at = now();
+        if self.runtime.profile_id.is_some() && self.stats.at != at {
+            let n = (at % 83) as u64;
+            let down = (n * n * 5132 % 2_400_000) + 311_872;
+            let up = (n * 9153 % 428_191) + 36_219;
+            self.stats.delta = Bytes { down, up };
+            self.stats.totals.add_bytes(self.stats.delta);
+            self.stats.at = at;
+            self.stats.elapsed_ms = 1000;
+            self.stats.connections = 4;
+            self.stats.memory_bytes = Some(29_515_776);
+        }
+        self.stats.clone()
+    }
+
+    fn validate_start(&self, start: &Start) -> Result<()> {
+        if !self.data.profiles.contains_key(&start.profile_id)
+            || start
+                .route_id
+                .is_some_and(|id| !self.data.routes.contains_key(&id))
+        {
+            return Err(Error::NotFound);
+        }
+        if self.runtime.profile_id.is_some() {
+            return Err(Error::Busy);
+        }
+        Ok(())
+    }
+
+    fn execute(&mut self, command: Command) -> Result<Reply> {
+        use Command::*;
+        Ok(match command {
+            Hello {} => Reply::Hello {
+                version: super::VERSION,
+                max_frame: MAX_FRAME,
+                capabilities: Capabilities {
+                    sing_box: true,
+                    xray: true,
+                    system_proxy: true,
+                    system_dns: true,
+                    privileged: true,
+                    protected_storage: false,
+                    default_interface: None,
+                },
+            },
+            Subscribe { topics } => {
+                self.topics = topics;
+                Reply::Ok
+            }
+            Status {} => Reply::Status(self.runtime.clone()),
+            Settings {} => Reply::Settings(Box::new(self.settings.clone())),
+            SetSettings { settings } => {
+                crate::validation::settings(&settings).map_err(|_| Error::InvalidConfig)?;
+                self.settings = *settings;
+                Reply::Ok
+            }
+            Validate { start } => {
+                self.validate_start(&start)?;
+                Reply::Ok
+            }
+            Start { start } => {
+                self.validate_start(&start)?;
+                self.runtime = Runtime {
+                    profile_id: Some(start.profile_id),
+                    route_id: start.route_id,
+                    mixed_port: Some(if self.settings.mixed_port == 0 {
+                        51248
+                    } else {
+                        self.settings.mixed_port
+                    }),
+                    tun: start.tun,
+                    system_proxy: start.system_proxy,
+                    system_dns: start.system_dns,
+                    started_at: Some(now()),
+                    recovery_pending: false,
+                };
+                self.stats = Default::default();
+                self.events.push(Event::State(self.runtime.clone()));
+                self.log(Log::Started);
+                Reply::Status(self.runtime.clone())
+            }
+            Stop {} | Recover {} => {
+                self.runtime = Runtime::default();
+                self.stats = Default::default();
+                self.events.push(Event::State(self.runtime.clone()));
+                self.log(Log::Stopped);
+                Reply::Status(self.runtime.clone())
+            }
+            Groups {} => Reply::Groups(
+                self.data
+                    .groups
+                    .iter()
+                    .map(|(&id, g)| {
+                        let subscribed = g.subscription.is_some();
+                        GroupInfo {
+                            id,
+                            name: g.name.clone(),
+                            archived: g.archived,
+                            subscribed,
+                            last_update: self.data.updated.get(&id).copied().unwrap_or_default(),
+                            count: self
+                                .data
+                                .profiles
+                                .values()
+                                .filter(|(gid, _)| *gid == id)
+                                .count() as u32,
+                            quota: if subscribed && id <= 3 {
+                                Quota {
+                                    download: Some(id as u64 * 7930545121),
+                                    upload: Some(834592784),
+                                    total: Some(107374182400),
+                                    expires_at: None,
+                                }
+                            } else {
+                                Quota::default()
+                            },
+                        }
+                    })
+                    .collect(),
+            ),
+            GetGroup { id } => {
+                Reply::Group(self.data.groups.get(&id).ok_or(Error::NotFound)?.clone())
+            }
+            SaveGroup { id, group } => {
+                text(&group.name, 256)?;
+                if let Some(url) = &group.subscription {
+                    remote_url(&url.0)?;
+                }
+                let id = valid_or_next(id, &self.data.groups)?;
+                self.data.groups.insert(id, group);
+                Reply::Id(id)
+            }
+            DeleteGroup { id } => {
+                if self.data.groups.len() <= 1
+                    || self.data.profiles.values().any(|(gid, _)| *gid == id)
+                {
+                    return Err(Error::Conflict);
+                }
+                self.data.groups.remove(&id).ok_or(Error::NotFound)?;
+                Reply::Ok
+            }
+            Profiles {
+                group_id,
+                offset,
+                limit,
+            } => Reply::Profiles(
+                self.data
+                    .profiles
+                    .iter()
+                    .filter(|(_, (gid, _))| *gid == group_id)
+                    .skip(offset as usize)
+                    .take(limit as usize)
+                    .map(|(&id, (gid, profile))| self.data.info(id, *gid, profile))
+                    .collect(),
+            ),
+            GetProfile { id } => Reply::Profile(
+                self.data
+                    .profiles
+                    .get(&id)
+                    .ok_or(Error::NotFound)?
+                    .1
+                    .clone(),
+            ),
+            SaveProfile {
+                id,
+                group_id,
+                profile,
+            } => {
+                if !self.data.groups.contains_key(&group_id) {
+                    return Err(Error::NotFound);
+                }
+                text(&profile.name, 256)?;
+                let id = valid_or_next(id, &self.data.profiles)?;
+                if self.runtime.profile_id == Some(id) {
+                    return Err(Error::Conflict);
+                }
+                self.data.profiles.insert(id, (group_id, profile));
+                Reply::Id(id)
+            }
+            MoveProfiles { ids, group_id } => {
+                if !self.data.groups.contains_key(&group_id)
+                    || ids.iter().any(|i| !self.data.profiles.contains_key(i))
+                {
+                    return Err(Error::NotFound);
+                }
+                for id in ids {
+                    self.data.profiles.get_mut(&id).unwrap().0 = group_id;
+                }
+                Reply::Ok
+            }
+            DeleteProfiles { ids } => {
+                if self.runtime.profile_id.is_some_and(|id| ids.contains(&id)) {
+                    return Err(Error::Conflict);
+                }
+                for id in ids {
+                    self.data.profiles.remove(&id);
+                }
+                Reply::Ok
+            }
+            PreviewImport { data } => Reply::Preview(
+                demo_data::import(&data.0)?
+                    .into_iter()
+                    .map(|p| Preview {
+                        name: p.name,
+                        kind: p.kind,
+                    })
+                    .collect(),
+            ),
+            Import {
+                group_id,
+                data,
+                replace: false,
+            } => {
+                if !self.data.groups.contains_key(&group_id) {
+                    return Err(Error::NotFound);
+                }
+                let profiles = demo_data::import(&data.0)?;
+                let mut changes = Changes::default();
+                for profile in profiles {
+                    let id = valid_or_next(None, &self.data.profiles)?;
+                    self.data.profiles.insert(id, (group_id, profile));
+                    changes.added.push(id);
+                }
+                Reply::Changes(changes)
+            }
+            Export { ids, format } => {
+                let items = ids
+                    .iter()
+                    .map(|id| {
+                        self.data
+                            .profiles
+                            .get(id)
+                            .map(|(_, p)| p)
+                            .ok_or(Error::NotFound)
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                let links = || {
+                    items
+                        .iter()
+                        .map(|p| {
+                            format!("throne://add/{}", encode64(&serde_json::to_vec(p).unwrap()))
+                        })
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                };
+                Reply::Export(Secret(match format {
+                    ExportFormat::Json => {
+                        serde_json::to_string_pretty(&items).map_err(|_| Error::InvalidProfile)?
+                    }
+                    ExportFormat::Links => links(),
+                    ExportFormat::Base64 => encode64(links().as_bytes()),
+                }))
+            }
+            Refresh { group_id } => {
+                let group = self.data.groups.get(&group_id).ok_or(Error::NotFound)?;
+                if group.subscription.is_none() {
+                    return Err(Error::InvalidSubscription);
+                }
+                self.data.updated.insert(group_id, now());
+                self.log(Log::Refresh);
+                let unchanged = self
+                    .data
+                    .profiles
+                    .values()
+                    .filter(|(gid, _)| *gid == group_id)
+                    .count() as u32;
+                self.finish(Some(Changes {
+                    unchanged,
+                    ..Changes::default()
+                }))
+            }
+            Routes {} => Reply::Routes(
+                self.data
+                    .routes
+                    .iter()
+                    .map(|(&id, r)| RouteInfo {
+                        id,
+                        name: r.name.clone(),
+                        count: r.rules.len() as u32,
+                        raw: r.raw,
+                        remote: r.remote_url.is_some(),
+                        last_update: 0,
+                    })
+                    .collect(),
+            ),
+            GetRoute { id } => Reply::Route(Box::new(
+                self.data.routes.get(&id).ok_or(Error::NotFound)?.clone(),
+            )),
+            SaveRoute { id, route } => {
+                let id = valid_or_next(id, &self.data.routes)?;
+                text(&route.name, 256)?;
+                if let Some(url) = &route.remote_url {
+                    remote_url(&url.0)?;
+                }
+                self.data.routes.insert(id, *route);
+                Reply::Id(id)
+            }
+            DeleteRoute { id } => {
+                if self.data.routes.len() <= 1 || self.runtime.route_id == Some(id) {
+                    return Err(Error::Conflict);
+                }
+                self.data.routes.remove(&id).ok_or(Error::NotFound)?;
+                Reply::Ok
+            }
+            ImportRoute { data } => {
+                let route = Document::parse(&data.0, "Imported")
+                    .and_then(Document::into_route)
+                    .map_err(|_| Error::InvalidRoute)?;
+                let id = valid_or_next(None, &self.data.routes)?;
+                self.data.routes.insert(id, route);
+                Reply::Id(id)
+            }
+            ExportRoute { id, link } => {
+                let doc = Document::from_route(self.data.routes.get(&id).ok_or(Error::NotFound)?)
+                    .map_err(|_| Error::InvalidRoute)?;
+                Reply::Export(Secret(if link { doc.link() } else { doc.pretty() }))
+            }
+            RefreshRoute { id } => {
+                if self
+                    .data
+                    .routes
+                    .get(&id)
+                    .is_none_or(|r| r.remote_url.is_none())
+                {
+                    return Err(Error::InvalidRoute);
+                }
+                self.finish(None)
+            }
+            Exceptions {
+                route_ids,
+                entries,
+                remove,
+            } => {
+                self.exceptions(route_ids, &entries, remove)?;
+                Reply::Ok
+            }
+            Explain { route_id, probe } => Reply::Decision(self.explain(route_id, *probe)?),
+            Capture { enabled, site } => {
+                if enabled {
+                    let site = site.ok_or(Error::InvalidInput)?;
+                    self.events.push(Event::Capture(super::dto::Capture {
+                        site,
+                        events: vec![CaptureIssue {
+                            host: "stream.example.net".into(),
+                            reason: Reason::NetworkError,
+                        }],
+                        observed: vec!["cdn.example.com".into()],
+                        blocked: 1,
+                    }));
+                }
+                Reply::Ok
+            }
+            Stats {} => Reply::Stats(self.next_stats()),
+            Connections { offset, limit } => {
+                Reply::Connections(if self.runtime.profile_id.is_some() {
+                    demo_data::connections()
+                        .into_iter()
+                        .skip(offset as usize)
+                        .take(limit as usize)
+                        .collect()
+                } else {
+                    vec![]
+                })
+            }
+            History { from, until, .. } => {
+                let seconds = ((until - from) / 24).clamp(1, 86400) as u32;
+                Reply::History(
+                    (0..24)
+                        .map(|i| Bucket {
+                            start: from + i * seconds as i64,
+                            seconds,
+                            bytes: Bytes {
+                                down: ((i + 2) * 3746935 % 17534083) as u64,
+                                up: ((i + 3) * 134583 % 927010) as u64,
+                            },
+                        })
+                        .collect(),
+                )
+            }
+            Test { ids, kind, .. } => {
+                for id in ids {
+                    let ms = 18 + (id as u32 * 13) % 97;
+                    self.data.latency.insert(id, ms as i32);
+                    self.events.push(Event::Test {
+                        job_id: self.job + 1,
+                        result: TestResult {
+                            profile_id: id,
+                            latency_ms: Some(ms),
+                            elapsed_ms: 1000,
+                            bytes: Bytes {
+                                down: if kind == TestKind::Download {
+                                    4_528_173
+                                } else {
+                                    0
+                                },
+                                up: if kind == TestKind::Upload { 853_274 } else { 0 },
+                            },
+                            exit_ip: (kind == TestKind::ExitIp).then(|| "192.0.2.35".into()),
+                            ..TestResult::default()
+                        },
+                    });
+                }
+                self.log(Log::Probe);
+                self.finish(None)
+            }
+            ResetTraffic { profile_id } => {
+                self.data.traffic.insert(profile_id, 0);
+                Reply::Ok
+            }
+            Cancel { .. } | Shutdown {} => Reply::Ok,
+            Selector {} => Reply::Selection(Selection {
+                selected: "Helsinki".into(),
+                members: vec!["Helsinki".into(), "Riga".into()],
+                history: vec![31, 28, 26],
+            }),
+            _ => return Err(Error::Unsupported),
+        })
+    }
+
+    fn exceptions(&mut self, ids: Vec<Id>, lines: &[String], remove: bool) -> Result<()> {
+        if ids.is_empty() || lines.is_empty() || lines.len() > 256 {
+            return Err(Error::InvalidRoute);
+        }
+        let mut next = Vec::new();
+        for id in ids {
+            let mut route = self.data.routes.get(&id).ok_or(Error::NotFound)?.clone();
+            if route.prevent_modifications || route.remote_url.is_some() {
+                return Err(Error::PermissionDenied);
+            }
+            let doc = Document::from_route(&route).map_err(|_| Error::InvalidRoute)?;
+            for line in lines {
+                let selector = Selector::from_line(line).map_err(|_| Error::InvalidRoute)?;
+                let rule = selector.for_rule(Target::DIRECT, true);
+                if remove {
+                    route.rules.retain(|r| *r != rule);
+                } else if !doc.covered(&selector) && !route.rules.contains(&rule) {
+                    route.rules.insert(0, rule);
+                }
+            }
+            next.push((id, route));
+        }
+        self.data.routes.extend(next);
+        Ok(())
+    }
+
+    fn explain(&self, id: Id, probe: Probe) -> Result<Decision> {
+        let route = self.data.routes.get(&id).ok_or(Error::NotFound)?;
+        let doc = Document::from_route(route).map_err(|_| Error::InvalidRoute)?;
+        let selector = probe
+            .domain
+            .map(Selector::Domain)
+            .or_else(|| probe.ip.map(|ip| Selector::Network(ip.into())))
+            .or_else(|| probe.process_path.map(Selector::App))
+            .or_else(|| probe.process_name.map(Selector::Process))
+            .ok_or(Error::InvalidInput)?;
+        Ok(match doc.decision(&selector) {
+            PreviewDecision::Conditional(i) => Decision {
+                index: None,
+                target: None,
+                action: Action::Route,
+                conditional: vec![i],
+            },
+            PreviewDecision::Default(_) => Decision {
+                index: None,
+                target: Some(route.default_outbound),
+                action: Action::Route,
+                conditional: vec![],
+            },
+            PreviewDecision::Rule(i, _) => Decision {
+                index: Some(i),
+                target: route.rules[i].outbound,
+                action: route.rules[i].action,
+                conditional: vec![],
+            },
+        })
+    }
+}
+
+fn valid_or_next<T>(id: Option<Id>, items: &BTreeMap<Id, T>) -> Result<Id> {
+    match id {
+        Some(id) if items.contains_key(&id) => Ok(id),
+        Some(_) => Err(Error::NotFound),
+        None => Ok(items.keys().next_back().copied().unwrap_or_default() + 1),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core_client::{Backend, CoreClient, Request};
+
+    #[test]
+    fn asynchronous_mock_obeys_v1_and_marks_active() {
+        let mut client = Backend::Mock { empty: false }.open(|| {}).unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            for (i, cmd) in [
+                Command::Hello {},
+                Command::Subscribe {
+                    topics: vec![Topic::State],
+                },
+                Command::Start {
+                    start: Start {
+                        profile_id: 1,
+                        route_id: Some(1),
+                        ..Start::default()
+                    },
+                },
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let id = i as u64 + 1;
+                client.submit(Request::new(id, cmd)).unwrap();
+                assert!(matches!(client.receive().await,Ok(Frame::Response{id:r,..}) if r==id));
+            }
+            assert!(matches!(
+                client.receive().await,
+                Ok(Frame::Event {
+                    sequence: 1,
+                    event: Event::State(Runtime {
+                        profile_id: Some(1),
+                        ..
+                    })
+                })
+            ));
+        });
+    }
+
+    #[test]
+    fn mutations_do_not_partially_apply() {
+        let mut peer = Peer::new(false);
+        let lines = ["domain_suffix:example.com".into()];
+        let before = peer.data.routes.clone();
+        assert!(peer.exceptions(vec![1, 64], &lines, false).is_err());
+        assert_eq!(peer.data.routes, before);
+        peer.exceptions(vec![1, 2], &lines, false).unwrap();
+        peer.exceptions(vec![1, 2], &lines, false).unwrap();
+        assert_eq!(peer.data.routes[&1].rules.len(), before[&1].rules.len() + 1);
+        peer.exceptions(vec![1, 2], &lines, true).unwrap();
+        assert_eq!(peer.data.routes, before);
+    }
+}
