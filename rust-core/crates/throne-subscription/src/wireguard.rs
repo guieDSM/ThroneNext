@@ -34,8 +34,10 @@ fn awg(v: &mut Value, key: &str, value: &str) -> Result<()> {
 }
 
 fn reserved(s: &str) -> Result<Value> {
-    let bytes = if s.contains(',') {
-        s.split(',')
+    let bytes = if s.contains(',')
+        || (s.contains('-') && s.bytes().all(|b| b.is_ascii_digit() || b == b'-'))
+    {
+        s.split([',', '-'])
             .map(|d| d.trim().parse::<u8>().map_err(|_| BAD))
             .collect::<Result<Vec<_>>>()?
     } else {
@@ -67,6 +69,11 @@ pub(super) fn link(
     }
     if let Some(s) = q.get("mtu") {
         v["mtu"] = json!(s.parse::<u16>().map_err(|_| BAD)?);
+    }
+    q.number("workers", "worker_count", &mut v)?;
+    q.put("udp_timeout", "udp_timeout", &mut v);
+    if q.flag("enable_amnezia")? {
+        v["amnezia_wg"] = json!({});
     }
     if q.get("use_system_interface")
         .is_some_and(|s| s != "false" && s != "0")

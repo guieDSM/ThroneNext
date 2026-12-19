@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 mod clash;
+mod export;
 mod link;
 mod wireguard;
 
@@ -44,7 +45,15 @@ pub fn parse_remote(input: &str) -> Result<Vec<Profile>> {
     for entry in &entries {
         if matches!(
             entry.kind,
-            Protocol::Direct | Protocol::Chain | Protocol::Autoselector | Protocol::Tailscale
+            Protocol::Direct
+                | Protocol::Chain
+                | Protocol::Autoselector
+                | Protocol::Tailscale
+                | Protocol::SingConfig
+                | Protocol::XrayConfig
+        ) || matches!(
+            entry.settings["protocol"].as_str(),
+            Some("freedom" | "blackhole")
         ) {
             return Err(Error::Unsupported);
         }
@@ -190,8 +199,8 @@ fn json_entries(v: Value, result: &mut Vec<Profile>) -> Result<()> {
     Ok(())
 }
 
-/// Export through the native share object. The old desktop importer also
-/// understands throne://add/ objects for its built-in outbounds.
+/// Prefer interoperable links and preserve unrepresentable options using
+/// the native share object.
 pub fn export(profiles: &[Profile], links: bool, base64: bool) -> Result<Secret> {
     if profiles.is_empty() || profiles.len() > MAX_PROFILES {
         return Err(BAD);
@@ -205,20 +214,7 @@ pub fn export(profiles: &[Profile], links: bool, base64: bool) -> Result<Secret>
             data.push(if links { '\n' } else { ',' });
         }
         if links {
-            let mut node = p.settings.clone();
-            match p.kind {
-                Protocol::SingConfig | Protocol::XrayConfig => {
-                    node = json!({"type":"custom","name":p.name,
-                    "subtype":if p.kind==Protocol::SingConfig {"fullconfig"}else{"xrayfullconfig"},"config":node.to_string()})
-                }
-                Protocol::Autoselector | Protocol::Chain => {
-                    node["type"] = json!(p.kind);
-                    node["name"] = json!(p.name);
-                }
-                _ => node["tag"] = json!(p.name),
-            }
-            data.push_str("throne://add/");
-            data.push_str(&encode64(node.to_string().as_bytes()));
+            data.push_str(&export::link(p)?);
         } else {
             data.push_str(&serde_json::to_string(p).map_err(|_| BAD)?);
         }

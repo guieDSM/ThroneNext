@@ -60,10 +60,12 @@ fn headers(v: &Value) -> Result<()> {
     if m.len() > 32 {
         return Err(BAD);
     }
+    let mut seen = std::collections::HashSet::new();
     for (k, v) in m {
         if k.is_empty()
             || k.len() > 64
             || !k.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            || !seen.insert(k.to_ascii_lowercase())
             || matches!(
                 k.to_ascii_lowercase().as_str(),
                 "transfer-encoding" | "content-length" | "proxy-authorization"
@@ -78,4 +80,37 @@ fn headers(v: &Value) -> Result<()> {
 
 fn key32(v: &str) -> bool {
     throne_model::decode64(v).is_ok_and(|v| v.len() == 32)
+}
+
+/// Duration subset shared by the desktop settings and Go engine flags. Accept
+/// combined units, excluding negative intervals and sub-millisecond timers.
+fn duration(v: &Value) -> bool {
+    let Some(mut s) = v.as_str().filter(|s| s.len() <= 32) else {
+        return false;
+    };
+    let mut ms = 0.0;
+    while !s.is_empty() {
+        let Some(end) = s.find(|c: char| !c.is_ascii_digit() && c != '.') else {
+            return false;
+        };
+        let Ok(n) = s[..end].parse::<f64>() else {
+            return false;
+        };
+        s = &s[end..];
+        let unit = if let Some(rest) = s.strip_prefix("ms") {
+            s = rest;
+            1.0
+        } else {
+            let unit = match s.as_bytes()[0] {
+                b's' => 1000.0,
+                b'm' => 60_000.0,
+                b'h' => 3_600_000.0,
+                _ => return false,
+            };
+            s = &s[1..];
+            unit
+        };
+        ms += n * unit;
+    }
+    (1.0..=604_800_000.0).contains(&ms)
 }

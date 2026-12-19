@@ -1,6 +1,7 @@
 use crate::{BAD, profile, wireguard};
 use percent_encoding::percent_decode_str;
 use serde_json::{Value, json};
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use throne_config::from_value;
 use throne_model::*;
@@ -25,18 +26,24 @@ pub(super) fn decode(s: &str) -> Result<String> {
 }
 
 #[derive(Default)]
-pub(super) struct Query(BTreeMap<String, Vec<String>>);
+struct Field {
+    read: Cell<bool>,
+    values: Vec<String>,
+}
+
+#[derive(Default)]
+pub(super) struct Query(BTreeMap<String, Field>);
 impl Query {
     fn parse(raw: &str, repeat: bool) -> Result<Self> {
         let mut result = Self::default();
         for pair in raw.split('&').filter(|s| !s.is_empty()) {
             let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
             let k = decode(k)?;
-            if k.len() > 64 || k.is_empty() || result.0.len() > 128 {
+            if k.len() > 64 || k.is_empty() || result.0.len() >= 128 {
                 return Err(BAD);
             }
             let multi = repeat && matches!(k.as_str(), "port" | "protocol");
-            let values = result.0.entry(k).or_default();
+            let values = &mut result.0.entry(k).or_default().values;
             if (!values.is_empty() && !multi) || values.len() >= 128 {
                 return Err(BAD);
             }
@@ -44,25 +51,38 @@ impl Query {
         }
         Ok(result)
     }
+    fn insert(&mut self, key: &str, value: &str) -> Result<()> {
+        let f = self.0.entry(key.to_owned()).or_default();
+        if !f.values.is_empty() {
+            return Err(BAD);
+        }
+        f.values.push(value.to_owned());
+        Ok(())
+    }
+    fn all(&self, k: &str) -> Option<&[String]> {
+        let f = self.0.get(k)?;
+        f.read.set(true);
+        Some(&f.values)
+    }
     pub(super) fn get(&self, k: &str) -> Option<&str> {
-        self.0.get(k)?.first().map(String::as_str)
+        self.all(k)?.first().map(String::as_str)
     }
     fn first(&self, keys: &[&str]) -> Option<&str> {
         keys.iter().find_map(|k| self.get(k))
     }
-    fn flag(&self, k: &str) -> Result<bool> {
+    pub(super) fn flag(&self, k: &str) -> Result<bool> {
         match self.get(k) {
             None | Some("0" | "false" | "") => Ok(false),
             Some("1" | "true") => Ok(true),
             _ => Err(BAD),
         }
     }
-    fn put(&self, k: &str, name: &str, v: &mut Value) {
+    pub(super) fn put(&self, k: &str, name: &str, v: &mut Value) {
         if let Some(s) = self.get(k).filter(|s| !s.is_empty()) {
             v[name] = json!(s);
         }
     }
-    fn number(&self, k: &str, name: &str, v: &mut Value) -> Result<()> {
+    pub(super) fn number(&self, k: &str, name: &str, v: &mut Value) -> Result<()> {
         if let Some(s) = self.get(k) {
             v[name] = json!(s.parse::<u32>().map_err(|_| BAD)?);
         }
@@ -71,7 +91,19 @@ impl Query {
 }
 
 fn url_base(s: &str) -> Result<Url> {
-    if s.contains('\\') || s.chars().any(char::is_whitespace) {
+    let authority = s
+        .split_once("://")
+        .ok_or(BAD)?
+        .1
+        .split(['/', '?', '#'])
+        .next()
+        .ok_or(BAD)?;
+    if s.contains('\\')
+        || s.chars().any(char::is_whitespace)
+        || authority.is_empty()
+        || authority.matches('@').count() > 1
+        || authority.ends_with(':')
+    {
         return Err(BAD);
     }
     Url::parse(s).map_err(|_| BAD)
@@ -117,11 +149,55 @@ pub fn parse_link(raw: &str) -> Result<Profile> {
 }
 
 fn standard(scheme: &str, raw: &str) -> Result<Profile> {
-    let url = url_base(raw)?;
+    let (url, ranges) = if matches!(scheme, "hy2" | "hysteria" | "hysteria2") {
+        with_ranges(raw)?
+    } else {
+        (url_base(raw)?, None)
+    };
     if !matches!(url.path(), "" | "/") {
         return Err(BAD);
     }
-    let q = Query::parse(url.query().unwrap_or(""), scheme == "mierus")?;
+    let mut q = Query::parse(url.query().unwrap_or(""), scheme == "mierus")?;
+    if let Some(ranges) = ranges {
+        q.insert("mport", ranges)?;
+    }
+    let profile = fields(scheme, &url, &q)?;
+    // A new transport option must be understood before accepting a link. This
+    // also rejects conflicting aliases that would otherwise shadow one another.
+    if q.0.values().any(|v| !v.read.get()) {
+        return Err(BAD);
+    }
+    Ok(profile)
+}
+
+fn with_ranges(raw: &str) -> Result<(Url, Option<&str>)> {
+    let (_, payload) = raw.split_once("://").ok_or(BAD)?;
+    let authority = payload.split(['/', '?', '#']).next().ok_or(BAD)?;
+    if let Some((_, ports)) = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, a)| a)
+        .rsplit_once(':')
+        && ports.contains(['-', ','])
+    {
+        if !ports
+            .bytes()
+            .all(|b| b.is_ascii_digit() || matches!(b, b'-' | b','))
+        {
+            return Err(BAD);
+        }
+        let first = ports.split(['-', ',']).next().ok_or(BAD)?;
+        let end = raw.len() - payload.len() + authority.len();
+        let url = url_base(&format!(
+            "{}{first}{}",
+            &raw[..end - ports.len()],
+            &raw[end..]
+        ))?;
+        return Ok((url, Some(ports)));
+    }
+    Ok((url_base(raw)?, None))
+}
+
+fn fields(scheme: &str, url: &Url, q: &Query) -> Result<Profile> {
     for k in [
         "allowInsecure",
         "allow_insecure",
@@ -130,23 +206,6 @@ fn standard(scheme: &str, raw: &str) -> Result<Profile> {
         "tls_insecure",
     ] {
         if q.flag(k)? {
-            return Err(BAD);
-        }
-    }
-    for key in q.0.keys() {
-        if key.ends_with("_path")
-            || matches!(
-                key.as_str(),
-                "command"
-                    | "exec"
-                    | "detour"
-                    | "extra_core_args"
-                    | "plugin_path"
-                    | "bind_interface"
-                    | "listen"
-                    | "listen_port"
-            )
-        {
             return Err(BAD);
         }
     }
@@ -159,6 +218,25 @@ fn standard(scheme: &str, raw: &str) -> Result<Profile> {
     };
     let name = url.fragment().map(decode).transpose()?;
     let server = host(url.host_str().ok_or(BAD)?)?;
+    if scheme == "ts" {
+        if server != "tailscale"
+            || !joined.is_empty()
+            || url.port().is_some()
+            || (q.get("ephemeral").is_some() && !q.flag("ephemeral")?)
+        {
+            return Err(BAD);
+        }
+        let mut v = json!({"type":"tailscale","ephemeral":true});
+        for key in ["auth_key", "hostname", "exit_node"] {
+            q.put(key, key, &mut v);
+        }
+        for key in ["accept_routes", "exit_node_allow_lan_access"] {
+            if q.get(key).is_some() {
+                v[key] = q.flag(key)?.into();
+            }
+        }
+        return profile(v, name);
+    }
     let port = url
         .port_or_known_default()
         .or(match scheme {
@@ -171,7 +249,10 @@ fn standard(scheme: &str, raw: &str) -> Result<Profile> {
         .filter(|p| *p != 0)
         .ok_or(BAD)?;
     if scheme == "wg" || scheme == "wireguard" {
-        return wireguard::link(&q, &server, port, &user, name);
+        if !pass.is_empty() || !user.is_empty() && q.get("private_key").is_some() {
+            return Err(BAD);
+        }
+        return wireguard::link(q, &server, port, &user, name);
     }
     let kind = match scheme {
         "ss" => "shadowsocks",
@@ -185,20 +266,42 @@ fn standard(scheme: &str, raw: &str) -> Result<Profile> {
         | "hysteria2" | "juicity" | "shadowtls" => scheme,
         _ => return Err(Error::Unsupported),
     };
-    let network = q.get("type").unwrap_or("tcp");
+    let network = if matches!(kind, "vless" | "vmess" | "trojan") {
+        q.get("type").unwrap_or("tcp")
+    } else {
+        "tcp"
+    };
+    let implicit_tls = matches!(
+        kind,
+        "juicity"
+            | "tuic"
+            | "naive"
+            | "trusttunnel"
+            | "hysteria"
+            | "hysteria2"
+            | "anytls"
+            | "shadowtls"
+    ) || scheme == "https";
     let security = q
         .get("security")
-        .unwrap_or(if matches!(scheme, "https" | "trojan") {
+        .unwrap_or(if implicit_tls || kind == "trojan" {
             "tls"
         } else {
             "none"
         });
+    if implicit_tls && security != "tls"
+        || !matches!(security, "" | "none" | "tls" | "reality")
+        || matches!(kind, "vless" | "vmess") && !pass.is_empty()
+        || kind == "hysteria" && !joined.is_empty()
+    {
+        return Err(BAD);
+    }
     if kind == "vless"
         && (matches!(network, "xhttp" | "splithttp")
             || q.get("extra").is_some()
             || !matches!(q.get("encryption"), None | Some("" | "none")))
     {
-        return xray(&q, &server, port, &user, network, security, name);
+        return xray(q, &server, port, &user, network, security, name);
     }
     let mut v = json!({"type":kind,"server":server,"server_port":port});
     match kind {
@@ -231,11 +334,17 @@ fn standard(scheme: &str, raw: &str) -> Result<Profile> {
             }
             if kind == "http" {
                 q.put("path", "path", &mut v);
+                if let Some(headers) = q.get("headers") {
+                    v["headers"] = parse_headers(headers, ',')?;
+                }
+            }
+            if matches!(kind, "socks" | "naive") && q.flag("uot")? {
+                v["udp_over_tcp"] = true.into();
             }
             if kind == "mieru" {
                 let mut ranges = Vec::new();
                 v.as_object_mut().unwrap().remove("server_port");
-                for s in q.0.get("port").ok_or(BAD)? {
+                for s in q.all("port").ok_or(BAD)? {
                     if s.contains('-') {
                         ranges.push(s.clone());
                     } else if v.get("server_port").is_none() {
@@ -248,8 +357,7 @@ fn standard(scheme: &str, raw: &str) -> Result<Profile> {
                     v["server_ports"] = json!(ranges);
                 }
                 let protocol = q.get("protocol").unwrap_or("TCP").to_ascii_uppercase();
-                if q.0
-                    .get("protocol")
+                if q.all("protocol")
                     .is_some_and(|list| list.iter().any(|p| !p.eq_ignore_ascii_case(&protocol)))
                 {
                     return Err(BAD);
@@ -281,6 +389,9 @@ fn standard(scheme: &str, raw: &str) -> Result<Profile> {
             v["password"] = json!(password);
             if let Some(plugin) = q.get("plugin") {
                 let (key, opts) = plugin.split_once(';').unwrap_or((plugin, ""));
+                if !opts.is_empty() && q.get("plugin-opts").is_some() {
+                    return Err(BAD);
+                }
                 v["plugin"] = json!(if key == "simple-obfs" {
                     "obfs-local"
                 } else {
@@ -294,18 +405,34 @@ fn standard(scheme: &str, raw: &str) -> Result<Profile> {
         }
         "vmess" | "vless" => {
             v["uuid"] = json!(user);
+            q.put("packetEncoding", "packet_encoding", &mut v);
             if kind == "vless" {
                 q.put("flow", "flow", &mut v);
-                q.put("packetEncoding", "packet_encoding", &mut v);
             } else {
-                v["security"] = json!(q.get("scy").unwrap_or("auto"));
-                q.number("aid", "alter_id", &mut v)?;
+                v["security"] = json!(q.first(&["scy", "encryption"]).unwrap_or("auto"));
+                q.number(
+                    if q.get("aid").is_some() {
+                        "aid"
+                    } else {
+                        "alterId"
+                    },
+                    "alter_id",
+                    &mut v,
+                )?;
+                for (key, field) in [
+                    ("globalPadding", "global_padding"),
+                    ("authenticatedLength", "authenticated_length"),
+                ] {
+                    if q.get(key).is_some() {
+                        v[field] = q.flag(key)?.into();
+                    }
+                }
             }
-            transport(&q, network, &mut v)?;
+            transport(q, network, &mut v)?;
         }
         "trojan" => {
             v["password"] = json!(joined);
-            transport(&q, network, &mut v)?;
+            transport(q, network, &mut v)?;
         }
         "anytls" => {
             v["password"] = json!(joined);
@@ -338,6 +465,11 @@ fn standard(scheme: &str, raw: &str) -> Result<Profile> {
             v["password"] = json!(if pass.is_empty() { user } else { pass });
         }
         "ssh" => {
+            if !user.is_empty() && q.get("user").is_some()
+                || !pass.is_empty() && q.get("password").is_some()
+            {
+                return Err(BAD);
+            }
             v["user"] = json!(q.get("user").unwrap_or(&user));
             let password = q.get("password").unwrap_or(&pass);
             if !password.is_empty() {
@@ -359,8 +491,9 @@ fn standard(scheme: &str, raw: &str) -> Result<Profile> {
         "hysteria" | "hysteria2" => {
             if kind == "hysteria2" {
                 v["password"] = json!(joined);
-                if let Some(obfs) = q.get("obfs") {
-                    v["obfs"] = json!({"type":obfs,"password":q.get("obfs-password").ok_or(BAD)?});
+                if let Some(password) = q.get("obfs-password") {
+                    v["obfs"] =
+                        json!({"type":q.get("obfs").unwrap_or("salamander"),"password":password});
                 }
             } else {
                 q.put("auth", "auth_str", &mut v);
@@ -390,25 +523,17 @@ fn standard(scheme: &str, raw: &str) -> Result<Profile> {
         }
         _ => return Err(BAD),
     }
-    if !matches!(security, "" | "none" | "tls" | "reality") {
-        return Err(BAD);
-    }
-    if matches!(security, "tls" | "reality")
-        || matches!(
-            kind,
-            "juicity"
-                | "tuic"
-                | "naive"
-                | "trusttunnel"
-                | "hysteria"
-                | "hysteria2"
-                | "anytls"
-                | "shadowtls"
-        )
-    {
+    dial(q, &mut v)?;
+    if matches!(security, "tls" | "reality") {
         let mut tls = json!({"enabled":true});
         if let Some(sni) = q
-            .first(&["sni", "peer", "tls_server_name", "serverName"])
+            .first(&[
+                "sni",
+                "peer",
+                "tls_server_name",
+                "serverName",
+                "server_name",
+            ])
             .filter(|s| !s.is_empty())
         {
             tls["server_name"] = json!(sni);
@@ -431,14 +556,66 @@ fn standard(scheme: &str, raw: &str) -> Result<Profile> {
                 tls[key] = true.into();
             }
         }
+        for key in ["min_version", "max_version", "fragment_fallback_delay"] {
+            q.put(&format!("tls_{key}"), key, &mut tls);
+        }
+        for key in [
+            "cipher_suites",
+            "curve_preferences",
+            "certificate_public_key_sha256",
+        ] {
+            if let Some(s) = q.get(&format!("tls_{key}")) {
+                tls[key] = json!(s.split(',').collect::<Vec<_>>());
+            }
+        }
+        if q.flag("ech_enabled")? {
+            tls["ech"] = json!({"enabled":true,"config":q.get("ech_config").ok_or(BAD)?.split(',').collect::<Vec<_>>()});
+        }
         v["tls"] = tls;
     }
     profile(v, name)
 }
 
+fn dial(q: &Query, v: &mut Value) -> Result<()> {
+    for k in ["tcp_fast_open", "tcp_multi_path", "udp_fragment"] {
+        if q.get(k).is_some() {
+            v[k] = q.flag(k)?.into();
+        }
+    }
+    q.put("connect_timeout", "connect_timeout", v);
+    if q.flag("mux")? {
+        let mut m = json!({"enabled":true});
+        q.put("mux_protocol", "protocol", &mut m);
+        for k in ["max_connections", "min_streams", "max_streams"] {
+            q.number(&format!("mux_{k}"), k, &mut m)?;
+        }
+        if q.get("mux_padding").is_some() {
+            m["padding"] = q.flag("mux_padding")?.into();
+        }
+        v["multiplex"] = m;
+    }
+    Ok(())
+}
+
+fn parse_headers(raw: &str, separator: char) -> Result<Value> {
+    if raw.starts_with('{') {
+        return strict_json(raw.as_bytes(), 8192);
+    }
+    let mut headers = serde_json::Map::new();
+    let mut iter = raw.split(separator);
+    while let Some(key) = iter.next() {
+        let value = iter.next().ok_or(BAD)?;
+        if headers.insert(key.to_owned(), json!(value)).is_some() || headers.len() > 32 {
+            return Err(BAD);
+        }
+    }
+    Ok(Value::Object(headers))
+}
+
 fn transport(q: &Query, network: &str, v: &mut Value) -> Result<()> {
     let network = match network {
         "tcp" if q.get("headerType") == Some("http") => "http",
+        "tcp" if !matches!(q.get("headerType"), None | Some("" | "none")) => return Err(BAD),
         "" | "tcp" | "raw" | "none" => return Ok(()),
         "h2" => "http",
         other => other,
@@ -458,13 +635,30 @@ fn transport(q: &Query, network: &str, v: &mut Value) -> Result<()> {
             }
         }
         if let Some(headers) = q.get("headers") {
-            t["headers"] = strict_json(headers.as_bytes(), 8192)?;
+            let mut headers = parse_headers(headers, '|')?;
+            if let Some(host) = t["headers"].get("Host") {
+                if headers
+                    .as_object()
+                    .ok_or(BAD)?
+                    .keys()
+                    .any(|k| k.eq_ignore_ascii_case("host"))
+                {
+                    return Err(BAD);
+                }
+                headers["Host"] = host.clone();
+            }
+            t["headers"] = headers;
         }
         q.put("method", "method", &mut t);
     }
     if network == "ws" {
         q.number("max_early_data", "max_early_data", &mut t)?;
         q.put("early_data_header_name", "early_data_header_name", &mut t);
+    }
+    if matches!(network, "http" | "grpc") {
+        for k in ["idle_timeout", "ping_timeout"] {
+            q.put(k, k, &mut t);
+        }
     }
     v["transport"] = t;
     Ok(())
@@ -505,7 +699,7 @@ fn xray(
         _ => return Err(BAD),
     }
     if matches!(security, "tls" | "reality") {
-        let mut tls = json!({"serverName":q.get("sni").unwrap_or(server)});
+        let mut tls = json!({"serverName":q.first(&["sni", "peer","server_name","serverName"]).unwrap_or(server)});
         q.put("fp", "fingerprint", &mut tls);
         if security == "reality" {
             tls["publicKey"] = json!(q.get("pbk").ok_or(BAD)?);
@@ -527,6 +721,21 @@ fn xray(
 fn vmess(s: &str) -> Result<Profile> {
     let bytes = decode64(s)?;
     let doc = strict_json(&bytes, MAX_PROFILE)?;
+    for (key, value) in doc.as_object().ok_or(BAD)? {
+        match key.as_str() {
+            "v" | "aid" | "port"
+                if value.is_u64()
+                    || value
+                        .as_str()
+                        .is_some_and(|s| s.is_empty() || s.parse::<u64>().is_ok()) => {}
+            "ps" | "add" | "id" | "scy" | "net" | "type" | "host" | "path" | "tls" | "sni"
+            | "alpn" | "fp"
+                if value.is_string() => {}
+            "allowInsecure" | "insecure"
+                if value == false || value == "false" || value == "0" || value == 0 => {}
+            _ => return Err(BAD),
+        }
+    }
     let strval = |key: &str| doc[key].as_str().unwrap_or("");
     let number = |key: &str| {
         doc[key]
@@ -558,7 +767,7 @@ fn vmess(s: &str) -> Result<Profile> {
         ("headerType", "type"),
     ] {
         if !strval(d).is_empty() {
-            q.0.insert(k.into(), vec![strval(d).into()]);
+            q.insert(k, strval(d))?;
         }
     }
     transport(&q, strval("net"), &mut v)?;

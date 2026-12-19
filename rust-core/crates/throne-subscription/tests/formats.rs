@@ -48,6 +48,14 @@ fn parse_schemes_and_round_trip() {
         ("shadowtls://:pw@host.example:443?version=3", "shadowtls"),
         ("ssh://u:p@[2001:db8::1]:22", "ssh"),
         (
+            "ts://tailscale?hostname=desktop&auth_key=example&ephemeral=true",
+            "tailscale",
+        ),
+        (
+            "hysteria2://pw@[2001:db8::1]:1000-2000,3000?sni=server.example",
+            "hysteria2",
+        ),
+        (
             "wg://host.example:51820?private_key=KEY&public_key=KEY&local_address=10.0.0.2%2F32&reserved=1,2,3&jc=3",
             "wireguard",
         ),
@@ -57,6 +65,9 @@ fn parse_schemes_and_round_trip() {
         let s = link.replace("ID", UUID).replace("KEY", KEY);
         let p = parse_link(&s).unwrap_or_else(|e| panic!("{protocol} {e}"));
         assert_eq!(p.kind.as_str(), protocol);
+        let native = export(std::slice::from_ref(&p), true, false).unwrap();
+        assert!(!native.0.starts_with("throne:"), "{protocol}");
+        assert_eq!(parse_link(&native.0).unwrap(), p);
         assert!(!format!("{p:?}").contains("host.example"));
         entries.push(p);
     }
@@ -103,6 +114,13 @@ fn refuse_aliases_dangerous_options_and_invalid_subscriptions() {
         "",
         "[]",
         "http://127.0.0.1:0",
+        "https://node.example?security=none",
+        "http://node.example?unknown=abc",
+        "trojan://x@a.example:443?peer=foo.example&sni=example.org",
+        "trojan://x@a.example:443?type=ws&host=a&headers=Host%7Cb",
+        "trojan://x@a.example:443?tls_certificate_path=file",
+        "hysteria2://x@a.example:1-2?mport=3-4",
+        "ts://tailscale?state_directory=a",
         "trojan://x@a.example:443?insecure=1",
         "ssh://user@host.example:22?private_key_path=secret",
         "ss://not-valid",
@@ -125,9 +143,37 @@ fn refuse_aliases_dangerous_options_and_invalid_subscriptions() {
         "socks://127.0.0.1:80",
         "http://router.local:80",
         r#"{"type":"chain","list":[1]}"#,
+        r#"{"protocol":"freedom"}"#,
+        r#"{"outbounds":[{"type":"direct","tag":"plain"}],"route":{"final":"plain"}}"#,
+        "ts://tailscale?ephemeral=true",
     ] {
         assert!(parse(local).is_ok());
         assert!(parse_remote(local).is_err());
+    }
+}
+
+#[test]
+fn preserve_credentials_headers_and_private_json_options() {
+    let link = "https://user%3A%23:p%40ss%3F%26%2B%3A%25@[2001:db8::1]:8443?headers=Foo%2CBar#%D0%A2%D0%B5%D1%81%D1%82";
+    let mut p = parse_link(link).unwrap();
+    assert_eq!(p.settings["username"], "user:#");
+    assert_eq!(p.settings["password"], "p@ss?&+:%");
+    let encoded = export(std::slice::from_ref(&p), true, false).unwrap();
+    assert!(encoded.0.starts_with("https://"));
+    assert_eq!(parse_link(&encoded.0).unwrap(), p);
+    p.settings["tls"]["certificate"] = json!(["fixture"]);
+    let portable = export(std::slice::from_ref(&p), true, false).unwrap();
+    assert!(portable.0.starts_with("throne://add/"));
+    assert_eq!(parse_link(&portable.0).unwrap(), p);
+    for url in [
+        "https://host.example?headers=Host%2Cfoo%2Chost%2Cbar",
+        "socks5://host.example:1080?connect_timeout=9999h",
+        "ss://aes-128-gcm:fixture@host.example:443?plugin=v2ray-plugin%3Bcert%3Dfile",
+        "trojan://pw@host.example:443?tls_min_version=1.3&tls_max_version=1.2",
+        "proxies: [{type: socks5, port: 80, server: node.example, dialer-proxy: unsupported}]",
+        "proxies: [{type: http, port: 80, server: node.example, tls: []}]",
+    ] {
+        assert!(parse(url).is_err(), "{url}");
     }
 }
 

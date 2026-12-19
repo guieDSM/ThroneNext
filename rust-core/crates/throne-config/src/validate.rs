@@ -62,6 +62,17 @@ fn tls(v: &Value) -> Result<()> {
     if v["insecure"] == true {
         return Err(BAD);
     }
+    optional_fields(v, "fragment_fallback_delay", duration)?;
+    if v["min_version"] == "1.3" && v["max_version"] == "1.2"
+        || v.get("client_certificate").is_some() != v.get("client_key").is_some()
+        || v.get("certificate_public_key_sha256").is_some_and(|x| {
+            !x.as_array().is_some_and(|items| {
+                !items.is_empty() && items.iter().all(|s| s.as_str().is_some_and(key32))
+            })
+        })
+    {
+        return Err(BAD);
+    }
     if let Some(sni) = v.get("server_name") {
         host(sni.as_str().ok_or(BAD)?)?;
     }
@@ -112,9 +123,22 @@ fn transport(v: &Value) -> Result<()> {
     object(v, allowed)?;
     optional_fields(
         v,
-        "path method service_name early_data_header_name idle_timeout ping_timeout",
+        "path method service_name early_data_header_name",
         Value::is_string,
     )?;
+    optional_fields(v, "idle_timeout ping_timeout", duration)?;
+    optional_fields(v, "method", |s| {
+        s.as_str().is_some_and(|s| {
+            s.len() <= 16 && !s.is_empty() && s.bytes().all(|b| b.is_ascii_uppercase())
+        })
+    })?;
+    optional_fields(v, "early_data_header_name", |s| {
+        s.as_str().is_some_and(|s| {
+            s.len() <= 64
+                && !s.is_empty()
+                && s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+        })
+    })?;
     optional_fields(v, "max_early_data", |x| {
         x.as_u64().is_some_and(|n| n <= 65536)
     })?;
@@ -152,6 +176,7 @@ fn wireguard(v: &Value) -> Result<()> {
         return Err(BAD);
     }
     optional_fields(v, "system", Value::is_boolean)?;
+    optional_fields(v, "udp_timeout", duration)?;
     optional_fields(v, "mtu", |x| {
         x.as_u64().is_some_and(|n| (576..=9000).contains(&n))
     })?;
@@ -231,10 +256,20 @@ fn sing(kind: Protocol, v: &Value) -> Result<()> {
                 Value::is_boolean,
             )?;
             optional_fields(v, "hostname auth_key exit_node", Value::is_string)?;
+            for k in ["hostname", "exit_node"] {
+                if v.get(k).is_some() {
+                    host(string(v, k)?)?;
+                }
+            }
+            if v["ephemeral"] != true
+                || v["exit_node_allow_lan_access"] == true && v.get("exit_node").is_none()
+            {
+                return Err(BAD);
+            }
             return Ok(());
         }
         Wireguard => return wireguard(v),
-        Socks => "version username password",
+        Socks => "version username password udp_over_tcp",
         Http => "username password path headers tls",
         Shadowsocks => "method password plugin plugin_opts udp_over_tcp multiplex",
         Trojan => "password tls transport multiplex",
@@ -253,7 +288,7 @@ fn sing(kind: Protocol, v: &Value) -> Result<()> {
         Anytls => "password tls idle_session_check_interval idle_session_timeout min_idle_session",
         Mieru => "username password transport server_ports multiplexing traffic_pattern",
         Naive => {
-            "username password tls quic quic_congestion_control insecure_concurrency extra_headers"
+            "username password tls quic quic_congestion_control insecure_concurrency extra_headers udp_over_tcp"
         }
         Trusttunnel => "username password tls quic quic_congestion_control health_check",
         Shadowtls => "version password tls",
@@ -282,7 +317,7 @@ fn sing(kind: Protocol, v: &Value) -> Result<()> {
     }
     optional_fields(
         v,
-        "tcp_fast_open tcp_multi_path udp_fragment global_padding authenticated_length disable_mtu_discovery udp_over_stream zero_rtt_handshake quic health_check",
+        "tcp_fast_open tcp_multi_path udp_fragment global_padding authenticated_length disable_mtu_discovery udp_over_stream zero_rtt_handshake quic health_check udp_over_tcp",
         Value::is_boolean,
     )?;
     optional_fields(v, "up_mbps down_mbps recv_window_conn recv_window", |x| {
@@ -292,6 +327,28 @@ fn sing(kind: Protocol, v: &Value) -> Result<()> {
         x.as_u64().is_some_and(|n| n <= 256)
     })?;
     optional_fields(v, "network", |x| matches!(x.as_str(), Some("tcp" | "udp")))?;
+    optional_fields(
+        v,
+        "heartbeat connect_timeout tcp_keep_alive tcp_keep_alive_interval idle_session_check_interval idle_session_timeout hop_interval",
+        duration,
+    )?;
+    optional_fields(v, "packet_encoding", |x| {
+        matches!(x.as_str(), Some("" | "none" | "packetaddr" | "xudp"))
+    })?;
+    optional_fields(v, "udp_relay_mode", |x| {
+        matches!(x.as_str(), Some("native" | "quic"))
+    })?;
+    optional_fields(v, "congestion_control quic_congestion_control", |x| {
+        matches!(
+            x.as_str(),
+            Some("cubic" | "new_reno" | "bbr" | "bbr2" | "reno")
+        )
+    })?;
+    if v["udp_over_stream"] == true && v.get("udp_relay_mode").is_some()
+        || v["multiplex"]["enabled"] == true && v["udp_over_tcp"] == true
+    {
+        return Err(BAD);
+    }
     optional_fields(
         v,
         "username password auth auth_str flow security user client_version private_key_passphrase method plugin plugin_opts path packet_encoding congestion_control udp_relay_mode heartbeat multiplexing traffic_pattern quic_congestion_control connect_timeout tcp_keep_alive tcp_keep_alive_interval idle_session_check_interval idle_session_timeout hop_interval",
@@ -353,7 +410,31 @@ fn sing(kind: Protocol, v: &Value) -> Result<()> {
             optional_fields(v, "plugin", |x| {
                 matches!(x.as_str(), Some("obfs-local" | "v2ray-plugin"))
             })?;
-            optional_fields(v, "udp_over_tcp", Value::is_boolean)?;
+            if let Some(opts) = v.get("plugin_opts") {
+                let plugin = string(v, "plugin")?;
+                let mut seen = HashSet::new();
+                for option in opts
+                    .as_str()
+                    .ok_or(BAD)?
+                    .split(';')
+                    .filter(|s| !s.is_empty())
+                {
+                    let (key, val) = option.split_once('=').unwrap_or((option, ""));
+                    let ok = match (plugin, key) {
+                        ("obfs-local", "obfs") => matches!(val, "tls" | "http"),
+                        ("obfs-local", "obfs-host") | ("v2ray-plugin", "host") => host(val).is_ok(),
+                        ("v2ray-plugin", "path") => val.starts_with('/') && !val.contains('\\'),
+                        ("v2ray-plugin", "mode") => matches!(val, "websocket" | "quic"),
+                        ("v2ray-plugin", "tls" | "mux") => {
+                            matches!(val, "" | "0" | "1" | "true" | "false")
+                        }
+                        _ => false,
+                    };
+                    if !ok || !seen.insert(key) {
+                        return Err(BAD);
+                    }
+                }
+            }
         }
         Hysteria2 => {
             if let Some(obfs) = v.get("obfs") {
@@ -364,7 +445,23 @@ fn sing(kind: Protocol, v: &Value) -> Result<()> {
                 string(obfs, "password")?;
             }
         }
-        Hysteria => optional_fields(v, "obfs", Value::is_string)?,
+        Hysteria => {
+            optional_fields(v, "obfs", Value::is_string)?;
+            if v.get("auth").is_some() && v.get("auth_str").is_some() {
+                return Err(BAD);
+            }
+        }
+        Vless => optional_fields(v, "flow", |x| {
+            matches!(x.as_str(), Some("" | "xtls-rprx-vision"))
+        })?,
+        Vmess => optional_fields(v, "security", |x| {
+            matches!(
+                x.as_str(),
+                Some(
+                    "auto" | "aes-128-gcm" | "chacha20-poly1305" | "none" | "zero" | "aes-128-cfb"
+                )
+            )
+        })?,
         Shadowtls => {
             let version = v["version"]
                 .as_u64()
@@ -454,6 +551,9 @@ fn full(v: &Value, xray: bool) -> Result<()> {
             if let Some(url) = ob.get("url") {
                 remote_url(url.as_str().ok_or(BAD)?)?;
             }
+            optional_fields(&ob, "interval idle_timeout", duration)?;
+            optional_fields(&ob, "tolerance", |x| x.as_u64().is_some_and(|n| n <= 65535))?;
+            optional_fields(&ob, "interrupt_exist_connections", Value::is_boolean)?;
             groups.push(item);
         } else {
             let kind = protocol(string(&ob, "type")?)?;
@@ -585,6 +685,11 @@ pub fn normalize(p: &mut Profile) -> Result<()> {
                             .or_insert_with(|| json!(["0.0.0.0/0", "::/0"]));
                     }
                 }
+            }
+            if kind == Protocol::Tailscale
+                && let Some(m) = v.as_object_mut()
+            {
+                m.entry("ephemeral").or_insert(true.into());
             }
             sing(kind, v)
         }
