@@ -1039,8 +1039,10 @@ dependencies = [
 name = "throne-net"
 version = "0.1.0"
 dependencies = [
+ "httparse",
  "serde_json",
  "throne-model",
+ "throne-routing",
  "ureq",
  "url",
 ]

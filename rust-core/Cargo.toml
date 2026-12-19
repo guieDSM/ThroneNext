@@ -23,6 +23,7 @@ base64 = "0.22"
 data-encoding = "2"
 getrandom = "0.3"
 hmac = "0.12"
+httparse = "1"
 ipnet = { version = "2", features = ["serde"] }
 percent-encoding = "2"
 regex = { version = "1.11", default-features = false, features = ["std", "perf", "unicode"] }
