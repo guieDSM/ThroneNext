@@ -120,6 +120,33 @@ fn mixed_chain_links_in_display_order_and_authenticates_both_bridges() {
 }
 
 #[test]
+fn xray_pool_shares_one_process_with_distinct_credentials_and_routes() {
+    let mut db = TestStore::default();
+    for id in 1..=32 {
+        db.insert(id,json!({"tag":format!("node-{id}"),"protocol":"socks","settings":{"servers":[{"address":"node.example","port":1000+id}]}}));
+    }
+    db.insert(
+        33,
+        json!({"type":"autoselector","gid":0,"build_limit":32,"exclude_unavailable":false}),
+    );
+    let built = plan(&db, 33);
+    assert_eq!(built.xray.len(), 1);
+    let x = &built.xray[0];
+    let mut passwords = std::collections::HashSet::new();
+    let mut ports = std::collections::HashSet::new();
+    for i in 0..32 {
+        let input = &x["inbounds"][i];
+        let rule = &x["routing"]["rules"][i];
+        let output = &x["outbounds"][i];
+        assert!(passwords.insert(input["settings"]["accounts"][0]["pass"].as_str().unwrap()));
+        assert!(ports.insert(input["port"].as_u64().unwrap()));
+        assert_eq!(rule["inboundTag"][0], input["tag"]);
+        assert_eq!(rule["outboundTag"], output["tag"]);
+        assert_eq!(built.sing["outbounds"][i + 1]["server_port"], input["port"]);
+    }
+}
+
+#[test]
 fn selectors_filter_rank_and_pin() {
     let mut db = chain();
     db.insert(5,json!({"type":"autoselector","gid":0,"name_filter":"first|third","build_limit":2,"pinned_id":1}));
@@ -232,7 +259,9 @@ fn check_engine(binary: &str, cmd: &[&str], v: &Value) {
 fn external_validation() {
     let mut db = chain();
     db.insert(5, json!({"type":"autoselector","gid":0}));
-    for id in 1..=5 {
+    db.insert(6, json!({"protocol":"freedom"}));
+    db.insert(7, json!({"type":"chain","list":[1,2,6]}));
+    for id in 1..=7 {
         let built = plan(&db, id);
         check_engine("sing-box", &["check", "-c", "stdin"], &built.sing);
         for x in built.xray {

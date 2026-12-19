@@ -1,4 +1,4 @@
-use crate::{owns_listener, pause};
+use crate::pause;
 use std::{
     io::Write,
     net::SocketAddr,
@@ -103,11 +103,9 @@ impl ChildProcess {
         until: Instant,
         cancel: &AtomicBool,
     ) -> Result<()> {
-        for &(addr, udp) in endpoints {
-            while !owns_listener(self.id(), addr, udp)? {
-                self.ensure_running().map_err(|_| Error::EngineRejected)?;
-                pause(until, cancel)?;
-            }
+        while !throne_sys::owns_listeners(self.id(), endpoints)? {
+            self.ensure_running().map_err(|_| Error::EngineRejected)?;
+            pause(until, cancel)?;
         }
         self.ensure_running()
     }

@@ -200,21 +200,25 @@ impl Engines {
         let job = ProcessGroup::new()?;
         let mut children = Vec::with_capacity(p.plan.xray.len() + 1);
         for config in &p.plan.xray {
-            let port = u16::try_from(
-                config["inbounds"][0]["port"]
-                    .as_u64()
-                    .ok_or(Error::Internal)?,
-            )
-            .map_err(|_| Error::Internal)?;
+            let mut endpoints = Vec::new();
+            for inbound in config["inbounds"].as_array().ok_or(Error::Internal)? {
+                let port = u16::try_from(inbound["port"].as_u64().ok_or(Error::Internal)?)
+                    .map_err(|_| Error::Internal)?;
+                endpoints.push((SocketAddr::from((Ipv4Addr::LOCALHOST, port)), false));
+            }
+            if endpoints.is_empty() {
+                return Err(Error::Internal);
+            }
             let mut child =
                 ChildProcess::spawn(&self.executable(Kind::Xray)?, Kind::Xray, false, &job)?;
-            p.reservations.0.remove(&port).ok_or(Error::Internal)?;
+            for (endpoint, _) in &endpoints {
+                p.reservations
+                    .0
+                    .remove(&endpoint.port())
+                    .ok_or(Error::Internal)?;
+            }
             child.send_config(config, deadline, cancel)?;
-            child.ready(
-                &[(SocketAddr::from((Ipv4Addr::LOCALHOST, port)), false)],
-                deadline,
-                cancel,
-            )?;
+            child.ready(&endpoints, deadline, cancel)?;
             children.push(child);
         }
         let mut endpoints = vec![(
@@ -287,6 +291,9 @@ pub struct Running {
     tracker: telemetry::Tracker,
 }
 impl Running {
+    pub fn process_count(&self) -> usize {
+        self.children.len()
+    }
     pub fn port(&self) -> u16 {
         self.port
     }

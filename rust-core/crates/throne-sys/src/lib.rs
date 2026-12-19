@@ -4,7 +4,7 @@ mod files;
 mod network;
 mod process;
 mod sockets;
-pub use sockets::owns_listener;
+pub use sockets::{owns_listener, owns_listeners};
 
 #[cfg(windows)]
 #[path = "windows/mod.rs"]

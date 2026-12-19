@@ -38,6 +38,7 @@ struct Builder<'a> {
     endpoints: Vec<Value>,
     inbounds: Vec<Value>,
     bridge_rules: Vec<Value>,
+    shared_xray: Option<usize>,
     domains: Vec<String>,
     remaining: usize,
 }
@@ -100,6 +101,7 @@ pub fn compile(
         endpoints: vec![],
         domains: vec![],
         bridge_rules: vec![],
+        shared_xray: None,
         remaining: MAX_DOCUMENT,
     };
     let proxy = if s.warp.is_some() {
@@ -374,12 +376,15 @@ impl Builder<'_> {
     }
 
     fn xray(&mut self, p: Profile, tag: &str, next: Option<&str>) -> Result<Value> {
-        if self.plan.xray.len() >= 16 {
+        if self.plan.xray.len() >= 16
+            && (p.kind == Protocol::XrayConfig || self.shared_xray.is_none())
+        {
             return Err(Error::LimitExceeded);
         }
         let port = self.ports.reserve(0)?;
         let key = self.ports.secret()?;
-        let mut config = if p.kind == Protocol::XrayConfig {
+        let mut inbound = xray::bridge(port, &key.0);
+        if p.kind == Protocol::XrayConfig {
             if next.is_some() {
                 return Err(Error::InvalidConfig);
             }
@@ -398,10 +403,32 @@ impl Builder<'_> {
                     }
                 }
             }
-            p.settings
+            let mut config = p.settings;
+            config["inbounds"] = json!([inbound]);
+            config["log"] = json!({"loglevel":"none"});
+            self.plan.xray.push(config);
         } else {
+            // Independent client outbounds share one process. Each listener has
+            // its own password and exactly one inbound-specific routing rule.
+            let index=*self.shared_xray.get_or_insert_with(||{
+                self.plan.xray.push(json!({"inbounds":[],"outbounds":[],"routing":{"rules":[]},"log":{"loglevel":"none"}}));
+                self.plan.xray.len()-1
+            });
+            let config = &mut self.plan.xray[index];
+            let group = config["inbounds"].as_array_mut().ok_or(Error::Internal)?;
+            if group.len() >= 512 {
+                return Err(Error::LimitExceeded);
+            }
+            let input = format!("in-{tag}");
+            let exit = format!("exit-{tag}");
+            inbound["tag"] = json!(input);
+            group.push(inbound);
+            config["routing"]["rules"]
+                .as_array_mut()
+                .ok_or(Error::Internal)?
+                .push(json!({"type":"field","inboundTag":[input],"outboundTag":exit}));
             let mut node = p.settings;
-            node["tag"] = json!("exit");
+            node["tag"] = json!(exit);
             let mut obs = vec![node];
             if let Some(next) = next {
                 let back_port = self.ports.reserve(0)?;
@@ -411,14 +438,17 @@ impl Builder<'_> {
                     "users":[{"username":"throne","password":auth.0}]}));
                 self.bridge_rules
                     .push(json!({"inbound":incoming,"action":"route","outbound":next}));
-                obs[0]["streamSettings"]["sockopt"]["dialerProxy"] = json!("return");
-                obs.push(xray::egress(back_port, &auth.0));
+                let back_tag = format!("return-{tag}");
+                obs[0]["streamSettings"]["sockopt"]["dialerProxy"] = json!(back_tag);
+                let mut back = xray::egress(back_port, &auth.0);
+                back["tag"] = json!(back_tag);
+                obs.push(back);
             }
-            json!({"outbounds":obs})
-        };
-        config["inbounds"] = json!([xray::bridge(port, &key.0)]);
-        config["log"] = json!({"loglevel":"none"});
-        self.plan.xray.push(config);
+            config["outbounds"]
+                .as_array_mut()
+                .ok_or(Error::Internal)?
+                .extend(obs);
+        }
         Ok(
             json!({"type":"socks","server":"127.0.0.1","server_port":port,"version":"5",
             "username":"throne","password":key.0}),
