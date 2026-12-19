@@ -1,0 +1,201 @@
+use crate::{Id, Secret};
+use ipnet::IpNet;
+use serde::{Deserialize, Serialize};
+use std::net::IpAddr;
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Action {
+    #[default]
+    Route,
+    Bypass,
+    Reject,
+    RouteOptions,
+    Sniff,
+    Resolve,
+    HijackDns,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Builtin {
+    #[default]
+    Proxy,
+    Direct,
+    Block,
+    WarpBypass,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Target {
+    Builtin(Builtin),
+    Profile(Id),
+}
+
+impl Target {
+    pub const DIRECT: Self = Self::Builtin(Builtin::Direct);
+    pub const PROXY: Self = Self::Builtin(Builtin::Proxy);
+    pub const BLOCK: Self = Self::Builtin(Builtin::Block);
+    pub const WARP: Self = Self::Builtin(Builtin::WarpBypass);
+
+    pub fn from_legacy(id: Id) -> crate::Result<Self> {
+        match id {
+            -1 => Ok(Self::PROXY),
+            -2 => Ok(Self::DIRECT),
+            -3 => Ok(Self::BLOCK),
+            -5 => Ok(Self::WARP),
+            0.. => Ok(Self::Profile(id)),
+            _ => Err(crate::Error::InvalidRoute),
+        }
+    }
+    pub fn tag(self) -> String {
+        match self {
+            Self::PROXY => "proxy".into(),
+            Self::DIRECT => "direct".into(),
+            Self::BLOCK => "block".into(),
+            Self::WARP => "warp-bypass".into(),
+            Self::Profile(id) => format!("profile-{id}"),
+        }
+    }
+}
+impl Default for Target {
+    fn default() -> Self {
+        Self::PROXY
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Logic {
+    And,
+    Or,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Rule {
+    pub name: String,
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub mode: Option<Logic>,
+    pub rules: Vec<Rule>,
+    pub action: Action,
+    pub outbound: Option<Target>,
+    pub invert: bool,
+    pub ip_version: Option<u8>,
+    pub network: Vec<String>,
+    pub protocol: Vec<String>,
+    pub inbound: Vec<String>,
+    pub domain: Vec<String>,
+    pub domain_suffix: Vec<String>,
+    pub domain_keyword: Vec<String>,
+    pub domain_regex: Vec<String>,
+    pub ip_cidr: Vec<IpNet>,
+    pub ip_is_private: bool,
+    pub source_ip_cidr: Vec<IpNet>,
+    pub source_ip_is_private: bool,
+    pub port: Vec<u16>,
+    pub port_range: Vec<String>,
+    pub source_port: Vec<u16>,
+    pub source_port_range: Vec<String>,
+    pub process_name: Vec<String>,
+    pub process_path: Vec<String>,
+    pub process_path_regex: Vec<String>,
+    pub wifi_ssid: Vec<String>,
+    pub wifi_bssid: Vec<String>,
+    pub rule_set: Vec<String>,
+    pub override_address: Option<String>,
+    pub override_port: Option<u16>,
+    pub reject_method: Option<String>,
+    pub no_drop: bool,
+    pub sniffer: Vec<String>,
+    pub override_destination: bool,
+    pub strategy: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RuleSet {
+    pub tag: String,
+    /// Name relative to the managed asset directory. Never an arbitrary path.
+    pub file: String,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Route {
+    pub name: String,
+    pub default_outbound: Target,
+    pub rules: Vec<Rule>,
+    pub rule_set: Vec<RuleSet>,
+    pub raw: bool,
+    pub prevent_modifications: bool,
+    pub find_process: Option<bool>,
+    pub auto_detect_interface: Option<bool>,
+    pub remote_url: Option<Secret>,
+    pub auto_update: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RouteInfo {
+    pub id: Id,
+    pub name: String,
+    pub count: u32,
+    pub raw: bool,
+    pub remote: bool,
+    pub last_update: i64,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Probe {
+    pub domain: Option<String>,
+    pub ip: Option<IpAddr>,
+    pub port: Option<u16>,
+    pub source_ip: Option<IpAddr>,
+    pub source_port: Option<u16>,
+    pub process_name: Option<String>,
+    pub process_path: Option<String>,
+    pub network: Option<String>,
+    pub protocol: Option<String>,
+    pub inbound: Option<String>,
+    pub wifi_ssid: Option<String>,
+    pub wifi_bssid: Option<String>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Decision {
+    pub index: Option<usize>,
+    pub target: Option<Target>,
+    pub action: Action,
+    /// Indexes of earlier rules that could match with additional context.
+    pub conditional: Vec<usize>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Capture {
+    pub site: String,
+    pub events: Vec<CaptureIssue>,
+    #[serde(default)]
+    pub observed: Vec<String>,
+    pub blocked: u32,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CaptureIssue {
+    pub host: String,
+    pub reason: Reason,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Reason {
+    HtmlError,
+    HttpError,
+    NetworkError,
+}

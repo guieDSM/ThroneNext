@@ -1,0 +1,358 @@
+use crate::{Id, Secret};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::fmt;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Protocol {
+    Socks,
+    Http,
+    Shadowsocks,
+    Trojan,
+    Vmess,
+    Vless,
+    Hysteria,
+    Hysteria2,
+    Tuic,
+    Anytls,
+    Mieru,
+    Naive,
+    Juicity,
+    Trusttunnel,
+    Shadowtls,
+    Wireguard,
+    Tailscale,
+    Ssh,
+    Direct,
+    Xray,
+    Chain,
+    Autoselector,
+    SingConfig,
+    XrayConfig,
+}
+
+impl Protocol {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Socks => "socks",
+            Self::Http => "http",
+            Self::Shadowsocks => "shadowsocks",
+            Self::Trojan => "trojan",
+            Self::Vmess => "vmess",
+            Self::Vless => "vless",
+            Self::Hysteria => "hysteria",
+            Self::Hysteria2 => "hysteria2",
+            Self::Tuic => "tuic",
+            Self::Anytls => "anytls",
+            Self::Mieru => "mieru",
+            Self::Naive => "naive",
+            Self::Juicity => "juicity",
+            Self::Trusttunnel => "trusttunnel",
+            Self::Shadowtls => "shadowtls",
+            Self::Wireguard => "wireguard",
+            Self::Tailscale => "tailscale",
+            Self::Ssh => "ssh",
+            Self::Direct => "direct",
+            Self::Xray => "xray",
+            Self::Chain => "chain",
+            Self::Autoselector => "autoselector",
+            Self::SingConfig => "singconfig",
+            Self::XrayConfig => "xrayconfig",
+        }
+    }
+}
+
+/// The only representation containing engine credentials. Never used in a list or event.
+#[derive(Clone, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Profile {
+    pub name: String,
+    pub kind: Protocol,
+    pub settings: Value,
+}
+
+impl fmt::Debug for Profile {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Profile")
+            .field("kind", &self.kind)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Group {
+    pub name: String,
+    pub archived: bool,
+    pub subscription: Option<Secret>,
+    pub skip_auto_update: bool,
+    pub front: Option<Id>,
+    pub landing: Option<Id>,
+    pub hwid: Option<Secret>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Quota {
+    pub upload: Option<u64>,
+    pub download: Option<u64>,
+    pub total: Option<u64>,
+    pub expires_at: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct GroupInfo {
+    pub id: Id,
+    pub name: String,
+    pub archived: bool,
+    pub subscribed: bool,
+    pub last_update: i64,
+    pub count: u32,
+    pub quota: Quota,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProfileInfo {
+    pub id: Id,
+    pub group_id: Id,
+    pub name: String,
+    pub kind: Protocol,
+    pub server: Option<String>,
+    pub port: Option<u16>,
+    pub latency_ms: Option<i32>,
+    pub latency_at: i64,
+    pub upload: u64,
+    pub download: u64,
+    pub country: Option<String>,
+    pub exit_ip: Option<String>,
+    pub download_bps: Option<u64>,
+    pub upload_bps: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Changes {
+    pub added: Vec<Id>,
+    pub updated: Vec<Id>,
+    pub removed: Vec<Id>,
+    pub unchanged: u32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Migration {
+    pub groups: u32,
+    pub profiles: u32,
+    pub routes: u32,
+    pub quarantined: u32,
+    pub traffic_rows: u64,
+    pub otp: u32,
+    pub settings: u32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Otp {
+    pub name: String,
+    pub issuer: String,
+    pub secret: Secret,
+    pub algorithm: OtpAlgorithm,
+    pub kind: OtpKind,
+    pub digits: u8,
+    pub period: u32,
+    pub counter: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum OtpAlgorithm {
+    #[default]
+    Sha1,
+    Sha256,
+    Sha512,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum OtpKind {
+    #[default]
+    Totp,
+    Hotp,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct OtpInfo {
+    pub id: Id,
+    pub name: String,
+    pub issuer: String,
+    pub kind: OtpKind,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct OtpCode {
+    pub code: Secret,
+    pub remaining: Option<u32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct KeyPair {
+    pub private: Secret,
+    pub public: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Selector {
+    pub gid: Id,
+    pub name_filter: String,
+    pub country_filter: String,
+    pub exclude_unavailable: bool,
+    pub pool_cap: usize,
+    pub build_limit: usize,
+    pub interval_sec: u32,
+    pub tolerance_ms: u16,
+    pub test_url: String,
+    pub pinned_id: Option<Id>,
+}
+
+impl Default for Selector {
+    fn default() -> Self {
+        Self {
+            gid: 0,
+            name_filter: String::new(),
+            country_filter: String::new(),
+            exclude_unavailable: true,
+            pool_cap: 1000,
+            build_limit: 300,
+            interval_sec: 300,
+            tolerance_ms: 300,
+            test_url: "https://www.gstatic.com/generate_204".into(),
+            pinned_id: None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Stack {
+    #[default]
+    System,
+    Gvisor,
+    Mixed,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DnsStrategy {
+    #[default]
+    PreferIpv4,
+    PreferIpv6,
+    Ipv4Only,
+    Ipv6Only,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Dns {
+    pub direct: String,
+    pub remote: String,
+    pub strategy: DnsStrategy,
+    pub cache_capacity: u32,
+    pub reverse_mapping: bool,
+    pub fake_ip: bool,
+    pub listen_port: Option<u16>,
+}
+impl Default for Dns {
+    fn default() -> Self {
+        Self {
+            direct: "local".into(),
+            remote: "https://8.8.8.8/dns-query".into(),
+            strategy: DnsStrategy::default(),
+            cache_capacity: 65536,
+            reverse_mapping: false,
+            fake_ip: false,
+            listen_port: None,
+        }
+    }
+}
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Tun {
+    pub ipv4: String,
+    pub ipv6: Option<String>,
+    pub stack: Stack,
+    pub mtu: u16,
+    pub strict: bool,
+    pub auto_redirect: bool,
+    pub bypass_private: bool,
+    pub bypass_direct: bool,
+}
+impl Default for Tun {
+    fn default() -> Self {
+        Self {
+            ipv4: "172.28.0.1/24".into(),
+            ipv6: None,
+            stack: Stack::System,
+            mtu: 1500,
+            strict: true,
+            auto_redirect: false,
+            bypass_private: true,
+            bypass_direct: false,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Settings {
+    /// 0 selects an ephemeral port at start.
+    pub mixed_port: u16,
+    pub dns: Dns,
+    pub tun: Tun,
+    pub stats: bool,
+    pub retention_days: u16,
+    pub refresh_minutes: u32,
+    pub test_timeout_ms: u32,
+    pub test_concurrency: u8,
+    pub test_url: String,
+    pub warp: Option<Id>,
+    pub bypass: Vec<String>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            mixed_port: 2080,
+            dns: Dns::default(),
+            tun: Tun::default(),
+            stats: true,
+            retention_days: 90,
+            refresh_minutes: 360,
+            test_timeout_ms: 7000,
+            test_concurrency: 8,
+            test_url: "https://www.gstatic.com/generate_204".into(),
+            warp: None,
+            bypass: vec![
+                "<local>".into(),
+                "localhost".into(),
+                "127.*".into(),
+                "[::1]".into(),
+            ],
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Start {
+    pub profile_id: Id,
+    pub route_id: Option<Id>,
+    pub system_proxy: bool,
+    pub tun: bool,
+    pub system_dns: bool,
+}

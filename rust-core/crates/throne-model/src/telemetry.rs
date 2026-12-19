@@ -1,0 +1,114 @@
+use crate::{Error, Id};
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Runtime {
+    pub profile_id: Option<Id>,
+    pub route_id: Option<Id>,
+    pub mixed_port: Option<u16>,
+    pub system_proxy: bool,
+    pub tun: bool,
+    pub system_dns: bool,
+    pub recovery_pending: bool,
+    pub started_at: Option<i64>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Capabilities {
+    pub sing_box: bool,
+    pub xray: bool,
+    pub system_proxy: bool,
+    pub system_dns: bool,
+    pub privileged: bool,
+    pub protected_storage: bool,
+    pub default_interface: Option<u32>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Bytes {
+    pub up: u64,
+    pub down: u64,
+}
+impl Bytes {
+    pub fn add_bytes(&mut self, other: Self) {
+        self.up = self.up.saturating_add(other.up);
+        self.down = self.down.saturating_add(other.down);
+    }
+    pub fn delta(self, previous: Self) -> Self {
+        Self {
+            up: self.up.checked_sub(previous.up).unwrap_or(self.up),
+            down: self.down.checked_sub(previous.down).unwrap_or(self.down),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Stats {
+    pub at: i64,
+    pub totals: Bytes,
+    pub delta: Bytes,
+    pub elapsed_ms: u64,
+    pub connections: u32,
+    pub memory_bytes: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Connection {
+    pub id: String,
+    pub network: String,
+    pub destination: String,
+    pub domain: String,
+    pub process: String,
+    pub chain: Vec<String>,
+    pub bytes: Bytes,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum Subject {
+    Profile(Id),
+    App(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Bucket {
+    pub start: i64,
+    pub seconds: u32,
+    pub bytes: Bytes,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TestKind {
+    Tcp,
+    Url,
+    Download,
+    Upload,
+    ExitIp,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct TestResult {
+    pub profile_id: Id,
+    pub latency_ms: Option<u32>,
+    pub bytes: Bytes,
+    pub elapsed_ms: u64,
+    pub exit_ip: Option<String>,
+    pub country: Option<String>,
+    pub error: Option<Error>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Selection {
+    pub selected: String,
+    pub members: Vec<String>,
+    pub history: Vec<u32>,
+}

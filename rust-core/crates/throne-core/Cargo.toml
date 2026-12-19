@@ -1,0 +1,31 @@
+[package]
+name = "throne-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+throne-model.workspace = true
+throne-routing.workspace = true
+throne-config.workspace = true
+throne-subscription.workspace = true
+throne-net.workspace = true
+throne-storage.workspace = true
+throne-sys.workspace = true
+throne-engine.workspace = true
+throne-ipc.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+base64.workspace = true
+getrandom.workspace = true
+x25519-dalek.workspace = true
+zeroize.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
