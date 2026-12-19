@@ -65,12 +65,16 @@ pub(super) fn link(
         peer["pre_shared_key"] = json!(s);
     }
     if let Some(s) = q.get("persistent_keepalive_interval") {
-        peer["persistent_keepalive_interval"] = json!(s.parse::<u16>().map_err(|_| BAD)?);
+        peer["persistent_keepalive_interval"] = if s.contains('-') {
+            json!(s)
+        } else {
+            json!(s.parse::<u16>().map_err(|_| BAD)?)
+        };
     }
     if let Some(s) = q.get("mtu") {
         v["mtu"] = json!(s.parse::<u16>().map_err(|_| BAD)?);
     }
-    q.number("workers", "worker_count", &mut v)?;
+    q.number("workers", "workers", &mut v)?;
     q.put("udp_timeout", "udp_timeout", &mut v);
     if q.flag("enable_amnezia")? {
         v["amnezia_wg"] = json!({});

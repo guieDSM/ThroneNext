@@ -70,7 +70,7 @@ fn upstream_engines_accept_link_plans() {
             "naive+https://user:fixture@node.example:443",
             "shadowtls://:fixture@node.example:443?version=3&sni=server.example",
             "ssh://user:fixture@node.example:22",
-            "wg://node.example:51820?private_key=KEY&public_key=KEY&local_address=10.0.0.2%2F32",
+            "wg://node.example:51820?private_key=KEY&public_key=KEY&local_address=10.0.0.2%2F32&workers=1",
             "ts://tailscale?ephemeral=true&auth_key=fixture",
         ],
     );

@@ -167,10 +167,31 @@ fn ports(value: &Value) -> Result<()> {
     Ok(())
 }
 
+fn wg_key(v: &mut Value) -> Result<()> {
+    let key = decode64(v.as_str().ok_or(BAD)?).map_err(|_| BAD)?;
+    if key.len() != 32 {
+        return Err(BAD);
+    }
+    *v = Value::String(standard64(&key));
+    Ok(())
+}
+
+fn numeric_range(v: &Value, max: u32) -> bool {
+    if let Some(n) = v.as_u64() {
+        return n <= u64::from(max);
+    }
+    let Some(s) = v.as_str() else { return false };
+    let (a, b) = s.split_once('-').unwrap_or((s, s));
+    match (a.parse::<u32>(), b.parse::<u32>()) {
+        (Ok(a), Ok(b)) => a <= b && b <= max && s.bytes().all(|c| c.is_ascii_digit() || c == b'-'),
+        _ => false,
+    }
+}
+
 fn wireguard(v: &Value) -> Result<()> {
     object(
         v,
-        "type address private_key mtu peers system udp_timeout worker_count amnezia_wg",
+        "type address private_key mtu peers system udp_timeout workers amnezia_wg",
     )?;
     if !key32(string(v, "private_key")?) || v["system"] == true {
         return Err(BAD);
@@ -180,7 +201,7 @@ fn wireguard(v: &Value) -> Result<()> {
     optional_fields(v, "mtu", |x| {
         x.as_u64().is_some_and(|n| (576..=9000).contains(&n))
     })?;
-    optional_fields(v, "worker_count", |x| x.as_u64().is_some_and(|n| n <= 32))?;
+    optional_fields(v, "workers", |x| x.as_u64().is_some_and(|n| n <= 32))?;
     let nets = |v: &Value| -> Result<()> {
         for s in v
             .as_array()
@@ -215,7 +236,7 @@ fn wireguard(v: &Value) -> Result<()> {
             })
         })?;
         optional_fields(p, "persistent_keepalive_interval", |x| {
-            x.as_u64().is_some_and(|n| n <= 65535)
+            numeric_range(x, 65535)
         })?;
     }
     if let Some(aw) = v.get("amnezia_wg") {
@@ -223,13 +244,25 @@ fn wireguard(v: &Value) -> Result<()> {
             aw,
             "jc jmin jmax s1 s2 s3 s4 h1 h2 h3 h4 i1 i2 i3 i4 i5 header_protection_key content_padding_addition rekey_after_time rekey_timeout reject_after_time keepalive_timeout max_handshake_attempts",
         )? {
-            if !x.as_u64().is_some_and(|n| n <= u32::MAX.into())
-                && !x
-                    .as_str()
-                    .is_some_and(|s| s.len() <= 1024 && !k.starts_with(['s', 'j']))
-            {
+            let ok = match k.as_str() {
+                "jc" => x.as_u64().is_some_and(|n| n <= 128),
+                "jmin" | "jmax" | "s1" | "s2" | "s3" | "s4" => {
+                    x.as_u64().is_some_and(|n| n <= 65535)
+                }
+                "i1" | "i2" | "i3" | "i4" | "i5" => x.as_str().is_some_and(|s| s.len() <= 1024),
+                "header_protection_key" => x.as_str().is_some_and(key32),
+                "max_handshake_attempts" => numeric_range(x, 256),
+                "content_padding_addition" => numeric_range(x, 65535),
+                _ => numeric_range(x, u32::MAX),
+            };
+            if !ok {
                 return Err(BAD);
             }
+        }
+        if let (Some(min), Some(max)) = (aw["jmin"].as_u64(), aw["jmax"].as_u64())
+            && min > max
+        {
+            return Err(BAD);
         }
     }
     Ok(())
@@ -676,11 +709,21 @@ pub fn normalize(p: &mut Profile) -> Result<()> {
             if let Some(server) = v.get_mut("server") {
                 *server = json!(host(server.as_str().ok_or(BAD)?)?);
             }
-            if kind == Protocol::Wireguard
-                && let Some(peers) = v["peers"].as_array_mut()
-            {
+            if kind == Protocol::Wireguard {
+                let map = v.as_object_mut().ok_or(BAD)?;
+                if let Some(n) = map.remove("worker_count")
+                    && map.insert("workers".into(), n).is_some()
+                {
+                    return Err(BAD);
+                }
+                wg_key(map.get_mut("private_key").ok_or(BAD)?)?;
+                let peers = v["peers"].as_array_mut().ok_or(BAD)?;
                 for peer in peers {
                     if let Some(m) = peer.as_object_mut() {
+                        wg_key(m.get_mut("public_key").ok_or(BAD)?)?;
+                        if let Some(key) = m.get_mut("pre_shared_key") {
+                            wg_key(key)?;
+                        }
                         m.entry("allowed_ips")
                             .or_insert_with(|| json!(["0.0.0.0/0", "::/0"]));
                     }

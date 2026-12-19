@@ -293,7 +293,7 @@ fn candidate(p: &Profile) -> Option<String> {
             server = peer["address"].as_str()?;
             port = peer["port"].as_u64();
             q.fields(v, "private_key mtu udp_timeout");
-            q.put("workers", &v["worker_count"]);
+            q.put("workers", &v["workers"]);
             q.list("local_address", &v["address"], ",");
             q.fields(
                 peer,
