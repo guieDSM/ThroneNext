@@ -31,6 +31,8 @@ struct Peer {
     sequence: u64,
     events: Vec<Event>,
     job: u64,
+    group_order: BTreeMap<Id, usize>,
+    profile_order: BTreeMap<Id, usize>,
 }
 
 impl Peer {
@@ -43,6 +45,8 @@ impl Peer {
             sequence: 0,
             events: vec![],
             job: 0,
+            group_order: BTreeMap::new(),
+            profile_order: BTreeMap::new(),
             stats: Stats::default(),
         }
     }
@@ -189,38 +193,63 @@ impl Peer {
                 self.log(Log::Stopped);
                 Reply::Status(self.runtime.clone())
             }
-            Groups {} => Reply::Groups(
-                self.data
-                    .groups
-                    .iter()
-                    .map(|(&id, g)| {
-                        let subscribed = g.subscription.is_some();
-                        GroupInfo {
-                            id,
-                            name: g.name.clone(),
-                            archived: g.archived,
-                            subscribed,
-                            last_update: self.data.updated.get(&id).copied().unwrap_or_default(),
-                            count: self
-                                .data
-                                .profiles
-                                .values()
-                                .filter(|(gid, _)| *gid == id)
-                                .count() as u32,
-                            quota: if subscribed && id <= 3 {
-                                Quota {
-                                    download: Some(id as u64 * 7930545121),
-                                    upload: Some(834592784),
-                                    total: Some(107374182400),
-                                    expires_at: None,
-                                }
-                            } else {
-                                Quota::default()
-                            },
-                        }
-                    })
-                    .collect(),
-            ),
+            Groups {} => {
+                let mut groups = self.data.groups.iter().collect::<Vec<_>>();
+                groups.sort_by_key(|(id, _)| {
+                    self.group_order.get(*id).copied().unwrap_or(usize::MAX)
+                });
+                Reply::Groups(
+                    groups
+                        .into_iter()
+                        .map(|(&id, g)| {
+                            let subscribed = g.subscription.is_some();
+                            GroupInfo {
+                                id,
+                                name: g.name.clone(),
+                                archived: g.archived,
+                                subscribed,
+                                last_update: self
+                                    .data
+                                    .updated
+                                    .get(&id)
+                                    .copied()
+                                    .unwrap_or_default(),
+                                count: self
+                                    .data
+                                    .profiles
+                                    .values()
+                                    .filter(|(gid, _)| *gid == id)
+                                    .count() as u32,
+                                quota: if subscribed && id <= 3 {
+                                    Quota {
+                                        download: Some(id as u64 * 7930545121),
+                                        upload: Some(834592784),
+                                        total: Some(107374182400),
+                                        expires_at: None,
+                                    }
+                                } else {
+                                    Quota::default()
+                                },
+                            }
+                        })
+                        .collect(),
+                )
+            }
+            OrderGroups { ids } => {
+                self.group_order = checked_order(&ids, self.data.groups.keys().copied())?;
+                Reply::Ok
+            }
+            OrderProfiles { group_id, ids } => {
+                let orders = checked_order(
+                    &ids,
+                    self.data
+                        .profiles
+                        .iter()
+                        .filter_map(|(&id, (gid, _))| (*gid == group_id).then_some(id)),
+                )?;
+                self.profile_order.extend(orders);
+                Reply::Ok
+            }
             GetGroup { id } => {
                 Reply::Group(self.data.groups.get(&id).ok_or(Error::NotFound)?.clone())
             }
@@ -240,22 +269,32 @@ impl Peer {
                     return Err(Error::Conflict);
                 }
                 self.data.groups.remove(&id).ok_or(Error::NotFound)?;
+                self.group_order.remove(&id);
                 Reply::Ok
             }
             Profiles {
                 group_id,
                 offset,
                 limit,
-            } => Reply::Profiles(
-                self.data
+            } => {
+                let mut items = self
+                    .data
                     .profiles
                     .iter()
                     .filter(|(_, (gid, _))| *gid == group_id)
-                    .skip(offset as usize)
-                    .take(limit as usize)
-                    .map(|(&id, (gid, profile))| self.data.info(id, *gid, profile))
-                    .collect(),
-            ),
+                    .collect::<Vec<_>>();
+                items.sort_by_key(|(id, _)| {
+                    self.profile_order.get(*id).copied().unwrap_or(usize::MAX)
+                });
+                Reply::Profiles(
+                    items
+                        .into_iter()
+                        .skip(offset as usize)
+                        .take(limit as usize)
+                        .map(|(&id, (gid, profile))| self.data.info(id, *gid, profile))
+                        .collect(),
+                )
+            }
             GetProfile { id } => Reply::Profile(
                 self.data
                     .profiles
@@ -288,6 +327,7 @@ impl Peer {
                 }
                 for id in ids {
                     self.data.profiles.get_mut(&id).unwrap().0 = group_id;
+                    self.profile_order.remove(&id);
                 }
                 Reply::Ok
             }
@@ -297,6 +337,7 @@ impl Peer {
                 }
                 for id in ids {
                     self.data.profiles.remove(&id);
+                    self.profile_order.remove(&id);
                 }
                 Reply::Ok
             }
@@ -577,6 +618,19 @@ impl Peer {
             },
         })
     }
+}
+
+fn checked_order(ids: &[Id], current: impl Iterator<Item = Id>) -> Result<BTreeMap<Id, usize>> {
+    let order = ids
+        .iter()
+        .copied()
+        .enumerate()
+        .map(|(i, id)| (id, i))
+        .collect::<BTreeMap<_, _>>();
+    if order.len() != ids.len() || !order.keys().copied().eq(current) {
+        return Err(Error::Conflict);
+    }
+    Ok(order)
 }
 
 fn valid_or_next<T>(id: Option<Id>, items: &BTreeMap<Id, T>) -> Result<Id> {

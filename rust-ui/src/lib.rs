@@ -1,7 +1,10 @@
 //! State, protocol and desktop views of ThroneNext.
+mod app;
+pub use app::run;
 pub mod core_client;
 pub mod design;
 pub mod files;
+pub mod forms;
 pub mod i18n;
 pub mod journal;
 pub mod model;

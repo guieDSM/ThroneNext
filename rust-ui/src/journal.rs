@@ -23,6 +23,7 @@ impl LogFilter {
     }
 }
 
+#[derive(Clone)]
 pub struct Journal {
     limit: usize,
     start: u64,

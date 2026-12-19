@@ -77,9 +77,7 @@ impl Records {
                     Profile {
                         name: name.into(),
                         kind,
-                        settings: json!({
-                            "server":format!("{region}.example.org"),"server_port":port
-                        }),
+                        settings: sample_settings(kind, region, port),
                     },
                 ),
             );
@@ -147,6 +145,24 @@ impl Records {
     }
 }
 
+fn sample_settings(kind: Protocol, region: &str, port: u16) -> Value {
+    let mut data =
+        json!({"type":kind.as_str(),"server":format!("{region}.example.org"),"server_port":port});
+    if matches!(kind, Protocol::Vless | Protocol::Vmess | Protocol::Tuic) {
+        data["uuid"] = json!("00000000-0000-0000-0000-000000000001");
+    }
+    if matches!(
+        kind,
+        Protocol::Shadowsocks | Protocol::Tuic | Protocol::Hysteria2 | Protocol::Trojan
+    ) {
+        data["password"] = json!("demo");
+    }
+    if kind == Protocol::Shadowsocks {
+        data["method"] = json!("aes-256-gcm");
+    }
+    data
+}
+
 pub fn import(data: &str) -> Result<Vec<Profile>> {
     let data = data.trim();
     if data.is_empty() || data.len() > MAX_DOCUMENT {
@@ -185,7 +201,7 @@ fn parse_json(mut v: Value) -> Result<Profile> {
         return serde_json::from_value(v).map_err(|_| Error::InvalidProfile);
     }
     let obj = v.as_object_mut().ok_or(Error::InvalidProfile)?;
-    let kind = serde_json::from_value(obj.remove("type").ok_or(Error::InvalidProfile)?)
+    let kind = serde_json::from_value(obj.get("type").cloned().ok_or(Error::InvalidProfile)?)
         .map_err(|_| Error::InvalidProfile)?;
     let name = obj
         .remove("tag")
@@ -217,8 +233,7 @@ fn parse_uri(raw: &str) -> Result<Profile> {
         .filter(|v| !v.is_empty())
         .unwrap_or(&server)
         .to_owned();
-    let mut settings =
-        json!({"server":server,"server_port":url.port_or_known_default().unwrap_or(443)});
+    let mut settings = json!({"type":kind.as_str(),"server":server,"server_port":url.port_or_known_default().unwrap_or(443)});
     if !url.username().is_empty() {
         let key = match kind {
             Protocol::Vless | Protocol::Vmess | Protocol::Tuic => "uuid",

@@ -130,14 +130,17 @@ pub enum Purpose {
     Cancel,
     EditProfile(Id, bool),
     EditGroup(Id),
+    ArchiveGroup(Id),
     Preview,
     LoadRoute(Id),
+    Coverage(Id),
     Explain,
     ExportProfile,
     ExportRoute(bool),
     SaveProfile,
     SaveGroup,
     SaveRoute,
+    AddSource,
     Mutate,
     SaveSettings,
     Capture,
@@ -174,6 +177,7 @@ pub struct Store {
     pub stats: Stats,
     pub rates: VecDeque<Rate>,
     pub connections: Vec<Connection>,
+    pub connection_version: u64,
     pub jobs: BTreeSet<u64>,
     pub test_results: BTreeMap<Id, TestResult>,
     pub issue: Option<Issue>,
@@ -210,6 +214,14 @@ impl Store {
 
     pub fn loading(&self) -> bool {
         self.loading.waiting
+    }
+
+    pub fn has_outgoing(&self) -> bool {
+        if self.link.phase == Phase::Offline || self.exited {
+            return false;
+        }
+        (!self.queue.is_empty() && self.pending.len() < MAX_PENDING)
+            || (self.dirty && !self.loading.waiting && self.link.ready())
     }
 
     pub fn profile(&self, id: Id) -> Option<&Profile> {
@@ -338,6 +350,7 @@ impl Store {
         self.jobs.clear();
         self.loading.waiting = false;
         self.connections.clear();
+        self.connection_version += 1;
         self.stats = Stats::default();
         self.issue = Some(issue);
     }
@@ -591,6 +604,7 @@ impl Store {
                     );
                 } else {
                     self.connections = std::mem::take(&mut self.staged_connections);
+                    self.connection_version += 1;
                 }
             }
             (Purpose::Test | Purpose::Refresh, Reply::Job(job)) => {
@@ -612,6 +626,7 @@ impl Store {
                         | Purpose::SaveProfile
                         | Purpose::SaveGroup
                         | Purpose::SaveRoute
+                        | Purpose::AddSource
                 ) {
                     self.dirty = true;
                 }
@@ -664,6 +679,7 @@ impl Store {
     }
 
     fn reset_telemetry(&mut self) {
+        self.connection_version += 1;
         self.stats = Stats::default();
         self.rates.clear();
         self.connections.clear();

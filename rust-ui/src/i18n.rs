@@ -226,6 +226,19 @@ impl Lang {
                 "Профиль не прошёл проверку. Проверьте поля и формат.",
                 "Profile validation failed. Check the fields and format.",
             ),
+            Issue::Password => self.t(
+                "Для этого протокола нужен пароль.",
+                "This protocol requires a password.",
+            ),
+            Issue::Uuid => self.t("Проверьте UUID пользователя.", "Check the user UUID."),
+            Issue::Json => self.t(
+                "Проверьте синтаксис JSON и повторяющиеся ключи.",
+                "Check JSON syntax and duplicate keys.",
+            ),
+            Issue::GroupNotEmpty => self.t(
+                "Сначала переместите профили в другую группу.",
+                "Move profiles to another group first.",
+            ),
             Issue::TooLarge => self.t(
                 "Превышен допустимый размер данных.",
                 "Data exceeds the size limit.",

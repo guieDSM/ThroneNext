@@ -67,6 +67,58 @@ pub fn field_label(ui: &mut Ui, text: &str) -> Response {
     ui.label(RichText::new(text).font(medium(size::BODY)))
 }
 
+/// A compact menu that keeps its width even for user-supplied labels.
+pub fn combo<T: Copy + PartialEq>(
+    ui: &mut Ui,
+    id: impl std::hash::Hash,
+    value: &mut T,
+    entries: &[(T, &str)],
+    width: f32,
+) -> bool {
+    let before = *value;
+    let label = entries
+        .iter()
+        .find_map(|(k, l)| (*k == *value).then_some(*l))
+        .unwrap_or_default();
+    egui::ComboBox::from_id_salt(id)
+        .width(width)
+        .truncate()
+        .selected_text(label)
+        .show_ui(ui, |ui| {
+            for &(key, label) in entries {
+                ui.selectable_value(value, key, label);
+            }
+        });
+    *value != before
+}
+
+pub fn pair(ui: &Ui, rect: Rect, title: &str, detail: &str, selected: bool) -> bool {
+    let p = Palette::get(ui);
+    let cut = clipped(
+        ui,
+        rect.translate(vec2(0., -9.)),
+        title,
+        medium(size::LABEL),
+        if selected { p.tint } else { p.text },
+        Align::LEFT,
+    );
+    clipped(
+        ui,
+        rect.translate(vec2(0., 10.)),
+        detail,
+        body(size::CAPTION),
+        p.subtle,
+        Align::LEFT,
+    ) || cut
+}
+
+pub fn column(rect: Rect, start: f32, width: f32) -> Rect {
+    Rect::from_min_size(
+        pos2(rect.left() + start, rect.top()),
+        vec2(width.max(0.), rect.height()),
+    )
+}
+
 pub fn input(ui: &mut Ui, label: &str, value: &mut String, hint: &str) -> Response {
     field(ui, label, value, hint, false)
 }

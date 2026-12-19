@@ -1,0 +1,502 @@
+use super::*;
+
+pub(super) enum Dialog {
+    Server(Box<Picker>),
+    Route(Picker),
+    Confirm(Confirm),
+    Fetch,
+    Profile(Box<crate::forms::ProfileForm>),
+    Group(Box<crate::forms::GroupForm>),
+    Import(Box<transfer::Import>),
+    Export(Box<transfer::Export>),
+    Move(Vec<Id>, Id),
+    Test(Vec<Id>, dto::TestKind),
+    RouteImport(Box<route_import::RouteImport>),
+    Exception(Box<exceptions::Exceptions>),
+}
+
+pub(super) enum Confirm {
+    Quit,
+    Restart(Start),
+    DeleteProfiles(Vec<Id>),
+    DeleteGroup(Id),
+    ResetTraffic(Id),
+    ImportOtp(dto::Secret),
+}
+
+pub(super) struct Picker {
+    filter: Filter,
+    index: ProfileIndex,
+    focus: bool,
+    cursor: Option<usize>,
+}
+
+impl Default for Picker {
+    fn default() -> Self {
+        Self {
+            filter: Filter::default(),
+            index: ProfileIndex::default(),
+            focus: true,
+            cursor: None,
+        }
+    }
+}
+
+impl App {
+    pub(super) fn submit(&mut self, op: Op, purpose: Purpose) {
+        if self.store.link.phase == Phase::Offline {
+            self.dialog_issue = Some(Issue::Offline);
+            return;
+        }
+        self.dialog_issue = None;
+        self.waiting = Some(self.store.queue(op, purpose));
+    }
+
+    pub(super) fn fetch(&mut self, op: Op, purpose: Purpose) {
+        self.show(Dialog::Fetch);
+        self.submit(op, purpose);
+    }
+    pub(super) fn show(&mut self, dialog: Dialog) {
+        self.dialog_id += 1;
+        self.dialog = Some(dialog);
+        self.dialog_issue = None;
+        self.waiting = None;
+    }
+
+    pub(super) fn dismiss(&mut self) {
+        self.end_capture();
+        self.dialog_id += 1;
+        self.dialog = None;
+        self.dialog_issue = None;
+        self.waiting = None;
+    }
+
+    pub(super) fn modal(&mut self, ctx: &Context) {
+        let Some(mut dialog) = self.dialog.take() else {
+            return;
+        };
+        let l = self.prefs.lang;
+        let key = self.dialog_id;
+        let width: f32 = match &dialog {
+            Dialog::Confirm(_) => 394.,
+            _ => 492.,
+        };
+        let limits = ctx.content_rect().size() - vec2(104., 100.);
+        let style = ctx.style();
+        let frame = egui::Frame::window(&style)
+            .inner_margin(22)
+            .corner_radius(layout::DIALOG_RADIUS);
+        let id = egui::Id::new(("dialog", key));
+        let area = egui::Modal::default_area(id).default_size(vec2(width + 44., limits.y + 44.));
+        let out = egui::Modal::new(id)
+            .area(area)
+            .frame(frame)
+            .backdrop_color(Color32::from_black_alpha(if style.visuals.dark_mode {
+                119
+            } else {
+                57
+            }))
+            .show(ctx, |ui| {
+                let width = width.min(limits.x);
+                ui.set_width(width);
+                ui.set_max_height(limits.y);
+                let mut close = false;
+                let busy = self.waiting.is_some();
+                let pending = busy && !matches!(dialog, Dialog::Fetch);
+                if let Some(issue) = self.dialog_issue {
+                    ui.colored_label(Palette::get(ui).error, l.error(issue));
+                    ui.add_space(4.);
+                }
+                ScrollArea::vertical()
+                    .id_salt(("body", key))
+                    .auto_shrink([false, true])
+                    .max_height(limits.y)
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.add_enabled_ui(!pending, |ui| {
+                            close = match &mut dialog {
+                                Dialog::Confirm(action) => self.confirm(ui, action),
+                                Dialog::Server(picker) => self.picker(ui, picker, true),
+                                Dialog::Route(picker) => self.picker(ui, picker, false),
+                                Dialog::Fetch => dialog_header(ui, l, l.t("Загрузка", "Loading")),
+                                Dialog::Profile(form) => self.profile_editor(ui, form),
+                                Dialog::Group(form) => self.group_editor(ui, form),
+                                Dialog::Import(form) => self.import_editor(ui, form),
+                                Dialog::Export(form) => self.export_editor(ui, form),
+                                Dialog::Move(ids, group) => self.move_editor(ui, ids, group),
+                                Dialog::Test(ids, kind) => self.test_editor(ui, ids, kind),
+                                Dialog::RouteImport(form) => self.route_import_editor(ui, form),
+                                Dialog::Exception(form) => self.exception_editor(ui, form),
+                            };
+                        });
+                    });
+                if busy {
+                    c::caption(ui, l.t("Ожидание ответа ядра…", "Waiting for core…"));
+                }
+                close
+            });
+        if self.dialog_id != key {
+            return;
+        }
+        if (self.waiting.is_none() || matches!(dialog, Dialog::Fetch))
+            && (out.inner || out.should_close())
+        {
+            self.dismiss();
+        } else {
+            self.dialog = Some(dialog);
+        }
+    }
+
+    fn confirm(&mut self, ui: &mut Ui, action: &Confirm) -> bool {
+        let l = self.prefs.lang;
+        let (title, body, label) = match action {
+            Confirm::Restart(plan) => {
+                let name = self
+                    .store
+                    .profile(plan.profile_id)
+                    .map(|p| p.name.as_str())
+                    .unwrap_or(l.server());
+                (
+                    l.t("Переподключиться?", "Reconnect?"),
+                    format!(
+                        "{} «{}».",
+                        l.t(
+                            "Текущее соединение прервётся. Для нового подключения выбран сервер",
+                            "The current connection will stop. The selected server is"
+                        ),
+                        name
+                    ),
+                    l.t("Переподключить", "Reconnect"),
+                )
+            }
+            Confirm::Quit => (
+                l.t("Выйти из ThroneNext?", "Quit ThroneNext?"),
+                l.t(
+                    "Ядро остановит соединение и восстановит сетевые настройки.",
+                    "The core will disconnect and restore network settings.",
+                )
+                .into(),
+                l.t("Выйти", "Quit"),
+            ),
+            Confirm::DeleteProfiles(ids) => (
+                l.t("Удалить профили?", "Delete profiles?"),
+                format!(
+                    "{} {}. {}",
+                    l.t("Выбрано", "Selected"),
+                    ids.len(),
+                    l.t("Отменить удаление нельзя.", "This cannot be undone.")
+                ),
+                l.delete(),
+            ),
+            Confirm::DeleteGroup(id) => (
+                l.t("Удалить группу?", "Delete group?"),
+                self.store
+                    .group(*id)
+                    .map(|g| g.name.clone())
+                    .unwrap_or_default(),
+                l.delete(),
+            ),
+            Confirm::ResetTraffic(id) => (
+                l.t("Сбросить счётчики трафика?", "Reset traffic counters?"),
+                self.store
+                    .profile(*id)
+                    .map(|p| p.name.clone())
+                    .unwrap_or_default(),
+                l.t("Сбросить", "Reset"),
+            ),
+            Confirm::ImportOtp(_) => (
+                l.t("Добавить ключ OTP?", "Import OTP key?"),
+                l.t(
+                    "Ключ будет передан в хранилище ядра.",
+                    "The key will be sent to core storage.",
+                )
+                .into(),
+                l.add(),
+            ),
+        };
+        c::section(ui, title);
+        c::secondary(ui, body);
+        match dialog_buttons(
+            ui,
+            l,
+            label,
+            true,
+            !matches!(action, Confirm::Restart(_) | Confirm::ImportOtp(_)),
+        ) {
+            Decision::Submit => {
+                match action {
+                    Confirm::Quit => self.store.shutdown(),
+                    Confirm::Restart(plan) => self.request_start(plan.clone()),
+                    Confirm::DeleteProfiles(ids) => {
+                        self.submit(Op::DeleteProfiles { ids: ids.clone() }, Purpose::Mutate)
+                    }
+                    Confirm::DeleteGroup(id) => {
+                        self.submit(Op::DeleteGroup { id: *id }, Purpose::Mutate)
+                    }
+                    Confirm::ResetTraffic(id) => {
+                        self.submit(Op::ResetTraffic { profile_id: *id }, Purpose::Mutate)
+                    }
+                    Confirm::ImportOtp(data) => {
+                        self.submit(Op::OtpImport { data: data.clone() }, Purpose::OtpMutation)
+                    }
+                }
+                true
+            }
+            Decision::Cancel => true,
+            _ => false,
+        }
+    }
+    fn picker(&mut self, ui: &mut Ui, picker: &mut Picker, server: bool) -> bool {
+        let l = self.prefs.lang;
+        let p = Palette::get(ui);
+        let label = if server {
+            Action::Server.label(l)
+        } else {
+            Action::Route.label(l)
+        };
+        let mut close = dialog_header(ui, l, label);
+        let width = ui.available_width();
+        let search = c::search(
+            ui,
+            &mut picker.filter.text,
+            if server {
+                l.t("Название, адрес или протокол", "Name, address or protocol")
+            } else {
+                l.name()
+            },
+            width,
+            &mut picker.focus,
+        );
+        if search.changed() {
+            picker.cursor = None;
+        }
+        let route_indices = if server {
+            picker.index.update(&self.store.profiles, &picker.filter);
+            Vec::new()
+        } else {
+            let q = picker.filter.text.to_lowercase();
+            self.store
+                .routes
+                .iter()
+                .enumerate()
+                .filter(|(_, route)| route.name.to_lowercase().contains(&q))
+                .map(|(i, _)| i)
+                .collect::<Vec<_>>()
+        };
+        let rows = if server {
+            &picker.index.rows
+        } else {
+            &route_indices
+        };
+        let current = if server {
+            self.store.link.current()
+        } else {
+            self.store.link.desired.route_id
+        };
+        let mut choose = None;
+        if rows.is_empty() {
+            c::empty(
+                ui,
+                icon::MAGNIFYING_GLASS,
+                l.t("Ничего не найдено", "No matches"),
+                l.t("Измените запрос.", "Try a different search."),
+            );
+        } else {
+            let step = ui.input(|i| {
+                if i.key_pressed(egui::Key::ArrowDown) {
+                    1
+                } else if i.key_pressed(egui::Key::ArrowUp) {
+                    -1
+                } else {
+                    0
+                }
+            });
+            if step != 0 {
+                picker.cursor = Some(
+                    picker
+                        .cursor
+                        .map(|n| n.saturating_add_signed(step))
+                        .unwrap_or(0)
+                        .min(rows.len() - 1),
+                );
+            }
+            let enter = ui.input(|i| i.key_pressed(egui::Key::Enter))
+                && (search.has_focus() || search.lost_focus());
+            let mut scroll = ScrollArea::vertical()
+                .id_salt("quick")
+                .max_height((ui.ctx().content_rect().height() - 238.).clamp(150., 306.))
+                .auto_shrink([false, true]);
+            let stride = 46. + ui.spacing().item_spacing.y;
+            if step != 0 {
+                scroll = scroll.vertical_scroll_offset(
+                    picker.cursor.unwrap_or_default().saturating_sub(2) as f32 * stride,
+                );
+            }
+            if search.changed() {
+                scroll = scroll.vertical_scroll_offset(0.);
+            }
+            if enter {
+                let i = rows[picker.cursor.unwrap_or_default().min(rows.len() - 1)];
+                choose = Some(if server {
+                    self.store.profiles[i].id
+                } else {
+                    self.store.routes[i].id
+                });
+            }
+            scroll.show_rows(ui, 46., rows.len(), |ui, range| {
+                for n in range {
+                    let i = rows[n];
+                    let (id, name, description, value) = if server {
+                        let profile = &self.store.profiles[i];
+                        (
+                            profile.id,
+                            profile.name.as_str(),
+                            format!(
+                                "{}   ·   {}",
+                                profile.protocol.to_uppercase(),
+                                profile.endpoint()
+                            ),
+                            l.latency(profile.latency, profile.unavailable),
+                        )
+                    } else {
+                        let route = &self.store.routes[i];
+                        (
+                            route.id,
+                            route.name.as_str(),
+                            format!("{}   {}", l.t("Правил", "Rules"), route.count),
+                            if route.remote {
+                                l.t("Подписка", "Remote").into()
+                            } else {
+                                String::new()
+                            },
+                        )
+                    };
+                    let (rect, r) =
+                        ui.allocate_exact_size(vec2(ui.available_width(), 46.), Sense::click());
+                    r.widget_info(|| {
+                        egui::WidgetInfo::selected(
+                            egui::WidgetType::SelectableLabel,
+                            true,
+                            current == Some(id),
+                            format!("{name} {description} {value}"),
+                        )
+                    });
+                    c::row_background(ui, &r, picker.cursor == Some(n));
+                    if current == Some(id) {
+                        ui.painter().text(
+                            pos2(rect.left() + 16., rect.center().y),
+                            Align2::CENTER_CENTER,
+                            icon::CHECK,
+                            icon_font(18.),
+                            p.tint,
+                        );
+                    }
+                    let mut text = rect.shrink2(vec2(33., 0.));
+                    text.max.x -= 82.;
+                    c::clipped(
+                        ui,
+                        text.translate(vec2(0., -9.)),
+                        name,
+                        medium(size::LABEL),
+                        p.text,
+                        Align::LEFT,
+                    );
+                    c::clipped(
+                        ui,
+                        text.translate(vec2(0., 10.)),
+                        &description,
+                        body(size::CAPTION),
+                        p.subtle,
+                        Align::LEFT,
+                    );
+                    ui.painter().text(
+                        pos2(rect.right() - 12., rect.center().y),
+                        Align2::RIGHT_CENTER,
+                        value,
+                        body(size::BODY),
+                        p.subtle,
+                    );
+                    if r.clicked() {
+                        choose = Some(id);
+                    }
+                }
+            });
+        }
+        c::rule(ui);
+        if c::quiet(
+            ui,
+            if server {
+                l.t("Все профили", "All profiles")
+            } else {
+                l.t("Управлять маршрутами", "Manage routes")
+            },
+        )
+        .clicked()
+        {
+            self.go(if server { Page::Profiles } else { Page::Routes });
+            close = true;
+        }
+        if let Some(id) = choose {
+            if Some(id) != current {
+                let mut plan = self.current_plan();
+                if server {
+                    plan.profile_id = id;
+                } else {
+                    plan.route_id = Some(id);
+                }
+                self.set_plan(ui.ctx(), plan);
+            }
+            close = true;
+        }
+        close
+    }
+}
+
+pub(super) fn dialog_header(ui: &mut Ui, l: Lang, title: &str) -> bool {
+    c::line(ui, 32., |ui| {
+        c::section(ui, title);
+        c::trailing(ui, |ui| c::tool(ui, icon::X, l.close()).clicked())
+    })
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Decision {
+    None,
+    Cancel,
+    Submit,
+}
+
+pub(super) fn dialog_buttons(
+    ui: &mut Ui,
+    l: Lang,
+    label: &str,
+    enabled: bool,
+    danger: bool,
+) -> Decision {
+    ui.add_space(10.);
+    c::line(ui, 32., |ui| {
+        c::trailing(ui, |ui| {
+            let mut action = Decision::None;
+            ui.add_enabled_ui(enabled, |ui| {
+                if c::button(
+                    ui,
+                    label,
+                    "",
+                    if danger {
+                        c::Kind::Danger
+                    } else {
+                        c::Kind::Primary
+                    },
+                )
+                .clicked()
+                {
+                    action = Decision::Submit;
+                }
+            });
+            if c::plain(ui, l.cancel(), "").clicked() {
+                action = Decision::Cancel;
+            }
+            action
+        })
+    })
+}

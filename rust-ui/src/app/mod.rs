@@ -1,0 +1,570 @@
+//! Single-window application. Views describe intent. Only the store dispatches
+//! requests and only the core can confirm network state.
+mod activity;
+mod catalog;
+mod dialogs;
+mod editors;
+mod exceptions;
+mod groups;
+mod home;
+mod navigation;
+mod preview;
+mod route_import;
+mod transfer;
+
+use crate::{
+    core_client::{Backend, Client, Command as Op, Event, Reply, WireLevel, dto},
+    design::{
+        components as c,
+        tokens::{self, Appearance, Palette, body, icon_font, layout, medium, size},
+    },
+    files::{self, Clipboard, Destination, FileJob, FileResult, Files},
+    i18n::{self, Lang},
+    journal::Journal,
+    model::{Entry, Id, Level, Start},
+    platform::{self, Action, MenuState, Shell},
+    preferences::{Options, Preferences},
+    search::{Filter, ProfileIndex},
+    state::{Effect, Phase, Purpose, Store},
+    validation::{self, Checked, Issue},
+};
+use dialogs::{Confirm, Decision, Dialog, Picker, dialog_buttons, dialog_header};
+use eframe::egui::{
+    self, Align, Align2, Color32, Context, FontId, Layout, Rect, RichText, ScrollArea, Sense,
+    Stroke, Ui, ViewportCommand as Window, pos2, vec2,
+};
+use egui_phosphor::regular as icon;
+use navigation::Page;
+use std::{
+    collections::BTreeSet,
+    path::PathBuf,
+    time::{Duration, Instant},
+};
+
+pub fn run() -> eframe::Result {
+    let args = std::env::args_os().skip(1).collect::<Vec<_>>();
+    if args.iter().any(|a| a == "--help" || a == "-h") {
+        println!("{}", crate::preferences::USAGE);
+        return Ok(());
+    }
+    let options = Options::parse(args).map_err(|msg| eframe::Error::AppCreation(msg.into()))?;
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title("ThroneNext")
+        .with_inner_size(layout::INITIAL)
+        .with_min_inner_size(layout::MIN)
+        .with_app_id("ThroneNext-UI")
+        .with_drag_and_drop(true);
+    if let Ok(icon) = eframe::icon_data::from_png_bytes(platform::LOGO) {
+        viewport = viewport.with_icon(icon);
+    }
+    let native = eframe::NativeOptions {
+        viewport,
+        persist_window: false,
+        dithering: false,
+        ..Default::default()
+    };
+    eframe::run_native(
+        "ThroneNext",
+        native,
+        Box::new(move |cc| Ok(Box::new(App::new(&cc.egui_ctx, options)))),
+    )
+}
+
+struct App {
+    backend: Backend,
+    client: Option<Client>,
+    store: Store,
+    prefs: Preferences,
+    prefs_path: Option<PathBuf>,
+    applied: (Lang, Appearance, bool),
+    shell: Shell,
+    files: Files,
+    file_origin: u64,
+    clipboard: Clipboard,
+    logo: egui::TextureHandle,
+    page: Page,
+    dialog: Option<Dialog>,
+    dialog_id: u64,
+    dialog_issue: Option<Issue>,
+    waiting: Option<u64>,
+    notice: Option<(String, Instant)>,
+    hidden: bool,
+    exiting: bool,
+    next_tick: Instant,
+    log: Journal,
+    activity: activity::Activity,
+    catalog: catalog::Catalog,
+    capturing: Option<String>,
+    route_view: Option<(Id, Box<dto::Route>)>,
+    preview: Option<preview::Preview>,
+}
+
+impl App {
+    fn new(ctx: &Context, options: Options) -> Self {
+        let mut prefs_path = options.file();
+        let mut store = Store::default();
+        let mut prefs = Preferences::load(prefs_path.as_deref()).unwrap_or_else(|issue| {
+            // Keep the unreadable file intact.
+            prefs_path = None;
+            store.issue = Some(issue);
+            Preferences::default()
+        });
+        if let Some(lang) = options.lang {
+            prefs.lang = lang;
+        }
+        if let Some(theme) = options.theme {
+            prefs.theme = theme;
+        }
+        if options.preview.is_some() {
+            prefs.reduce_motion = true;
+        }
+        tokens::install_fonts(ctx);
+        tokens::install_style(ctx, prefs.theme, prefs.reduce_motion);
+        let logo = image::load_from_memory(platform::LOGO)
+            .expect("bundled PNG")
+            .resize_exact(96, 96, image::imageops::FilterType::Lanczos3)
+            .to_rgba8();
+        let logo = ctx.load_texture(
+            "ThroneNext",
+            egui::ColorImage::from_rgba_unmultiplied([96, 96], &logo),
+            egui::TextureOptions::LINEAR,
+        );
+        let mut shell = Shell::new(ctx, options.no_tray);
+        if let Err(e) = shell.keys(prefs.hotkeys) {
+            prefs.hotkeys = false;
+            store.issue = Some(e);
+        }
+        let mut app = Self {
+            backend: options.backend,
+            client: None,
+            store,
+            applied: (prefs.lang, prefs.theme, prefs.reduce_motion),
+            log: Journal::new(prefs.log_limit),
+            activity: activity::Activity::default(),
+            catalog: catalog::Catalog::default(),
+            prefs,
+            prefs_path,
+            shell,
+            files: Files::default(),
+            file_origin: 0,
+            clipboard: Clipboard::default(),
+            logo,
+            page: Page::Home,
+            dialog: None,
+            dialog_id: 0,
+            capturing: None,
+            route_view: None,
+            dialog_issue: None,
+            waiting: None,
+            notice: None,
+            hidden: false,
+            exiting: false,
+            next_tick: Instant::now(),
+            preview: options.preview.map(preview::Preview::new),
+        };
+        app.set_title(ctx);
+        app.open(ctx);
+        app
+    }
+
+    fn set_title(&self, ctx: &Context) {
+        let title = if self.backend.demo() {
+            format!("ThroneNext · {}", self.prefs.lang.demo())
+        } else {
+            "ThroneNext".into()
+        };
+        ctx.send_viewport_cmd(Window::Title(title));
+    }
+
+    fn open(&mut self, ctx: &Context) {
+        self.store.link.selected = self.prefs.selected;
+        self.store.link.desired.route_id = self.prefs.route;
+        self.store.favorites.clone_from(&self.prefs.favorites);
+        let wake = ctx.clone();
+        match self.backend.open(move || wake.request_repaint()) {
+            Ok(client) => {
+                self.client = Some(client);
+                self.store.start();
+            }
+            Err(e) => self.store.offline(e),
+        }
+    }
+
+    fn reconnect(&mut self, ctx: &Context) {
+        if self.store.link.phase == Phase::Offline {
+            self.client = None;
+            self.store = Store::default();
+            self.dismiss();
+            self.open(ctx);
+        }
+    }
+
+    fn flash(&mut self, text: impl Into<String>) {
+        self.notice = Some((text.into(), Instant::now() + Duration::from_secs(3)));
+    }
+    fn report(&mut self, issue: Issue) {
+        if issue == Issue::Cancelled {
+            return;
+        }
+        if self.dialog.is_some() {
+            self.dialog_issue = Some(issue);
+        } else {
+            self.store.issue = Some(issue);
+        }
+    }
+    fn show_window(&mut self, ctx: &Context) {
+        self.hidden = false;
+        ctx.send_viewport_cmd(Window::Visible(true));
+        ctx.send_viewport_cmd(Window::Minimized(false));
+        ctx.send_viewport_cmd(Window::Focus);
+    }
+    fn close(&mut self, ctx: &Context) {
+        if self.store.link.phase == Phase::Closing {
+            return;
+        }
+        if self.store.link.running() && !self.backend.demo() {
+            self.show_window(ctx);
+            self.show(Dialog::Confirm(Confirm::Quit));
+        } else {
+            self.store.shutdown();
+        }
+    }
+
+    fn request_start(&mut self, plan: Start) {
+        self.store.issue = None;
+        if let Err(e) = self.store.connect(plan) {
+            self.store.issue = Some(e);
+        }
+    }
+    fn toggle(&mut self, ctx: &Context) {
+        if self.store.link.phase == Phase::Offline {
+            self.reconnect(ctx);
+            return;
+        }
+        if !self.store.link.ready() {
+            return;
+        }
+        if self.store.link.running() {
+            self.store.issue = self.store.stop().err();
+        } else if let Some(profile_id) = self.store.link.current() {
+            let start = Start {
+                profile_id,
+                ..self.store.link.desired.clone()
+            };
+            self.request_start(start);
+        } else {
+            self.show_window(ctx);
+            self.import_profiles(None);
+        }
+    }
+    fn set_plan(&mut self, ctx: &Context, mut plan: Start) {
+        if !self.store.link.ready() {
+            return;
+        }
+        if self.store.link.running() {
+            self.show_window(ctx);
+            self.show(Dialog::Confirm(Confirm::Restart(plan)));
+        } else {
+            self.store.link.selected =
+                Some(plan.profile_id).filter(|id| self.store.profile(*id).is_some());
+            plan.profile_id = self.store.link.selected.unwrap_or_default();
+            self.store.link.desired = plan;
+        }
+    }
+    fn current_plan(&self) -> Start {
+        Start {
+            profile_id: self.store.link.current().unwrap_or_default(),
+            ..self.store.link.desired.clone()
+        }
+    }
+    fn action(&mut self, ctx: &Context, action: Action) {
+        if self.store.link.phase == Phase::Closing {
+            return;
+        }
+        if action == Action::Quit {
+            self.close(ctx);
+            return;
+        }
+        if self.dialog.is_some() {
+            self.show_window(ctx);
+            return;
+        }
+        match action {
+            Action::Toggle => self.toggle(ctx),
+            Action::Proxy | Action::Tun | Action::Dns => {
+                let mut start = self.current_plan();
+                match action {
+                    Action::Proxy => start.system_proxy = !start.system_proxy,
+                    Action::Tun => start.tun = !start.tun,
+                    _ => start.system_dns = !start.system_dns,
+                }
+                self.set_plan(ctx, start);
+            }
+            _ => {
+                self.show_window(ctx);
+                match action {
+                    Action::Server => self.show(Dialog::Server(Box::default())),
+                    Action::Route => self.show(Dialog::Route(Picker::default())),
+                    Action::Exception => self.exception(None, None),
+                    Action::Settings => self.go(Page::Settings),
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    fn sync_shell(&mut self, ctx: &Context) {
+        let style = (self.prefs.lang, self.prefs.theme, self.prefs.reduce_motion);
+        if style != self.applied {
+            self.applied = style;
+            tokens::install_style(ctx, self.prefs.theme, self.prefs.reduce_motion);
+            self.set_title(ctx);
+        }
+        let link = &self.store.link;
+        let cap = &self.store.capabilities;
+        self.shell.sync(MenuState {
+            lang: self.prefs.lang,
+            demo: self.backend.demo(),
+            phase: link.phase,
+            has_profile: link.current().is_some(),
+            proxy: link.desired.system_proxy,
+            tun: link.desired.tun,
+            dns: link.desired.system_dns,
+            can_proxy: cap.system_proxy,
+            can_tun: cap.privileged,
+            can_dns: cap.system_dns,
+        });
+    }
+
+    fn pump(&mut self, ctx: &Context) {
+        if let Some(client) = self.client.as_mut()
+            && self.store.pump(client)
+        {
+            ctx.request_repaint();
+        }
+        while let Some(effect) = self.store.effects.pop_front() {
+            match effect {
+                Effect::End => {
+                    self.exiting = true;
+                    ctx.send_viewport_cmd(Window::Close);
+                }
+                Effect::Failed(id, purpose, issue) => {
+                    if purpose == Purpose::Capture {
+                        self.capturing = None;
+                    }
+                    if matches!(purpose, Purpose::Coverage(_)) {
+                        self.coverage_failed(id, issue);
+                    }
+                    if self.waiting == Some(id) {
+                        self.waiting = None;
+                        self.dialog_issue = Some(issue);
+                        self.store.issue = None;
+                    }
+                }
+                Effect::Reply(id, purpose, reply) => self.reply(ctx, id, purpose, reply),
+                Effect::Event(event) => self.event(event),
+                Effect::Changed => {}
+            }
+        }
+        if self.store.link.phase == Phase::Offline {
+            self.client = None;
+            self.waiting = None;
+            if self.hidden {
+                self.show_window(ctx);
+            }
+        }
+        if let Some(remaining) = self.store.deadline() {
+            ctx.request_repaint_after(remaining);
+        }
+    }
+    fn reply(&mut self, ctx: &Context, id: u64, purpose: Purpose, reply: Reply) {
+        let l = self.prefs.lang;
+        if purpose == Purpose::History
+            && let Reply::History(rows) = reply
+        {
+            self.activity.history = rows;
+            return;
+        }
+        if let Purpose::Coverage(route_id) = purpose
+            && let Reply::Route(route) = reply
+        {
+            self.coverage_ready(id, route_id, &route);
+            return;
+        }
+        if self.waiting != Some(id) {
+            return;
+        }
+        self.waiting = None;
+        match (purpose, reply) {
+            (Purpose::AddSource, Reply::Id(route_id)) => self.remote_saved(route_id),
+            (Purpose::EditProfile(id, duplicate), Reply::Profile(mut profile)) => {
+                let group = self.store.profile(id).map(|p| p.group).unwrap_or_default();
+                if duplicate {
+                    profile.name.push_str(l.t(" (копия)", " (copy)"));
+                }
+                self.show(Dialog::Profile(Box::new(
+                    crate::forms::ProfileForm::from_profile(
+                        (!duplicate).then_some(id),
+                        group,
+                        profile,
+                    ),
+                )));
+            }
+            (Purpose::EditGroup(id), Reply::Group(group)) => {
+                self.show(Dialog::Group(Box::new(crate::forms::GroupForm {
+                    id: Some(id),
+                    group,
+                    ..Default::default()
+                })));
+            }
+            (Purpose::ArchiveGroup(id), Reply::Group(mut group)) => {
+                group.archived = !group.archived;
+                self.submit(
+                    Op::SaveGroup {
+                        id: Some(id),
+                        group,
+                    },
+                    Purpose::SaveGroup,
+                );
+            }
+            (Purpose::Preview, Reply::Preview(rows)) => {
+                if let Some(Dialog::Import(form)) = &mut self.dialog {
+                    form.preview = Some(rows);
+                }
+            }
+            (Purpose::ExportProfile | Purpose::ExportRoute(_), Reply::Export(text)) => {
+                self.export_ready(ctx, text)
+            }
+            (Purpose::SaveProfile, Reply::Changes(changes)) => {
+                self.dismiss();
+                self.flash(format!(
+                    "{}  {}",
+                    l.t("Добавлено", "Added"),
+                    changes.added.len()
+                ));
+            }
+            (Purpose::SaveGroup | Purpose::SaveProfile | Purpose::SaveRoute, Reply::Id(_))
+            | (Purpose::Mutate | Purpose::SaveSettings, Reply::Ok) => {
+                self.dismiss();
+                self.flash(l.t("Сохранено", "Saved"));
+            }
+            _ => self.dialog_issue = Some(Issue::Protocol),
+        }
+    }
+    fn event(&mut self, event: Event) {
+        let l = self.prefs.lang;
+        match event {
+            Event::Capture(capture) => self.accept_capture(capture),
+            Event::Log {
+                at,
+                level,
+                message,
+                code,
+            } => {
+                let level = match level {
+                    WireLevel::Info => Level::Info,
+                    WireLevel::Warn => Level::Warn,
+                    WireLevel::Error => Level::Error,
+                };
+                let msg = l.log(message);
+                let message = code
+                    .map(|e| format!("{msg}. {}", l.error(e.into())))
+                    .unwrap_or_else(|| msg.into());
+                self.log.push(Entry {
+                    time: at,
+                    level,
+                    message,
+                });
+            }
+            Event::Finished { error: None, .. } => self.flash(l.t("Готово", "Done")),
+            _ => {}
+        }
+    }
+    fn observe(&mut self, ctx: &Context) {
+        if self.hidden
+            || ctx.input(|i| i.viewport().minimized == Some(true))
+            || self.store.link.phase != Phase::Online
+        {
+            return;
+        }
+        let traffic = self.page == Page::Home;
+        let connections = self.page == Page::Activity && self.activity.live_connections();
+        if !traffic && !connections {
+            return;
+        }
+        let now = Instant::now();
+        if self.next_tick <= now {
+            self.store.observe(traffic, connections);
+            self.next_tick = now + Duration::from_secs(1);
+        }
+        ctx.request_repaint_after(self.next_tick.saturating_duration_since(now));
+    }
+    fn persist(&mut self) {
+        if let Some(path) = &self.prefs_path {
+            if self.store.catalog_version > 0 {
+                self.prefs.selected = self
+                    .store
+                    .link
+                    .current()
+                    .filter(|_| self.prefs.remember_selection);
+                self.prefs.route = self
+                    .store
+                    .link
+                    .desired
+                    .route_id
+                    .filter(|_| self.prefs.remember_selection);
+                self.prefs.favorites.clone_from(&self.store.favorites);
+            }
+            if let Err(e) = self.prefs.save(path) {
+                self.store.issue = Some(e);
+            }
+        }
+    }
+}
+
+impl eframe::App for App {
+    fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+        if self.exiting {
+            return;
+        }
+        if ctx.input(|i| i.viewport().close_requested()) {
+            ctx.send_viewport_cmd(Window::CancelClose);
+            if self.prefs.close_to_tray
+                && self.shell.available()
+                && self.store.link.phase != Phase::Closing
+            {
+                self.hidden = true;
+                ctx.send_viewport_cmd(Window::Visible(false));
+            } else {
+                self.close(ctx);
+            }
+        }
+        while let Some(action) = self.shell.poll() {
+            self.action(ctx, action);
+        }
+        self.pump(ctx);
+        if self.exiting {
+            return;
+        }
+        self.file_events(ctx);
+        self.sync_shell(ctx);
+        self.observe(ctx);
+        self.clipboard.tick(ctx);
+        if !self.hidden {
+            self.shortcuts(ctx);
+            self.window(ctx);
+            self.modal(ctx);
+            self.toast(ctx);
+        }
+        if let Some(mut preview) = self.preview.take() {
+            preview.step(self, ctx);
+            self.preview = Some(preview);
+        }
+        if self.store.has_outgoing() {
+            ctx.request_repaint();
+        }
+    }
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.persist();
+    }
+}

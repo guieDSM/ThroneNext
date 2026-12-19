@@ -83,6 +83,32 @@ pub fn qr(data: &str) -> Checked<image::GrayImage> {
     Ok(pixels)
 }
 
+/// Reduce the capture on the file worker. The UI only receives unique host
+/// names, never HAR headers, cookies, request paths or response bodies.
+fn har_hosts(data: &[u8]) -> Checked<Secret> {
+    let value =
+        crate::core_client::dto::strict_json(data, MAX_DOCUMENT).map_err(|_| Issue::Json)?;
+    let entries = value["log"]["entries"].as_array().ok_or(Issue::Json)?;
+    let mut hosts = std::collections::BTreeSet::new();
+    for entry in entries {
+        let Some(request) = entry["request"]["url"].as_str() else {
+            continue;
+        };
+        if let Ok(url) = crate::validation::web_url(request)
+            && let Some(host) = url.domain()
+        {
+            hosts.insert(host.to_owned());
+        }
+        if hosts.len() >= 256 {
+            break;
+        }
+    }
+    if hosts.is_empty() {
+        return Err(Issue::Address);
+    }
+    Ok(Secret(hosts.into_iter().collect::<Vec<_>>().join("\n")))
+}
+
 fn read(path: &Path, mut dest: Destination) -> Checked<FileResult> {
     if dest == Destination::Application {
         return Ok(FileResult::Read(
@@ -110,7 +136,9 @@ fn read(path: &Path, mut dest: Destination) -> Checked<FileResult> {
         .unwrap_or_default()
         .to_string_lossy()
         .to_lowercase();
-    let text = if name.ends_with(".png") || name.ends_with(".jpg") || name.ends_with(".jpeg") {
+    let text = if dest == Destination::Har {
+        har_hosts(&data)?
+    } else if name.ends_with(".png") || name.ends_with(".jpg") || name.ends_with(".jpeg") {
         qr_text(&data)?
     } else {
         if dest == Destination::Auto && name.ends_with(".throne-route.json") {
