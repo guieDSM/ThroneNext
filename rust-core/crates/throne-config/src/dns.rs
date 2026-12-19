@@ -1,0 +1,153 @@
+use ipnet::IpNet;
+use serde_json::{Value, json};
+use std::net::IpAddr;
+use throne_model::*;
+use url::Url;
+
+fn resolver(raw: &str, tag: &str, remote: bool) -> Result<Value> {
+    let bad = Error::InvalidConfig;
+    text(raw, 2048)?;
+    if raw == "local" || raw == "localhost" {
+        if remote {
+            return Err(bad);
+        }
+        return Ok(json!({"type":"local","tag":tag}));
+    }
+    let raw = if let Ok(ip) = raw.parse::<IpAddr>() {
+        if ip.is_ipv6() {
+            format!("udp://[{ip}]")
+        } else {
+            format!("udp://{ip}")
+        }
+    } else {
+        raw.into()
+    };
+    if raw.contains('\\') || raw.chars().any(char::is_whitespace) {
+        return Err(bad);
+    }
+    let u = Url::parse(&raw).map_err(|_| bad)?;
+    if !u.username().is_empty()
+        || u.password().is_some()
+        || u.fragment().is_some()
+        || u.query().is_some()
+        || u.port() == Some(0)
+        || (u.scheme() != "https" && !matches!(u.path(), "" | "/"))
+    {
+        return Err(bad);
+    }
+    let default = match u.scheme() {
+        "udp" | "tcp" => 53,
+        "tls" | "quic" => 853,
+        "https" => 443,
+        _ => return Err(bad),
+    };
+    let name = host(u.host_str().ok_or(bad)?)?;
+    let mut v = json!({"type":u.scheme(),"tag":tag,"server":name,"server_port":u.port().unwrap_or(default)});
+    if name.parse::<IpAddr>().is_err() {
+        v["domain_resolver"] = json!(if remote { "dns-direct" } else { "bootstrap" });
+    }
+    if u.scheme() == "https" && u.path() != "/" {
+        v["path"] = json!(u.path());
+    }
+    if remote {
+        v["detour"] = json!("proxy");
+    }
+    Ok(v)
+}
+
+pub fn validate_settings(s: &Settings) -> Result<()> {
+    let bad = Error::InvalidConfig;
+    if !(1..=3650).contains(&s.retention_days)
+        || !(1..=16).contains(&s.test_concurrency)
+        || !(250..=60000).contains(&s.test_timeout_ms)
+        || !(s.refresh_minutes == 0 || (30..=43200).contains(&s.refresh_minutes))
+        || s.warp.is_some_and(|id| id < 0)
+        || s.dns.cache_capacity > 1_048_576
+        || s.bypass.len() > 128
+        || s.dns.listen_port == Some(0)
+        || s.dns.listen_port == Some(s.mixed_port)
+    {
+        return Err(bad);
+    }
+    remote_url(&s.test_url)?;
+    for b in &s.bypass {
+        text(b, 253)?;
+        if b != "<local>"
+            && !b
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"-*.[]:".contains(&c))
+        {
+            return Err(bad);
+        }
+    }
+    resolver(&s.dns.direct, "dns-direct", false)?;
+    resolver(&s.dns.remote, "dns-remote", true)?;
+    let tun = &s.tun;
+    let IpNet::V4(n) = tun.ipv4.parse().map_err(|_| bad)? else {
+        return Err(bad);
+    };
+    if !n.addr().is_private()
+        || !(16..=30).contains(&n.prefix_len())
+        || n.addr() == n.network()
+        || n.addr() == n.broadcast()
+        || !(1280..=9000).contains(&tun.mtu)
+    {
+        return Err(bad);
+    }
+    if let Some(addr) = &tun.ipv6 {
+        let IpNet::V6(n) = addr.parse().map_err(|_| bad)? else {
+            return Err(bad);
+        };
+        if !n.addr().is_unique_local() || !(48..=126).contains(&n.prefix_len()) {
+            return Err(bad);
+        }
+    }
+    if !cfg!(target_os = "linux") && tun.auto_redirect {
+        return Err(Error::Unsupported);
+    }
+    Ok(())
+}
+
+pub(super) fn build(
+    s: &Settings,
+    route: &Route,
+    mut domains: Vec<String>,
+    system_dns: bool,
+) -> Result<Value> {
+    let direct = resolver(&s.dns.direct, "dns-direct", false)?;
+    if system_dns
+        && (direct["type"] == "local"
+            || direct.get("domain_resolver").is_some()
+            || direct["server"]
+                .as_str()
+                .and_then(|ip| ip.parse::<IpAddr>().ok())
+                .is_some_and(|ip| ip.is_loopback()))
+    {
+        return Err(Error::InvalidConfig);
+    }
+    let mut servers = Vec::new();
+    if direct.get("domain_resolver").is_some() {
+        servers.push(json!({"type":"local","tag":"bootstrap"}));
+    }
+    servers.push(direct);
+    servers.push(resolver(&s.dns.remote, "dns-remote", true)?);
+    let mut rules = Vec::new();
+    domains.sort_unstable();
+    domains.dedup();
+    if !domains.is_empty() {
+        rules.push(json!({"domain":domains,"server":"dns-direct"}));
+    }
+    rules.extend(throne_routing::dns_rules(route));
+    if s.dns.fake_ip {
+        servers.push(json!({"type":"fakeip","tag":"fake","inet4_range":"198.18.0.0/15","inet6_range":"fc00::/18"}));
+        rules.push(json!({"query_type":["A","AAAA"],"server":"fake"}));
+    }
+    let mut output = json!({"servers":servers,"rules":rules,"strategy":s.dns.strategy,"final":"dns-remote",
+        "reverse_mapping":s.dns.reverse_mapping});
+    if s.dns.cache_capacity == 0 {
+        output["disable_cache"] = true.into();
+    } else {
+        output["cache_capacity"] = s.dns.cache_capacity.into();
+    }
+    Ok(output)
+}

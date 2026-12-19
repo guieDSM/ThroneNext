@@ -1,0 +1,413 @@
+use crate::{dns, endpoint, normalize, validate_settings, xray};
+use serde_json::{Value, json};
+use std::{
+    collections::{HashMap, HashSet},
+    net::IpAddr,
+};
+use throne_model::*;
+use throne_routing as routing;
+
+pub trait Catalog {
+    fn profile(&self, id: Id) -> Result<(Id, Profile)>;
+    fn group(&self, id: Id) -> Result<Group>;
+    fn members(&self, group: Id) -> Result<Vec<ProfileInfo>>;
+}
+
+/// The runtime holds every reservation until it is ready to launch the engines.
+pub trait PortAllocator {
+    fn reserve(&mut self, preferred: u16) -> Result<u16>;
+    fn secret(&self) -> Result<Secret>;
+}
+
+pub struct Plan {
+    pub sing: Value,
+    pub xray: Vec<Value>,
+    pub mixed_port: u16,
+    pub controller: u16,
+    pub bearer: Secret,
+    pub selector: Option<String>,
+    pub profiles: HashSet<Id>,
+    pub tags: HashMap<String, Id>,
+}
+
+struct Builder<'a> {
+    catalog: &'a dyn Catalog,
+    ports: &'a mut dyn PortAllocator,
+    plan: Plan,
+    out: Vec<Value>,
+    endpoints: Vec<Value>,
+    inbounds: Vec<Value>,
+    bridge_rules: Vec<Value>,
+    domains: Vec<String>,
+    remaining: usize,
+}
+
+pub fn compile(
+    catalog: &dyn Catalog,
+    ports: &mut dyn PortAllocator,
+    s: &Settings,
+    start: &Start,
+    route: &Route,
+) -> Result<Plan> {
+    validate_settings(s)?;
+    let mut route = route.clone();
+    routing::normalize(&mut route)?;
+    if start.system_dns && (s.dns.listen_port != Some(53) || route.prevent_modifications) {
+        return Err(Error::InvalidConfig);
+    }
+    if start.tun && route.auto_detect_interface == Some(false) {
+        return Err(Error::InvalidConfig);
+    }
+    let mixed_port = ports.reserve(s.mixed_port)?;
+    let controller = ports.reserve(0)?;
+    let bearer = ports.secret()?;
+    let mut inbounds = vec![
+        json!({"type":"mixed","tag":"mixed-in","listen":"127.0.0.1","listen_port":mixed_port}),
+    ];
+    if let Some(port) = s.dns.listen_port {
+        ports.reserve(port)?;
+        inbounds
+            .push(json!({"type":"direct","tag":"dns-in","listen":"127.0.0.1","listen_port":port}));
+    }
+    if start.tun {
+        let tun = &s.tun;
+        let mut addresses = vec![&tun.ipv4];
+        addresses.extend(&tun.ipv6);
+        inbounds.push(json!({"type":"tun","tag":"tun-in","address":addresses,"stack":tun.stack,
+            "mtu":tun.mtu,"auto_route":true,"strict_route":tun.strict,"auto_redirect":tun.auto_redirect,
+            "route_exclude_address":routing::tun_exclusions(&route,tun)?}));
+    }
+    let plan = Plan {
+        sing: Value::Null,
+        xray: vec![],
+        mixed_port,
+        controller,
+        bearer,
+        selector: None,
+        profiles: HashSet::new(),
+        tags: HashMap::new(),
+    };
+    let mut b = Builder {
+        catalog,
+        ports,
+        plan,
+        inbounds,
+        out: vec![json!({"type":"direct","tag":"direct"})],
+        endpoints: vec![],
+        domains: vec![],
+        bridge_rules: vec![],
+        remaining: MAX_DOCUMENT,
+    };
+    let proxy = if s.warp.is_some() {
+        "warp-bypass"
+    } else {
+        "proxy"
+    };
+    b.add(start.profile_id, proxy, true)?;
+    if let Some(warp) = s.warp {
+        let (_, p) = b.load(warp)?;
+        if p.kind != Protocol::Wireguard || b.plan.tags.values().any(|v| *v == warp) {
+            return Err(Error::InvalidConfig);
+        }
+        b.hop(warp, p, "proxy", Some(proxy))?;
+    } else if route.default_outbound == Target::WARP
+        || route.rules.iter().any(|r| r.outbound == Some(Target::WARP))
+    {
+        return Err(Error::InvalidConfig);
+    }
+    for id in routing::references(&route) {
+        b.add(id, &Target::Profile(id).tag(), false)?;
+    }
+    let mut rules = routing::compile(&route, start.tun, s.stats, s.dns.listen_port.is_some())?;
+    if !b.bridge_rules.is_empty() {
+        if route.prevent_modifications {
+            return Err(Error::InvalidConfig);
+        }
+        let list = rules["rules"].as_array_mut().ok_or(Error::Internal)?;
+        list.splice(0..0, b.bridge_rules);
+    }
+    let dns = dns::build(s, &route, b.domains, start.system_dns)?;
+    let mut config = json!({"log":{"disabled":true},"dns":dns,"route":rules,
+        "experimental":{"clash_api":{"external_controller":format!("127.0.0.1:{controller}"),"secret":b.plan.bearer.0}}});
+    config["outbounds"] = Value::Array(b.out);
+    config["inbounds"] = Value::Array(b.inbounds);
+    if !b.endpoints.is_empty() {
+        config["endpoints"] = Value::Array(b.endpoints);
+    }
+    if serde_json::to_vec(&config)
+        .map_err(|_| Error::InvalidConfig)?
+        .len()
+        > MAX_FRAME
+    {
+        return Err(Error::LimitExceeded);
+    }
+    b.plan.sing = config;
+    Ok(b.plan)
+}
+
+impl Builder<'_> {
+    fn load(&mut self, id: Id) -> Result<(Id, Profile)> {
+        if id < 0 {
+            return Err(Error::InvalidProfile);
+        }
+        if self.plan.profiles.len() >= 2048 || self.plan.tags.len() >= 2048 {
+            return Err(Error::LimitExceeded);
+        }
+        let (gid, mut p) = self.catalog.profile(id)?;
+        normalize(&mut p)?;
+        self.remaining = self
+            .remaining
+            .checked_sub(
+                serde_json::to_vec(&p)
+                    .map_err(|_| Error::InvalidProfile)?
+                    .len(),
+            )
+            .ok_or(Error::LimitExceeded)?;
+        self.plan.profiles.insert(id);
+        Ok((gid, p))
+    }
+
+    fn add(&mut self, id: Id, tag: &str, main: bool) -> Result<()> {
+        let (gid, p) = self.load(id)?;
+        let group = if main {
+            self.catalog.group(gid)?
+        } else {
+            Group::default()
+        };
+        if p.kind == Protocol::Autoselector {
+            if !main {
+                return Err(Error::InvalidProfile);
+            }
+            let s: Selector =
+                serde_json::from_value(p.settings).map_err(|_| Error::InvalidProfile)?;
+            return self.selector(s, tag, &group);
+        }
+        let hops = if p.kind == Protocol::Chain {
+            serde_json::from_value(p.settings["list"].clone()).map_err(|_| Error::InvalidProfile)?
+        } else if group.front.is_none() && group.landing.is_none() {
+            return self.hop(id, p, tag, None);
+        } else {
+            vec![id]
+        };
+        self.chain(&hops, tag, &group)
+    }
+
+    fn chain(&mut self, ids: &[Id], tag: &str, g: &Group) -> Result<()> {
+        let hops: Vec<_> = g
+            .landing
+            .iter()
+            .chain(ids.iter().rev())
+            .chain(g.front.iter())
+            .copied()
+            .collect();
+        let mut seen = HashSet::new();
+        if hops.is_empty() || hops.len() > 18 || hops.iter().any(|id| !seen.insert(*id)) {
+            return Err(Error::InvalidProfile);
+        }
+        let name = |i| {
+            if i == 0 {
+                tag.to_owned()
+            } else {
+                format!("{tag}-hop-{i}")
+            }
+        };
+        for (i, id) in hops.iter().copied().enumerate() {
+            let (_, p) = self.load(id)?;
+            if matches!(p.kind, Protocol::Chain | Protocol::Autoselector) {
+                return Err(Error::InvalidProfile);
+            }
+            let next = (i + 1 < hops.len()).then(|| name(i + 1));
+            self.hop(id, p, &name(i), next.as_deref())?;
+        }
+        Ok(())
+    }
+
+    fn selector(&mut self, s: Selector, tag: &str, g: &Group) -> Result<()> {
+        let filter = if s.name_filter.is_empty() {
+            None
+        } else {
+            Some(routing::regex(&s.name_filter)?)
+        };
+        let mut members = self.catalog.members(s.gid)?;
+        members.retain(|m| {
+            !matches!(
+                m.kind,
+                Protocol::Autoselector | Protocol::Chain | Protocol::Direct
+            ) && ![g.front, g.landing].contains(&Some(m.id))
+                && !(s.exclude_unavailable && m.latency_ms.is_some_and(|ms| ms < 0))
+                && filter.as_ref().is_none_or(|f| f.is_match(&m.name))
+                && (s.country_filter.is_empty()
+                    || m.country.as_ref().is_some_and(|c| {
+                        s.country_filter
+                            .split(',')
+                            .any(|v| v.trim().eq_ignore_ascii_case(c))
+                    }))
+        });
+        members.sort_by_key(|m| {
+            (
+                s.pinned_id != Some(m.id),
+                m.latency_ms.filter(|ms| *ms > 0).unwrap_or(i32::MAX),
+                m.id,
+            )
+        });
+        members.truncate(s.pool_cap.min(s.build_limit));
+        if members.is_empty() {
+            return Err(Error::NotFound);
+        }
+        let mut tags = Vec::with_capacity(members.len());
+        for m in members {
+            let name = format!("member-{}", m.id);
+            self.chain(&[m.id], &name, g)?;
+            tags.push(name);
+        }
+        self.out.push(json!({"type":"urltest","tag":"automatic","outbounds":tags,"url":s.test_url,
+            "interval":format!("{}s",s.interval_sec),"tolerance":s.tolerance_ms,"interrupt_exist_connections":true}));
+        let selected = s
+            .pinned_id
+            .map(|id| format!("member-{id}"))
+            .filter(|t| tags.contains(t))
+            .unwrap_or_else(|| "automatic".into());
+        tags.insert(0, "automatic".into());
+        self.out.push(json!({"type":"selector","tag":tag,"default":selected,"outbounds":tags,"interrupt_exist_connections":true}));
+        self.plan.selector = Some(tag.to_owned());
+        Ok(())
+    }
+
+    fn hop(&mut self, id: Id, p: Profile, tag: &str, next: Option<&str>) -> Result<()> {
+        if self.plan.tags.insert(tag.into(), id).is_some() {
+            return Err(Error::Conflict);
+        }
+        if let Some((name, _)) = endpoint(&p) {
+            self.remember(name);
+        }
+        if p.kind == Protocol::SingConfig {
+            if next.is_some() {
+                return Err(Error::InvalidConfig);
+            }
+            return self.embed(p.settings, tag);
+        }
+        let is_xray = matches!(p.kind, Protocol::Xray | Protocol::XrayConfig);
+        let mut ob = if is_xray {
+            self.xray(p, tag, next)?
+        } else {
+            let mut ob = p.settings;
+            if let Some(next) = next {
+                if matches!(p.kind, Protocol::Direct | Protocol::Tailscale) {
+                    return Err(Error::InvalidConfig);
+                }
+                ob["detour"] = json!(next);
+            }
+            ob
+        };
+        ob["tag"] = json!(tag);
+        if matches!(ob["type"].as_str(), Some("wireguard" | "tailscale")) {
+            self.endpoints.push(ob);
+        } else {
+            self.out.push(ob);
+        }
+        Ok(())
+    }
+
+    fn remember(&mut self, addr: &str) {
+        if addr.parse::<IpAddr>().is_err() {
+            self.domains.push(addr.to_owned());
+        }
+    }
+
+    fn embed(&mut self, mut v: Value, tag: &str) -> Result<()> {
+        let Value::Array(mut items) = v["outbounds"].take() else {
+            return Err(Error::InvalidConfig);
+        };
+        let default = v["route"]["final"]
+            .as_str()
+            .or_else(|| items.first().and_then(|i| i["tag"].as_str()))
+            .ok_or(Error::InvalidConfig)?;
+        let tags: HashMap<_, _> = items
+            .iter()
+            .enumerate()
+            .map(|(i, x)| {
+                let old = x["tag"].as_str().unwrap_or_default();
+                (
+                    old.to_owned(),
+                    if old == default {
+                        tag.to_owned()
+                    } else {
+                        format!("{tag}-internal-{i}")
+                    },
+                )
+            })
+            .collect();
+        for mut item in items.drain(..) {
+            if let Some(name) = item["server"].as_str() {
+                self.remember(name);
+            }
+            for key in ["tag", "default"] {
+                if let Some(name) = item[key].as_str() {
+                    item[key] = json!(tags.get(name).ok_or(Error::InvalidConfig)?);
+                }
+            }
+            if let Some(list) = item.get_mut("outbounds").and_then(Value::as_array_mut) {
+                for ob in list {
+                    *ob = json!(
+                        tags.get(ob.as_str().ok_or(Error::InvalidConfig)?)
+                            .ok_or(Error::InvalidConfig)?
+                    );
+                }
+            }
+            self.out.push(item);
+        }
+        Ok(())
+    }
+
+    fn xray(&mut self, p: Profile, tag: &str, next: Option<&str>) -> Result<Value> {
+        if self.plan.xray.len() >= 16 {
+            return Err(Error::LimitExceeded);
+        }
+        let port = self.ports.reserve(0)?;
+        let key = self.ports.secret()?;
+        let mut config = if p.kind == Protocol::XrayConfig {
+            if next.is_some() {
+                return Err(Error::InvalidConfig);
+            }
+            for ob in p.settings["outbounds"]
+                .as_array()
+                .ok_or(Error::InvalidConfig)?
+            {
+                let s = &ob["settings"];
+                for addr in [
+                    &s["address"],
+                    &s["servers"][0]["address"],
+                    &s["vnext"][0]["address"],
+                ] {
+                    if let Some(name) = addr.as_str() {
+                        self.remember(name);
+                    }
+                }
+            }
+            p.settings
+        } else {
+            let mut node = p.settings;
+            node["tag"] = json!("exit");
+            let mut obs = vec![node];
+            if let Some(next) = next {
+                let back_port = self.ports.reserve(0)?;
+                let auth = self.ports.secret()?;
+                let incoming = format!("bridge-{tag}");
+                self.inbounds.push(json!({"type":"socks","tag":incoming,"listen":"127.0.0.1","listen_port":back_port,
+                    "users":[{"username":"throne","password":auth.0}]}));
+                self.bridge_rules
+                    .push(json!({"inbound":incoming,"action":"route","outbound":next}));
+                obs[0]["streamSettings"]["sockopt"]["dialerProxy"] = json!("return");
+                obs.push(xray::egress(back_port, &auth.0));
+            }
+            json!({"outbounds":obs})
+        };
+        config["inbounds"] = json!([xray::bridge(port, &key.0)]);
+        config["log"] = json!({"loglevel":"none"});
+        self.plan.xray.push(config);
+        Ok(
+            json!({"type":"socks","server":"127.0.0.1","server_port":port,"version":"5",
+            "username":"throne","password":key.0}),
+        )
+    }
+}

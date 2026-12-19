@@ -1,0 +1,246 @@
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::io::Write;
+use std::process::{Command, Stdio};
+use throne_config::*;
+use throne_model::*;
+
+#[derive(Default)]
+struct TestStore {
+    profiles: BTreeMap<Id, Profile>,
+    group: Group,
+}
+impl TestStore {
+    fn insert(&mut self, id: Id, doc: Value) {
+        self.profiles.insert(id, from_value(doc).unwrap());
+    }
+}
+impl Catalog for TestStore {
+    fn profile(&self, id: Id) -> Result<(Id, Profile)> {
+        self.profiles
+            .get(&id)
+            .cloned()
+            .map(|p| (0, p))
+            .ok_or(Error::NotFound)
+    }
+    fn group(&self, _: Id) -> Result<Group> {
+        Ok(self.group.clone())
+    }
+    fn members(&self, _: Id) -> Result<Vec<ProfileInfo>> {
+        Ok(self
+            .profiles
+            .iter()
+            .map(|(&id, p)| ProfileInfo {
+                id,
+                group_id: 0,
+                name: p.name.clone(),
+                kind: p.kind,
+                server: None,
+                port: None,
+                latency_ms: Some(10 - id as i32),
+                latency_at: 0,
+                upload: 0,
+                download: 0,
+                country: None,
+                exit_ip: None,
+                download_bps: None,
+                upload_bps: None,
+            })
+            .collect())
+    }
+}
+struct Ports(u16);
+impl PortAllocator for Ports {
+    fn reserve(&mut self, preferred: u16) -> Result<u16> {
+        self.0 += 1;
+        Ok(if preferred == 0 { self.0 } else { preferred })
+    }
+    fn secret(&self) -> Result<Secret> {
+        Ok(Secret(format!("fixture-{}", self.0)))
+    }
+}
+
+fn chain() -> TestStore {
+    let mut db = TestStore::default();
+    db.insert(
+        1,
+        json!({"type":"socks","server":"first.example","server_port":1080}),
+    );
+    db.insert(2,json!({"protocol":"vless","settings":{"address":"second.example","port":443,
+        "id":"8ff31c7b-2255-4274-850d-7e97f3b50792","encryption":"none"},"streamSettings":{"security":"tls","network":"xhttp",
+        "tlsSettings":{"serverName":"second.example"},"xhttpSettings":{"path":"/channel","mode":"auto"}}}));
+    db.insert(
+        3,
+        json!({"type":"trojan","server":"third.example","server_port":443,"password":"fixture",
+        "tls":{"enabled":true},"transport":{"type":"ws","path":"/websocket"}}),
+    );
+    db.insert(4, json!({"type":"chain","list":[1,2,3]}));
+    db
+}
+fn plan(db: &TestStore, id: Id) -> Plan {
+    compile(
+        db,
+        &mut Ports(15000),
+        &Settings::default(),
+        &Start {
+            profile_id: id,
+            ..Start::default()
+        },
+        &Route {
+            name: "Default".into(),
+            ..Route::default()
+        },
+    )
+    .unwrap()
+}
+
+#[test]
+fn mixed_chain_links_in_display_order_and_authenticates_both_bridges() {
+    let built = plan(&chain(), 4);
+    assert_eq!(built.xray.len(), 1);
+    assert_eq!(built.sing["outbounds"][1]["server"], "third.example");
+    assert_eq!(built.sing["outbounds"][1]["detour"], "proxy-hop-1");
+    assert_eq!(
+        built.sing["outbounds"][2]["password"],
+        built.xray[0]["inbounds"][0]["settings"]["accounts"][0]["pass"]
+    );
+    assert_eq!(
+        built.sing["inbounds"][1]["users"][0]["password"],
+        built.xray[0]["outbounds"][1]["settings"]["servers"][0]["users"][0]["pass"]
+    );
+    assert_ne!(
+        built.sing["inbounds"][1]["users"][0]["password"],
+        built.sing["outbounds"][2]["password"]
+    );
+    assert_eq!(built.sing["route"]["rules"][0]["outbound"], "proxy-hop-2");
+    assert_eq!(
+        built.sing["dns"]["rules"][0]["domain"],
+        json!(["first.example", "second.example", "third.example"])
+    );
+}
+
+#[test]
+fn selectors_filter_rank_and_pin() {
+    let mut db = chain();
+    db.insert(5,json!({"type":"autoselector","gid":0,"name_filter":"first|third","build_limit":2,"pinned_id":1}));
+    let built = plan(&db, 5);
+    let selector = built.sing["outbounds"].as_array().unwrap().last().unwrap();
+    assert_eq!(selector["default"], "member-1");
+    assert_eq!(
+        selector["outbounds"],
+        json!(["automatic", "member-1", "member-3"])
+    );
+    assert!(built.xray.is_empty());
+}
+
+#[test]
+fn no_untrusted_process_or_path_fields() {
+    let mut base = json!({"type":"socks","server":"site.example","server_port":1000});
+    for key in [
+        "extra_core_path",
+        "command",
+        "detour",
+        "bind_interface",
+        "private_key_path",
+        "path",
+        "log",
+        "inbounds",
+    ] {
+        base[key] = json!("C:/example");
+        assert!(from_value(base.clone()).is_err(), "{key}");
+        base.as_object_mut().unwrap().remove(key);
+    }
+    for v in [
+        json!({"type":"http","server":"example.org","server_port":80,"tls":{"insecure":true}}),
+        json!({"type":"ssh","server":"example.org","server_port":22,"user":"u","private_key_path":"x"}),
+        json!({"type":"shadowsocks","server":"host","server_port":4,"plugin":"exec","method":"aes-128-gcm","password":"test"}),
+        json!({"type":"http","server":"example.org","server_port":443,"headers":{"Host":"x\r\nbad"}}),
+        json!({"type":"chain","list":[1,1]}),
+        json!({"type":"autoselector","gid":1,"name_filter":"(a)\\1"}),
+        json!({"type":"custom","subtype":"fullconfig","config":"{\"log\":{\"output\":\"file\"},\"outbounds\":[{\"tag\":\"x\",\"type\":\"direct\"}]}"}),
+        json!({"protocol":"socks","settings":{"address":"localhost","port":0}}),
+    ] {
+        assert!(from_value(v.clone()).is_err(), "{v}");
+    }
+}
+
+#[test]
+fn system_dns_requires_an_independent_resolver() {
+    let db = chain();
+    let start = Start {
+        profile_id: 1,
+        system_dns: true,
+        ..Start::default()
+    };
+    let mut s = Settings::default();
+    let route = Route {
+        name: "System".into(),
+        ..Route::default()
+    };
+    let build = |s: &Settings| compile(&db, &mut Ports(12000), s, &start, &route);
+    assert!(matches!(build(&s), Err(Error::InvalidConfig)));
+    s.dns.listen_port = Some(53);
+    assert!(matches!(build(&s), Err(Error::InvalidConfig)));
+    s.dns.direct = "tls://1.1.1.1".into();
+    assert!(build(&s).is_ok());
+    s.dns.direct = "https://localhost:443/path".into();
+    assert!(build(&s).is_err());
+}
+
+#[test]
+fn namespaced_full_document_and_legacy_wrapper() {
+    let mut db = chain();
+    let v = json!({"outbounds":[{"tag":"direct","type":"direct"},{"type":"selector","tag":"proxy","outbounds":["direct"]}],
+        "route":{"final":"proxy"}});
+    db.insert(
+        5,
+        json!({"type":"custom","name":"Full","subtype":"fullconfig","config":v.to_string()}),
+    );
+    let built = plan(&db, 5);
+    assert_eq!(
+        built.sing["outbounds"][2]["outbounds"][0],
+        "proxy-internal-0"
+    );
+}
+
+fn check_engine(binary: &str, cmd: &[&str], v: &Value) {
+    let root =
+        std::env::var_os("THRONE_TEST_ENGINES").expect("provide an absolute test engine directory");
+    let path =
+        std::path::Path::new(&root).join(format!("{binary}{}", std::env::consts::EXE_SUFFIX));
+    assert!(path.is_absolute());
+    let mut child = Command::new(path)
+        .args(cmd)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::inherit())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(v.to_string().as_bytes())
+        .unwrap();
+    assert!(
+        child.wait().unwrap().success(),
+        "configuration rejected by {binary}"
+    );
+}
+
+#[test]
+#[ignore = "requires THRONE_TEST_ENGINES with sing-box and Xray"]
+fn external_validation() {
+    let mut db = chain();
+    db.insert(5, json!({"type":"autoselector","gid":0}));
+    for id in 1..=5 {
+        let built = plan(&db, id);
+        check_engine("sing-box", &["check", "-c", "stdin"], &built.sing);
+        for x in built.xray {
+            check_engine(
+                "xray",
+                &["run", "-test", "-format", "json", "-c", "stdin:"],
+                &x,
+            );
+        }
+    }
+}
