@@ -136,7 +136,11 @@ pub fn compile(
         let list = rules["rules"].as_array_mut().ok_or(Error::Internal)?;
         list.splice(0..0, b.bridge_rules);
     }
-    let dns = dns::build(s, &route, b.domains, start.system_dns)?;
+    let direct_proxy = b
+        .out
+        .iter()
+        .any(|node| node["tag"] == "proxy" && node["type"] == "direct");
+    let dns = dns::build(s, &route, b.domains, start.system_dns, direct_proxy)?;
     let mut config = json!({"log":{"disabled":true},"dns":dns,"route":rules,
         "experimental":{"clash_api":{"external_controller":format!("127.0.0.1:{controller}"),"secret":b.plan.bearer.0}}});
     config["outbounds"] = Value::Array(b.out);

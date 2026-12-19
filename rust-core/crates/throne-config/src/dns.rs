@@ -113,6 +113,7 @@ pub(super) fn build(
     route: &Route,
     mut domains: Vec<String>,
     system_dns: bool,
+    direct_proxy: bool,
 ) -> Result<Value> {
     let direct = resolver(&s.dns.direct, "dns-direct", false)?;
     if system_dns
@@ -130,7 +131,16 @@ pub(super) fn build(
         servers.push(json!({"type":"local","tag":"bootstrap"}));
     }
     servers.push(direct);
-    servers.push(resolver(&s.dns.remote, "dns-remote", true)?);
+    let mut remote = resolver(&s.dns.remote, "dns-remote", true)?;
+    // sing-box rejects a detour to an empty direct outbound at runtime,
+    // even after accepting it in the offline config check.
+    if direct_proxy {
+        remote
+            .as_object_mut()
+            .ok_or(Error::Internal)?
+            .remove("detour");
+    }
+    servers.push(remote);
     let mut rules = Vec::new();
     domains.sort_unstable();
     domains.dedup();

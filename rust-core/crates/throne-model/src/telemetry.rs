@@ -54,6 +54,10 @@ pub struct Stats {
     pub elapsed_ms: u64,
     pub connections: u32,
     pub memory_bytes: Option<u64>,
+    #[serde(default)]
+    pub core_memory_bytes: Option<u64>,
+    #[serde(default)]
+    pub core_cpu_micros: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
@@ -66,9 +70,11 @@ pub struct Connection {
     pub process: String,
     pub chain: Vec<String>,
     pub bytes: Bytes,
+    #[serde(default)]
+    pub closed_at: Option<i64>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Subject {
     Profile(Id),
