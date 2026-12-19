@@ -10,6 +10,7 @@ license = "GPL-3.0-only"
 publish = false
 
 [workspace.dependencies]
+throne-vault = { path = "crates/throne-vault" }
 throne-model = { path = "crates/throne-model" }
 throne-routing = { path = "crates/throne-routing" }
 throne-config = { path = "crates/throne-config" }
@@ -20,6 +21,7 @@ throne-sys = { path = "crates/throne-sys" }
 throne-engine = { path = "crates/throne-engine" }
 throne-ipc = { path = "crates/throne-ipc" }
 base64 = "0.22"
+chacha20poly1305 = "0.10"
 data-encoding = "2"
 getrandom = "0.3"
 hmac = "0.12"
@@ -27,7 +29,7 @@ httparse = "1"
 ipnet = { version = "2", features = ["serde"] }
 percent-encoding = "2"
 regex = { version = "1.11", default-features = false, features = ["std", "perf", "unicode"] }
-rusqlite = { version = "0.44", features = ["bundled", "limits", "hooks", "backup"] }
+rusqlite = { version = "0.44", features = ["bundled", "limits", "hooks", "backup", "fallible_uint"] }
 saphyr-parser = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

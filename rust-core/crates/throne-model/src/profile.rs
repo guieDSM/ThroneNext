@@ -153,7 +153,7 @@ pub struct Migration {
     pub settings: u32,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Otp {
     pub name: String,
@@ -164,6 +164,21 @@ pub struct Otp {
     pub digits: u8,
     pub period: u32,
     pub counter: u64,
+}
+
+impl Default for Otp {
+    fn default() -> Self {
+        Self {
+            name: String::new(),
+            issuer: String::new(),
+            secret: Secret::default(),
+            algorithm: OtpAlgorithm::default(),
+            kind: OtpKind::default(),
+            digits: 6,
+            period: 30,
+            counter: 0,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, Default)]

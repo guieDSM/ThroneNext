@@ -516,6 +516,12 @@ pub fn normalize(p: &mut Profile) -> Result<()> {
     if serde_json::to_vec(&p.settings).map_err(|_| BAD)?.len() > MAX_PROFILE {
         return Err(Error::LimitExceeded);
     }
+    if p.kind == Protocol::Autoselector
+        && let Some(m) = p.settings.as_object_mut()
+        && m.get("pinned_id").is_some_and(Value::is_null)
+    {
+        m.remove("pinned_id");
+    }
     tree(&p.settings, 0)?;
     let v = &mut p.settings;
     if let Some(map) = v.as_object_mut() {
