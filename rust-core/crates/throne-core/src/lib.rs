@@ -57,6 +57,7 @@ pub struct Service {
 
 impl Service {
     pub fn open(dir: StateDir, engines: Engines) -> Result<Self> {
+        let engines = engines.with_state(dir.clone());
         let mut network = Network::new(dir.clone());
         // A corrupt journal must not make the profile editor inaccessible.
         // Status reports it and all new starts are blocked until recovery.

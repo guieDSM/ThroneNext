@@ -157,6 +157,15 @@ struct Data {
 #[derive(Clone)]
 pub struct StateDir(Arc<Data>);
 
+/// Only endpoint state is written here. A session gets a new, empty directory
+/// even when a previous engine died before its state could be removed.
+pub struct RunDir(tempfile::TempDir);
+impl RunDir {
+    pub fn path(&self) -> &Path {
+        self.0.path()
+    }
+}
+
 fn create_file(path: &Path, exclusive: bool) -> Result<File> {
     let mut opts = OpenOptions::new();
     opts.write(true)
@@ -259,6 +268,25 @@ impl StateDir {
     pub fn base(&self) -> &Path {
         &self.0.base
     }
+    pub fn session(&self) -> Result<RunDir> {
+        check_dir(&self.0.root)?;
+        os::check_private(&self.0.root, true)?;
+        // The Tailscale endpoint calls os.ExpandEnv on state_directory.
+        if self.0.root.to_str().ok_or(DENY)?.contains('$') {
+            return Err(DENY);
+        }
+        let mut builder = tempfile::Builder::new();
+        builder.prefix("session-").rand_bytes(24);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            builder.permissions(fs::Permissions::from_mode(0o700));
+        }
+        let dir = builder.tempdir_in(&self.0.root).map_err(|_| Error::Io)?;
+        check_dir(dir.path())?;
+        os::check_private(dir.path(), true)?;
+        Ok(RunDir(dir))
+    }
     pub fn backup(&self, at: i64) -> Result<PathBuf> {
         let path = self.0.root.join(format!("copy-{at}.db"));
         sqlite_files(&path, true)?;
@@ -314,6 +342,23 @@ mod tests {
             StateDir::open(temp.path()),
             Err(Error::SecretProtection)
         ));
+    }
+
+    #[test]
+    fn distinct_private_sessions_clean_up_at_drop() {
+        let temp = tempfile::tempdir().unwrap();
+        let state = StateDir::open(temp.path()).unwrap();
+        let a = state.session().unwrap();
+        let b = state.session().unwrap();
+        assert_ne!(a.path(), b.path());
+        let path = a.path().to_path_buf();
+        assert!(path.starts_with(temp.path().join("core-v1")));
+        fs::write(path.join("state"), "fixture").unwrap();
+        drop(a);
+        assert!(!path.exists());
+        assert!(b.path().exists());
+        let state = StateDir::open(&temp.path().join("$HOME")).unwrap();
+        assert!(state.session().is_err());
     }
 
     #[test]

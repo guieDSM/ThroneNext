@@ -13,7 +13,7 @@ mod os;
 #[path = "unix.rs"]
 mod os;
 
-pub use files::{StateDir, check_dir, checked_database, checked_file, default_base};
+pub use files::{RunDir, StateDir, check_dir, checked_database, checked_file, default_base};
 pub use network::{Network, NetworkPlan, Recovery};
 pub use os::{default_interface, dns_supported, privileged, proxy_supported};
 pub use process::{ProcessGroup, Usage, configure_command, usage};

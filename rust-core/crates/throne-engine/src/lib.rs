@@ -17,7 +17,7 @@ use std::{
 use throne_config::{Catalog, Plan, PortAllocator};
 use throne_model::*;
 use throne_net::Control;
-use throne_sys::{ProcessGroup, checked_file, owns_listener};
+use throne_sys::{ProcessGroup, RunDir, StateDir, checked_file, owns_listener};
 use zeroize::Zeroizing;
 
 pub use probe::{ProbePlan, prepare_probe};
@@ -77,6 +77,7 @@ impl Prepared {
 #[derive(Clone)]
 pub struct Engines {
     root: PathBuf,
+    state: Option<StateDir>,
 }
 
 impl Engines {
@@ -86,7 +87,29 @@ impl Engines {
         }
         Ok(Self {
             root: root.to_owned(),
+            state: None,
         })
+    }
+
+    pub fn with_state(mut self, state: StateDir) -> Self {
+        self.state = Some(state);
+        self
+    }
+
+    fn isolate(&self, config: &mut serde_json::Value) -> Result<Vec<RunDir>> {
+        let mut sessions = Vec::new();
+        if let Some(endpoints) = config.get_mut("endpoints").and_then(|v| v.as_array_mut()) {
+            for ep in endpoints.iter_mut().filter(|v| v["type"] == "tailscale") {
+                let session = self.state.as_ref().ok_or(Error::Unavailable)?.session()?;
+                ep["state_directory"] = session
+                    .path()
+                    .to_str()
+                    .ok_or(Error::PermissionDenied)?
+                    .into();
+                sessions.push(session);
+            }
+        }
+        Ok(sessions)
     }
 
     fn executable(&self, kind: Kind) -> Result<PathBuf> {
@@ -133,6 +156,15 @@ impl Engines {
 
     pub fn check(&self, p: &Prepared, cancel: &AtomicBool) -> Result<()> {
         self.preflight(p)?;
+        let mut sing = std::borrow::Cow::Borrowed(&p.plan.sing);
+        let _sessions = if sing["endpoints"]
+            .as_array()
+            .is_some_and(|a| a.iter().any(|v| v["type"] == "tailscale"))
+        {
+            self.isolate(sing.to_mut())?
+        } else {
+            Vec::new()
+        };
         let deadline = Instant::now() + Duration::from_secs(15);
         let job = ProcessGroup::new()?;
         for (kind, json) in p
@@ -140,7 +172,7 @@ impl Engines {
             .xray
             .iter()
             .map(|x| (Kind::Xray, x))
-            .chain([(Kind::Sing, &p.plan.sing)])
+            .chain([(Kind::Sing, sing.as_ref())])
         {
             let mut child = ChildProcess::spawn(&self.executable(kind)?, kind, true, &job)?;
             child.send_config(json, deadline, cancel)?;
@@ -154,6 +186,7 @@ impl Engines {
             return Err(Error::PermissionDenied);
         }
         self.preflight(&p)?;
+        let sessions = self.isolate(&mut p.plan.sing)?;
         let deadline = Instant::now() + Duration::from_secs(15);
         let job = ProcessGroup::new()?;
         let mut children = Vec::with_capacity(p.plan.xray.len() + 1);
@@ -208,6 +241,7 @@ impl Engines {
         let mut running = Running {
             children,
             _job: job,
+            _sessions: sessions,
             control,
             controller: p.plan.controller,
             port: p.plan.mixed_port,
@@ -235,6 +269,7 @@ fn pause(deadline: Instant, cancel: &AtomicBool) -> Result<()> {
 pub struct Running {
     children: Vec<ChildProcess>,
     _job: ProcessGroup,
+    _sessions: Vec<RunDir>,
     control: Control,
     controller: u16,
     port: u16,
