@@ -191,8 +191,16 @@ impl Lang {
                 "Check test limits and history retention.",
             ),
             Issue::Dns => self.t(
-                "Проверьте адреса и порт DNS. Для системного DNS нужен внешний прямой резолвер.",
-                "Check the DNS addresses and port. System DNS needs an external direct resolver.",
+                "Проверьте адреса и порт DNS.",
+                "Check the DNS addresses and port.",
+            ),
+            Issue::SystemDns => self.t(
+                "Для системного DNS включите порт 53 и укажите IP прямого DNS вне loopback.",
+                "System DNS requires port 53 and a direct DNS IP outside loopback.",
+            ),
+            Issue::Bypass => self.t(
+                "Проверьте исключения прокси. Допустимо до 128 адресов и масок.",
+                "Check proxy exclusions. Use up to 128 hosts or patterns.",
             ),
             Issue::Url => self.t(
                 "Нужна ссылка HTTPS без логина, пароля и фрагмента.",

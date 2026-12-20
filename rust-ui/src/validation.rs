@@ -10,6 +10,8 @@ pub enum Issue {
     Port,
     Endpoint,
     Dns,
+    SystemDns,
+    Bypass,
     Url,
     Interval,
     Address,
@@ -126,6 +128,9 @@ pub fn web_url(value: &str) -> Checked<Url> {
 }
 
 pub fn resolver(value: &str) -> Checked<()> {
+    if value.len() > 2048 {
+        return Err(Issue::Dns);
+    }
     if matches!(value, "local" | "localhost")
         || value.parse::<IpAddr>().is_ok() && crate::core_client::dto::host(value).is_ok()
     {
@@ -201,7 +206,37 @@ pub fn application(value: &str) -> Checked<String> {
     })
 }
 
+pub fn system_dns(dns: &crate::core_client::dto::Dns) -> Checked<()> {
+    resolver(&dns.direct)?;
+    let ip = dns.direct.parse::<IpAddr>().ok().or_else(|| {
+        let url = Url::parse(&dns.direct).ok()?;
+        url.host_str()?
+            .trim_matches(['[', ']'])
+            .parse::<IpAddr>()
+            .ok()
+    });
+    if dns.listen_port != Some(53) || ip.is_none_or(|ip| ip.is_loopback()) {
+        return Err(Issue::SystemDns);
+    }
+    Ok(())
+}
+
 pub fn settings(value: &crate::core_client::dto::Settings) -> Checked<()> {
+    if value.bypass.len() > 128
+        || value.bypass.iter().any(|s| {
+            s.is_empty()
+                || s.len() > 253
+                || (s != "<local>"
+                    && !s
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"-*.[]:".contains(&b)))
+        })
+    {
+        return Err(Issue::Bypass);
+    }
+    if value.tun.auto_redirect && !cfg!(target_os = "linux") {
+        return Err(Issue::Unsupported);
+    }
     resolver(&value.dns.direct)?;
     resolver(&value.dns.remote)?;
     if matches!(value.dns.remote.as_str(), "local" | "localhost")
@@ -244,6 +279,26 @@ pub fn settings(value: &crate::core_client::dto::Settings) -> Checked<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn system_resolver_must_not_depend_on_system_dns() {
+        let mut dns = crate::core_client::dto::Dns {
+            direct: "8.8.8.8".into(),
+            ..Default::default()
+        };
+        assert_eq!(system_dns(&dns), Err(Issue::SystemDns));
+        dns.listen_port = Some(53);
+        assert!(system_dns(&dns).is_ok());
+        for bad in [
+            "local",
+            "127.0.0.1",
+            "tls://dns.example.org",
+            "https://[::1]/dns-query",
+        ] {
+            dns.direct = bad.into();
+            assert!(system_dns(&dns).is_err());
+        }
+    }
 
     #[test]
     fn network_settings_guard_reserved_addresses_and_conflicting_ports() {

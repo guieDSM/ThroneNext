@@ -1,65 +1,54 @@
 use super::*;
-use crate::{
-    core_client::dto::Secret,
-    routes::{Document, strip_scheme},
-};
+use crate::{core_client::dto::Secret, routes::strip_scheme};
 use std::collections::VecDeque;
 
 #[derive(Default)]
 pub(super) struct RouteImport {
     data: Secret,
     preview: Option<RouteSource>,
-    reveal: bool,
+    pub reveal: bool,
     automatic: bool,
 }
 
 enum RouteSource {
-    File(Document),
+    File(Box<dto::Route>),
     Remote(VecDeque<dto::Route>),
 }
 
-impl RouteSource {
-    fn parse(text: &str, l: Lang) -> Checked<Self> {
-        let text = text.trim();
-        let decoded;
-        let list = if let Some(encoded) = strip_scheme(text, "throne://remoteroute/") {
-            decoded = Secret(
-                String::from_utf8(dto::decode64(encoded).map_err(|_| Issue::Encoding)?)
-                    .map_err(|_| Issue::Encoding)?,
-            );
-            &decoded.0
-        } else if text.starts_with("https://") || text.starts_with("http://") {
-            text
-        } else {
-            return Document::parse(text, l.t("Импортированный маршрут", "Imported route"))
-                .map(Self::File);
-        };
-        let mut routes = VecDeque::new();
-        for line in list.lines().map(str::trim).filter(|s| !s.is_empty()) {
-            if routes.len() >= 64 {
-                return Err(Issue::TooLarge);
-            }
-            let (src, name) = line.split_once('#').unwrap_or((line, ""));
-            let url = dto::remote_url(src).map_err(|_| Issue::Url)?;
-            let name = if name.is_empty() {
-                url.host_str().ok_or(Issue::Url)?
-            } else {
-                name
-            };
-            routes.push_back(dto::Route {
-                name: validation::name(name)?,
-                remote_url: Some(Secret(src.to_owned())),
-                ..Default::default()
-            });
-        }
-        if routes.is_empty() {
-            return Err(Issue::InvalidRoute);
-        }
-        Ok(Self::Remote(routes))
-    }
-}
-
 impl App {
+    pub(super) fn route_preview(&mut self, route: Box<dto::Route>) {
+        if let Some(Dialog::RouteImport(form)) = &mut self.dialog {
+            form.preview = Some(RouteSource::File(route));
+        }
+    }
+    pub(super) fn source_preview(
+        &mut self,
+        sources: Vec<crate::core_client::Source>,
+        remote: bool,
+    ) {
+        if sources.is_empty() || sources.len() > 32 || sources.iter().any(|s| s.route != remote) {
+            self.dialog_issue = Some(Issue::InvalidRoute);
+            return;
+        }
+        if remote {
+            let routes = sources
+                .into_iter()
+                .map(|s| dto::Route {
+                    name: s.name,
+                    remote_url: Some(s.url),
+                    ..Default::default()
+                })
+                .collect();
+            if let Some(Dialog::RouteImport(form)) = &mut self.dialog {
+                form.preview = Some(RouteSource::Remote(routes));
+            }
+        } else if let Some(source) = sources.into_iter().next() {
+            self.new_group(Some(source.url));
+            if let Some(Dialog::Group(form)) = &mut self.dialog {
+                form.group.name = source.name;
+            }
+        }
+    }
     pub(super) fn import_route(&mut self, data: Option<Secret>) {
         if let Some(Dialog::RouteImport(form)) = &mut self.dialog {
             form.data = data.unwrap_or_default();
@@ -135,17 +124,17 @@ impl App {
                 });
             }
             Some(RouteSource::File(doc)) => {
-                c::section(ui, doc.name());
+                c::section(ui, &doc.name);
                 c::secondary(
                     ui,
                     format!(
                         "{}  {}   ·   {}",
                         l.t("Правил", "Rules"),
-                        doc.rules().len(),
-                        if doc.raw() {
-                            l.t("Исходный JSON", "Raw JSON")
+                        doc.rules.len(),
+                        if doc.raw {
+                            l.t("Исходный JSON", "Raw JSON").to_owned()
                         } else {
-                            l.outbound(doc.outbound())
+                            super::routing::target_name(l, &self.store, doc.default_outbound)
                         }
                     ),
                 );
@@ -189,13 +178,30 @@ impl App {
             Decision::Cancel => true,
             Decision::Submit => {
                 match &form.preview {
-                    None => match RouteSource::parse(&form.data.0, l) {
-                        Ok(src) => {
-                            form.preview = Some(src);
-                            self.dialog_issue = None;
+                    None => {
+                        let text = form.data.0.trim();
+                        if strip_scheme(text, "throne://remoteroute/").is_some()
+                            || text.starts_with("https://")
+                            || text.starts_with("http://")
+                        {
+                            let data = if text.starts_with("http") {
+                                Secret(format!(
+                                    "throne://remoteroute/{}",
+                                    dto::encode64(text.as_bytes())
+                                ))
+                            } else {
+                                Secret(text.to_owned())
+                            };
+                            self.submit(Op::PreviewSource { data }, Purpose::PreviewSource(true));
+                        } else {
+                            self.submit(
+                                Op::PreviewRoute {
+                                    data: form.data.clone(),
+                                },
+                                Purpose::PreviewRoute,
+                            );
                         }
-                        Err(e) => self.dialog_issue = Some(e),
-                    },
+                    }
                     Some(RouteSource::File(_)) => self.submit(
                         Op::ImportRoute {
                             data: form.data.clone(),
@@ -220,24 +226,5 @@ impl App {
             }
             _ => false,
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn each_remote_is_validated_before_any_mutation() {
-        let link = |text: &str| format!("throne://remoteroute/{}", dto::encode64(text.as_bytes()));
-        let good = link("https://example.org/a#Office\nhttps://example.com/b");
-        let Ok(RouteSource::Remote(items)) = RouteSource::parse(&good, Lang::En) else {
-            panic!()
-        };
-        assert_eq!(items.len(), 2);
-        assert_eq!(items[0].name, "Office");
-        assert!(!items[0].auto_update);
-        assert!(
-            RouteSource::parse(&link("https://example.com\nhttp://example.org"), Lang::En).is_err()
-        );
     }
 }

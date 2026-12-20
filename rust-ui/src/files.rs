@@ -300,6 +300,12 @@ mod tests {
     }
 
     #[test]
+    fn har_is_reduced_to_unique_host_names() {
+        let text=br#"{"log":{"entries":[{"request":{"url":"https://example.org/a?token=xyz","headers":[{"name":"Cookie","value":"demo"}]}},{"request":{"url":"https://example.org/b"}},{"request":{"url":"file:///tmp/unsafe"}}]}}"#;
+        assert_eq!(har_hosts(text).unwrap().0, "example.org");
+    }
+
+    #[test]
     fn file_type_and_utf8_are_checked_before_import() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sample.throne-route.json");

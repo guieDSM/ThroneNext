@@ -96,6 +96,11 @@ impl App {
             Page::Profiles => self.catalog_keys(ctx),
             Page::Groups => self.group_keys(ctx),
             Page::Activity if key(Modifiers::COMMAND, Key::F) => self.activity.focus = true,
+            Page::Routes if key(Modifiers::COMMAND, Key::F) => self.routing.focus = true,
+            Page::Settings if key(Modifiers::COMMAND, Key::S) => self.save_settings(),
+            Page::Routes if !ctx.wants_keyboard_input() && key(Modifiers::COMMAND, Key::N) => {
+                self.show(Dialog::RouteForm(Box::default()))
+            }
             Page::Home if !ctx.wants_keyboard_input() && key(Modifiers::COMMAND, Key::N) => {
                 self.new_profile()
             }
@@ -308,7 +313,8 @@ impl App {
                             Page::Profiles => self.profiles(ui),
                             Page::Groups => self.groups(ui),
                             Page::Activity => self.activity_view(ui),
-                            other => c::title(ui, other.name(self.prefs.lang)),
+                            Page::Routes => self.routes(ui),
+                            Page::Settings => self.settings_page(ui),
                         });
                     },
                 );

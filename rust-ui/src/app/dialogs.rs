@@ -5,6 +5,15 @@ pub(super) enum Dialog {
     Route(Picker),
     Confirm(Confirm),
     Fetch,
+    Progress,
+    Shortcuts,
+    OtpList(Vec<dto::OtpInfo>),
+    OtpCode(credentials::Code),
+    OtpNew(Box<credentials::NewOtp>),
+    Keys(dto::KeyPair, bool),
+    RouteForm(Box<rule_editor::RouteForm>),
+    Rule(Box<rule_editor::RuleForm>),
+    Inspect(Box<rule_editor::Inspector>),
     Profile(Box<crate::forms::ProfileForm>),
     Group(Box<crate::forms::GroupForm>),
     Import(Box<transfer::Import>),
@@ -22,6 +31,9 @@ pub(super) enum Confirm {
     DeleteGroup(Id),
     ResetTraffic(Id),
     ImportOtp(dto::Secret),
+    DeleteRoute(Id),
+    DeleteOtp(Id, String),
+    DeleteRule(Id, usize, Box<dto::Rule>),
 }
 
 pub(super) struct Picker {
@@ -49,6 +61,10 @@ impl App {
             return;
         }
         self.dialog_issue = None;
+        if self.store.requires_pause(&op) {
+            self.pause_question = Some((op, purpose));
+            return;
+        }
         self.waiting = Some(self.store.queue(op, purpose));
     }
 
@@ -57,6 +73,7 @@ impl App {
         self.submit(op, purpose);
     }
     pub(super) fn show(&mut self, dialog: Dialog) {
+        self.pause_question = None;
         self.dialog_id += 1;
         self.dialog = Some(dialog);
         self.dialog_issue = None;
@@ -64,6 +81,7 @@ impl App {
     }
 
     pub(super) fn dismiss(&mut self) {
+        self.pause_question = None;
         self.end_capture();
         self.dialog_id += 1;
         self.dialog = None;
@@ -77,6 +95,7 @@ impl App {
         };
         let l = self.prefs.lang;
         let key = self.dialog_id;
+        let asking = self.pause_question.is_some();
         let width: f32 = match &dialog {
             Dialog::Confirm(_) => 394.,
             _ => 492.,
@@ -114,7 +133,32 @@ impl App {
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.add_enabled_ui(!pending, |ui| {
+                            if asking{
+                                c::section(ui,l.t("Сохранить и переподключиться?","Save and reconnect?"));
+                                c::secondary(ui,l.t("Ядро остановит соединение, применит изменения и попробует подключиться снова. Если остановить соединение не удастся, данные останутся без изменений.",
+                                    "The core will stop the connection, apply the edit and try to reconnect. If the stop fails, the edit will not be sent."));
+                                match dialog_buttons(ui,l,l.t("Сохранить и переподключиться","Save and reconnect"),true,false){
+                                    Decision::Submit=>if let Some((op,purpose))=self.pause_question.take(){
+                                        match self.store.pause_for_edit(op,purpose){
+                                            Ok(token)=>self.waiting=Some(token),
+                                            Err(issue)=>self.dialog_issue=Some(issue),
+                                        }
+                                    },
+                                    Decision::Cancel=>{self.pause_question=None;close=matches!(dialog,Dialog::Progress);}
+                                    _=>{}
+                                }
+                                return;
+                            }
                             close = match &mut dialog {
+                                Dialog::Shortcuts=>self.shortcut_guide(ui),
+                                Dialog::OtpList(entries)=>self.otp_entries(ui,entries),
+                                Dialog::OtpCode(code)=>self.otp_code(ui,code),
+                                Dialog::OtpNew(form)=>self.create_otp(ui,form),
+                                Dialog::Keys(keys,reveal)=>self.show_keys(ui,keys,reveal),
+                                Dialog::Progress=>if busy{false}else{c::plain(ui,l.close(),"").clicked()},
+                                Dialog::RouteForm(form)=>self.route_editor(ui,form),
+                                Dialog::Rule(form)=>self.rule_editor(ui,form),
+                                Dialog::Inspect(form)=>self.inspect_editor(ui,form),
                                 Dialog::Confirm(action) => self.confirm(ui, action),
                                 Dialog::Server(picker) => self.picker(ui, picker, true),
                                 Dialog::Route(picker) => self.picker(ui, picker, false),
@@ -138,7 +182,11 @@ impl App {
         if self.dialog_id != key {
             return;
         }
-        if (self.waiting.is_none() || matches!(dialog, Dialog::Fetch))
+        if asking && out.should_close() && !matches!(dialog, Dialog::Progress) {
+            self.pause_question = None;
+            self.dialog = Some(dialog);
+        } else if (asking || self.pause_question.is_none())
+            && (self.waiting.is_none() || matches!(dialog, Dialog::Fetch))
             && (out.inner || out.should_close())
         {
             self.dismiss();
@@ -150,6 +198,24 @@ impl App {
     fn confirm(&mut self, ui: &mut Ui, action: &Confirm) -> bool {
         let l = self.prefs.lang;
         let (title, body, label) = match action {
+            Confirm::DeleteOtp(_, name) => (
+                l.t("Удалить ключ OTP?", "Delete OTP key?"),
+                name.clone(),
+                l.delete(),
+            ),
+            Confirm::DeleteRoute(id) => (
+                l.t("Удалить маршрут?", "Delete routing profile?"),
+                self.store
+                    .route(*id)
+                    .map(|r| r.name.clone())
+                    .unwrap_or_default(),
+                l.delete(),
+            ),
+            Confirm::DeleteRule(_, _, rule) => (
+                l.t("Удалить правило?", "Delete rule?"),
+                routing::rule_text(l, rule).0,
+                l.delete(),
+            ),
             Confirm::Restart(plan) => {
                 let name = self
                     .store
@@ -226,6 +292,13 @@ impl App {
             Decision::Submit => {
                 match action {
                     Confirm::Quit => self.store.shutdown(),
+                    Confirm::DeleteOtp(id, _) => {
+                        self.submit(Op::OtpDelete { id: *id }, Purpose::OtpMutation)
+                    }
+                    Confirm::DeleteRoute(id) => {
+                        self.submit(Op::DeleteRoute { id: *id }, Purpose::Mutate)
+                    }
+                    Confirm::DeleteRule(id, n, rule) => self.remove_rule(*id, *n, rule),
                     Confirm::Restart(plan) => self.request_start(plan.clone()),
                     Confirm::DeleteProfiles(ids) => {
                         self.submit(Op::DeleteProfiles { ids: ids.clone() }, Purpose::Mutate)

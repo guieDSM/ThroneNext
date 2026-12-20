@@ -16,6 +16,19 @@ const SCENES: &[&str] = &[
     "logs",
     "connections",
     "history",
+    "routes",
+    "route-inspect",
+    "route-form",
+    "rule",
+    "route-import",
+    "general",
+    "network",
+    "dns",
+    "tun",
+    "security",
+    "core",
+    "shortcuts",
+    "otp",
     "compact-dark",
 ];
 
@@ -83,6 +96,56 @@ impl Preview {
                 }
                 "servers" => app.show(Dialog::Server(Box::default())),
                 "profiles" => app.go(Page::Profiles),
+                "general" | "network" | "dns" | "tun" | "security" | "core" | "shortcuts"
+                | "otp" => {
+                    use settings::Section::*;
+                    app.go(Page::Settings);
+                    app.settings.tab = match scene {
+                        "network" => Network,
+                        "dns" => Dns,
+                        "tun" => Tun,
+                        "security" | "otp" => Security,
+                        "core" => Core,
+                        _ => General,
+                    };
+                    if scene == "shortcuts" {
+                        app.show(Dialog::Shortcuts);
+                    }
+                    if scene == "otp" {
+                        app.otp_list();
+                    }
+                }
+                "routes" => app.go(Page::Routes),
+                "route-form" => {
+                    app.go(Page::Routes);
+                    app.show(Dialog::RouteForm(Box::default()));
+                }
+                "rule" => {
+                    app.go(Page::Routes);
+                    app.show(Dialog::Rule(Box::new(rule_editor::RuleForm::new(
+                        1, None, None, false,
+                    ))));
+                }
+                "route-inspect" => {
+                    app.go(Page::Routes);
+                    let mut form = rule_editor::Inspector::new(1);
+                    form.text = "cdn.example.org".into();
+                    app.show(Dialog::Inspect(Box::new(form)));
+                    app.submit(
+                        Op::Explain {
+                            route_id: 1,
+                            probe: Box::new(dto::Probe {
+                                domain: Some("cdn.example.org".into()),
+                                ..Default::default()
+                            }),
+                        },
+                        Purpose::Explain,
+                    );
+                }
+                "route-import" => {
+                    app.go(Page::Routes);
+                    app.import_route(None);
+                }
                 "groups" => app.go(Page::Groups),
                 "edit-profile" => {
                     app.go(Page::Profiles);
@@ -113,11 +176,12 @@ impl Preview {
                 }
                 _ => {}
             }
-        } else if scene == "traffic" && self.frames == 3 {
+        }
+        if app.store.link.running() && scene != "connections" {
             sample_minute(app);
         }
         self.frames += 1;
-        if self.frames >= 6 {
+        if self.frames >= 6 && app.waiting.is_none() && app.routing.request.is_none() {
             self.requested = true;
             ctx.send_viewport_cmd(Window::Screenshot(egui::UserData::default()));
         }

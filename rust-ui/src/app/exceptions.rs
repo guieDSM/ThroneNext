@@ -553,6 +553,7 @@ impl App {
                     .is_some_and(|idx| form.preview.iter().all(|t| idx.contains(t)))
             });
         let valid = !duplicate
+            && form.routes.len() <= 64
             && !form.routes.is_empty()
             && form.routes.iter().all(|&id| {
                 self.store.route(id).is_some_and(|r| !r.remote)
@@ -587,6 +588,22 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn coverage_keeps_network_direction_and_ignores_conditional_rules() {
+        let rule = |s| Target::site(s).unwrap().for_rule(dto::Target::DIRECT, true);
+        let mut conditional = rule("other.net");
+        conditional.port.push(443);
+        let route = dto::Route {
+            rules: vec![rule("10.0.0.0/8"), rule("example.org"), conditional],
+            ..Default::default()
+        };
+        let index = Coverage::for_route(&route);
+        assert!(index.contains(&Target::site("10.10.1.0/24").unwrap()));
+        assert!(!index.contains(&Target::site("10.0.0.0/7").unwrap()));
+        assert!(index.contains(&Target::inspect("cdn.example.org").unwrap()));
+        assert!(!index.contains(&Target::inspect("notexample.org").unwrap()));
+        assert!(!index.contains(&Target::site("other.net").unwrap()));
+    }
     #[test]
     fn normalize_deduplicate_and_require_explicit_candidate_selection() {
         let mut f = Exceptions::default();

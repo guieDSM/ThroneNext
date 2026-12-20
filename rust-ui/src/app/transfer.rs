@@ -45,24 +45,17 @@ impl Export {
     }
 }
 
-fn subscription(text: &str) -> Checked<Option<(Secret, Option<String>)>> {
-    let link = if let Some(encoded) = strip_scheme(text, "throne://addsub/") {
-        Secret(
-            String::from_utf8(dto::decode64(encoded).map_err(|_| Issue::Encoding)?)
-                .map_err(|_| Issue::Encoding)?,
-        )
-    } else if text.starts_with("https://") && !text.contains(['\n', '\r']) && !text.contains('@') {
-        Secret(text.into())
-    } else {
-        return Ok(None);
-    };
-    let (url, name) = link
-        .0
-        .split_once('#')
-        .map(|(src, fragment)| (src, Some(fragment.to_owned())))
-        .unwrap_or((&link.0, None));
-    dto::remote_url(url).map_err(|_| Issue::Url)?;
-    Ok(Some((Secret(url.into()), name)))
+fn subscription(text: &str) -> Option<Secret> {
+    if strip_scheme(text, "throne://addsub/").is_some() {
+        return Some(Secret(text.into()));
+    }
+    if text.starts_with("https://") && !text.contains(['\n', '\r']) && !text.contains('@') {
+        return Some(Secret(format!(
+            "throne://addsub/{}",
+            dto::encode64(text.as_bytes())
+        )));
+    }
+    None
 }
 
 impl App {
@@ -130,23 +123,11 @@ impl App {
             self.import_route(Some(data));
             return;
         }
-        if dest == Destination::Auto {
-            match subscription(text) {
-                Ok(Some((url, name))) => {
-                    self.new_group(Some(url));
-                    if let Some(Dialog::Group(form)) = &mut self.dialog
-                        && let Some(name) = name
-                    {
-                        form.group.name = name;
-                    }
-                    return;
-                }
-                Err(e) => {
-                    self.report(e);
-                    return;
-                }
-                _ => {}
-            }
+        if dest == Destination::Auto
+            && let Some(data) = subscription(text)
+        {
+            self.fetch(Op::PreviewSource { data }, Purpose::PreviewSource(false));
+            return;
         }
         if let Some(Dialog::Import(form)) = &mut self.dialog {
             form.data = data;
@@ -286,22 +267,15 @@ impl App {
                     {
                         self.import_route(Some(form.data.clone()));
                     } else {
-                        match subscription(text) {
-                            Ok(Some((url, name))) => {
-                                self.new_group(Some(url));
-                                if let Some(Dialog::Group(g)) = &mut self.dialog
-                                    && let Some(name) = name
-                                {
-                                    g.group.name = name;
-                                }
-                            }
-                            Ok(None) => self.submit(
+                        if let Some(data) = subscription(text) {
+                            self.submit(Op::PreviewSource { data }, Purpose::PreviewSource(false));
+                        } else {
+                            self.submit(
                                 Op::PreviewImport {
                                     data: form.data.clone(),
                                 },
                                 Purpose::Preview,
-                            ),
-                            Err(e) => self.dialog_issue = Some(e),
+                            );
                         }
                     }
                 }
@@ -480,15 +454,12 @@ impl App {
 mod tests {
     use super::*;
     #[test]
-    fn deep_link_keeps_the_group_name_out_of_the_subscription_url() {
-        let text = format!(
-            "throne://AddSub/{}",
-            dto::encode64(b"https://example.org/list#Home")
-        );
-        let (url, name) = subscription(&text).unwrap().unwrap();
-        assert_eq!(url.0, "https://example.org/list");
-        assert_eq!(name.as_deref(), Some("Home"));
-        assert!(subscription("ss://key@example.org").unwrap().is_none());
-        assert!(subscription("throne://addsub/invalid").is_err());
+    fn only_single_source_links_go_to_source_preview() {
+        assert!(subscription("ss://key@example.org").is_none());
+        assert!(subscription("https://example.org/a\nhttps://example.org/b").is_none());
+        let address = "https://example.org/list#Home";
+        let link = subscription(address).unwrap();
+        let path = strip_scheme(&link.0, "throne://addsub/").unwrap();
+        assert_eq!(dto::decode64(path).unwrap(), address.as_bytes());
     }
 }

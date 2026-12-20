@@ -2,6 +2,7 @@
 //! requests and only the core can confirm network state.
 mod activity;
 mod catalog;
+mod credentials;
 mod dialogs;
 mod editors;
 mod exceptions;
@@ -10,6 +11,9 @@ mod home;
 mod navigation;
 mod preview;
 mod route_import;
+mod routing;
+mod rule_editor;
+mod settings;
 mod transfer;
 
 use crate::{
@@ -93,9 +97,12 @@ struct App {
     next_tick: Instant,
     log: Journal,
     activity: activity::Activity,
+    settings: settings::SettingsView,
     catalog: catalog::Catalog,
     capturing: Option<String>,
     route_view: Option<(Id, Box<dto::Route>)>,
+    routing: routing::Routing,
+    pause_question: Option<(Op, Purpose)>,
     preview: Option<preview::Preview>,
 }
 
@@ -141,6 +148,7 @@ impl App {
             applied: (prefs.lang, prefs.theme, prefs.reduce_motion),
             log: Journal::new(prefs.log_limit),
             activity: activity::Activity::default(),
+            settings: settings::SettingsView::default(),
             catalog: catalog::Catalog::default(),
             prefs,
             prefs_path,
@@ -154,6 +162,8 @@ impl App {
             dialog_id: 0,
             capturing: None,
             route_view: None,
+            routing: routing::Routing::default(),
+            pause_question: None,
             dialog_issue: None,
             waiting: None,
             notice: None,
@@ -192,10 +202,37 @@ impl App {
 
     fn reconnect(&mut self, ctx: &Context) {
         if self.store.link.phase == Phase::Offline {
+            // Request ids and snapshot versions are scoped to a single peer.
+            // Retain preferences but never resolve old ids against the new peer.
             self.client = None;
-            self.store = Store::default();
             self.dismiss();
+            if self.store.catalog_version > 0 {
+                self.prefs.favorites.clone_from(&self.store.favorites);
+                self.prefs.selected = self.store.link.selected;
+                self.prefs.route = self.store.link.desired.route_id;
+            }
+            self.store = Store::default();
+            self.catalog = catalog::Catalog::default();
+            self.routing = routing::Routing::default();
+            self.route_view = None;
+            self.settings = settings::SettingsView::default();
+            self.capturing = None;
+            self.activity = activity::Activity::default();
+            self.notice = None;
+            self.go(Page::Home);
             self.open(ctx);
+        }
+    }
+
+    fn mask_secrets(&mut self) {
+        match self.dialog.as_mut() {
+            Some(Dialog::Keys(..) | Dialog::OtpCode(_) | Dialog::Export(_)) => self.dismiss(),
+            Some(Dialog::Group(form)) => form.reveal = false,
+            Some(Dialog::Profile(form)) => form.reveal = false,
+            Some(Dialog::Import(form)) => form.reveal = false,
+            Some(Dialog::RouteImport(form)) => form.reveal = false,
+            Some(Dialog::OtpNew(form)) => form.reveal = false,
+            _ => {}
         }
     }
 
@@ -298,6 +335,16 @@ impl App {
                     Action::Tun => start.tun = !start.tun,
                     _ => start.system_dns = !start.system_dns,
                 }
+                if action == Action::Dns
+                    && start.system_dns
+                    && validation::system_dns(&self.store.settings.dns).is_err()
+                {
+                    self.show_window(ctx);
+                    self.go(Page::Settings);
+                    self.settings.tab = settings::Section::Dns;
+                    self.report(Issue::SystemDns);
+                    return;
+                }
                 self.set_plan(ctx, start);
             }
             _ => {
@@ -349,6 +396,10 @@ impl App {
                     ctx.send_viewport_cmd(Window::Close);
                 }
                 Effect::Failed(id, purpose, issue) => {
+                    if self.routing.request.is_some_and(|(token, _)| token == id) {
+                        self.routing.failed = true;
+                        self.routing.request = None;
+                    }
                     if purpose == Purpose::Capture {
                         self.capturing = None;
                     }
@@ -363,12 +414,13 @@ impl App {
                 }
                 Effect::Reply(id, purpose, reply) => self.reply(ctx, id, purpose, reply),
                 Effect::Event(event) => self.event(event),
-                Effect::Changed => {}
+                Effect::Changed => self.invalidate_route(),
             }
         }
         if self.store.link.phase == Phase::Offline {
             self.client = None;
             self.waiting = None;
+            self.pause_question = None;
             if self.hidden {
                 self.show_window(ctx);
             }
@@ -379,6 +431,18 @@ impl App {
     }
     fn reply(&mut self, ctx: &Context, id: u64, purpose: Purpose, reply: Reply) {
         let l = self.prefs.lang;
+        if let Purpose::LoadRoute(route_id) = purpose
+            && let Reply::Route(route) = reply
+        {
+            self.route_ready(id, route_id, route);
+            return;
+        }
+        if purpose == Purpose::Migration
+            && let Reply::Migration(status) = reply
+        {
+            self.settings.migration = status;
+            return;
+        }
         if purpose == Purpose::History
             && let Reply::History(rows) = reply
         {
@@ -396,6 +460,32 @@ impl App {
         }
         self.waiting = None;
         match (purpose, reply) {
+            (Purpose::OtpList, Reply::OtpList(entries)) => self.show(Dialog::OtpList(entries)),
+            (Purpose::OtpCode(_), Reply::Code(code)) => {
+                self.show(Dialog::OtpCode(credentials::Code::new(code)))
+            }
+            (Purpose::OtpMutation, Reply::Ok | Reply::Id(_)) => self.otp_list(),
+            (Purpose::Keys, Reply::Keys(keys)) => self.show(Dialog::Keys(keys, false)),
+            (Purpose::SaveSettings, Reply::Ok) => {
+                self.settings.draft = None;
+                self.dismiss();
+                self.flash(l.t("Настройки сохранены", "Settings saved"));
+            }
+            (Purpose::PreviewRoute, Reply::Route(route)) => self.route_preview(route),
+            (Purpose::PreviewSource(remote), Reply::Sources(sources)) => {
+                self.source_preview(sources, remote)
+            }
+            (Purpose::Explain, Reply::Decision(result)) => {
+                if let Some(Dialog::Inspect(form)) = &mut self.dialog {
+                    form.result = Some(result);
+                }
+            }
+            (Purpose::SaveRoute, Reply::Id(id)) => {
+                self.routing.selected = Some(id);
+                self.invalidate_route();
+                self.dismiss();
+                self.flash(l.t("Маршрут сохранён", "Route saved"));
+            }
             (Purpose::AddSource, Reply::Id(route_id)) => self.remote_saved(route_id),
             (Purpose::EditProfile(id, duplicate), Reply::Profile(mut profile)) => {
                 let group = self.store.profile(id).map(|p| p.group).unwrap_or_default();
@@ -443,8 +533,8 @@ impl App {
                     changes.added.len()
                 ));
             }
-            (Purpose::SaveGroup | Purpose::SaveProfile | Purpose::SaveRoute, Reply::Id(_))
-            | (Purpose::Mutate | Purpose::SaveSettings, Reply::Ok) => {
+            (Purpose::SaveGroup | Purpose::SaveProfile, Reply::Id(_))
+            | (Purpose::Mutate, Reply::Ok) => {
                 self.dismiss();
                 self.flash(l.t("Сохранено", "Saved"));
             }
@@ -547,6 +637,9 @@ impl eframe::App for App {
             return;
         }
         self.file_events(ctx);
+        if self.hidden {
+            self.mask_secrets();
+        }
         self.sync_shell(ctx);
         self.observe(ctx);
         self.clipboard.tick(ctx);

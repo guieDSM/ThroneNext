@@ -115,6 +115,7 @@ pub enum Purpose {
     Validate,
     Start,
     Stop,
+    Pause,
     Recover,
     Shutdown,
     Groups(u64),
@@ -132,6 +133,8 @@ pub enum Purpose {
     EditGroup(Id),
     ArchiveGroup(Id),
     Preview,
+    PreviewRoute,
+    PreviewSource(bool),
     LoadRoute(Id),
     Coverage(Id),
     Explain,
@@ -147,6 +150,8 @@ pub enum Purpose {
     OtpList,
     OtpCode(Id),
     OtpMutation,
+    Keys,
+    Migration,
 }
 
 pub enum Effect {
@@ -193,6 +198,8 @@ pub struct Store {
     staged_connections: Vec<Connection>,
     dirty: bool,
     exited: bool,
+    paused_edit: Option<(Command, Purpose, Start)>,
+    resume: Option<(u64, u64, Start)>,
 }
 
 impl Store {
@@ -252,8 +259,8 @@ impl Store {
         if plan.tun && !self.capabilities.privileged {
             return Err(Issue::Permission);
         }
-        if plan.system_dns && matches!(self.settings.dns.direct.as_str(), "local" | "localhost") {
-            return Err(Issue::Dns);
+        if plan.system_dns {
+            crate::validation::system_dns(&self.settings.dns)?;
         }
         if !self.link.running() {
             self.link.selected = Some(plan.profile_id);
@@ -274,6 +281,58 @@ impl Store {
         self.link.phase = Phase::Disconnecting;
         self.queue(Command::Stop {}, Purpose::Stop);
         Ok(())
+    }
+
+    pub fn requires_pause(&self, op: &Command) -> bool {
+        if !self.link.running() {
+            return false;
+        }
+        let active = self.link.runtime.route_id;
+        match op {
+            Command::SetSettings { .. } => true,
+            Command::SaveRoute { id: Some(id), .. } => Some(*id) == active,
+            Command::Exceptions { route_ids, .. } => {
+                active.is_some_and(|id| route_ids.contains(&id))
+            }
+            _ => false,
+        }
+    }
+
+    /// Consent applies to one edit and one restore attempt. A failed stop
+    /// never writes, and a lost session never replays the deferred command.
+    pub fn pause_for_edit(&mut self, op: Command, purpose: Purpose) -> Checked<u64> {
+        if self.link.phase != Phase::Online
+            || !self.requires_pause(&op)
+            || self.paused_edit.is_some()
+            || self.resume.is_some()
+        {
+            return Err(Issue::Busy);
+        }
+        self.paused_edit = Some((op, purpose, self.link.desired.clone()));
+        self.link.phase = Phase::Disconnecting;
+        Ok(self.queue(Command::Stop {}, Purpose::Pause))
+    }
+
+    fn finish_edit(&mut self, id: u64) -> (u64, Option<Start>) {
+        if self.resume.as_ref().is_some_and(|(edit, _, _)| *edit == id)
+            && let Some((_, token, plan)) = self.resume.take()
+        {
+            return (token, Some(plan));
+        }
+        (id, None)
+    }
+
+    fn restore_connection(&mut self, plan: Option<Start>) {
+        if let Some(plan) = plan
+            && self.link.phase == Phase::Idle
+        {
+            match self.link.begin(plan) {
+                Ok((op, p)) => {
+                    self.queue(op, p);
+                }
+                Err(issue) => self.issue = Some(issue),
+            }
+        }
     }
 
     pub fn recover(&mut self) {
@@ -331,6 +390,8 @@ impl Store {
     }
 
     pub fn shutdown(&mut self) {
+        self.paused_edit = None;
+        self.resume = None;
         if self.link.phase == Phase::Offline {
             self.effects.push_back(Effect::End);
             return;
@@ -344,6 +405,8 @@ impl Store {
     }
 
     pub fn offline(&mut self, issue: Issue) {
+        self.paused_edit = None;
+        self.resume = None;
         self.link.lost();
         self.pending.clear();
         self.queue.clear();
@@ -449,7 +512,9 @@ impl Store {
             Frame::Response { id, result } => {
                 let (purpose, _) = self.pending.remove(&id).ok_or(Issue::Protocol)?;
                 if self.link.phase != Phase::Closing || purpose == Purpose::Shutdown {
-                    self.reply(id, purpose, result)?;
+                    let (token, plan) = self.finish_edit(id);
+                    self.reply(token, purpose, result)?;
+                    self.restore_connection(plan);
                 }
             }
             Frame::Error { id, code } => {
@@ -466,8 +531,10 @@ impl Store {
                     Purpose::Validate
                     | Purpose::Start
                     | Purpose::Stop
+                    | Purpose::Pause
                     | Purpose::Recover
                     | Purpose::Shutdown => {
+                        self.paused_edit = None;
                         self.link.next = None;
                         self.link.phase = Phase::Loading;
                         self.queue(Command::Status {}, Purpose::Status);
@@ -479,7 +546,12 @@ impl Store {
                     self.dirty = true;
                 }
                 self.issue = Some(issue);
-                self.effects.push_back(Effect::Failed(id, purpose, issue));
+                let (token, plan) = self.finish_edit(id);
+                self.effects
+                    .push_back(Effect::Failed(token, purpose, issue));
+                if issue != Issue::Recovery {
+                    self.restore_connection(plan);
+                }
             }
         }
         Ok(())
@@ -522,6 +594,23 @@ impl Store {
             (Purpose::Validate, Reply::Ok) => {
                 let start = self.link.next.take().ok_or(Issue::Protocol)?;
                 self.queue(Command::Start { start }, Purpose::Start);
+            }
+            (Purpose::Pause, Reply::Status(state)) => {
+                self.apply(state);
+                let (op, purpose, plan) = self.paused_edit.take().ok_or(Issue::Protocol)?;
+                if self.link.runtime.recovery_pending || self.link.running() {
+                    let issue = if self.link.running() {
+                        Issue::Active
+                    } else {
+                        Issue::Recovery
+                    };
+                    self.issue = Some(issue);
+                    self.effects
+                        .push_back(Effect::Failed(id, Purpose::Pause, issue));
+                } else {
+                    let edit = self.queue(op, purpose);
+                    self.resume = Some((edit, id, plan));
+                }
             }
             (Purpose::Stop, Reply::Status(state)) => {
                 self.reset_telemetry();
@@ -615,6 +704,7 @@ impl Store {
                 | Purpose::Status
                 | Purpose::Validate
                 | Purpose::Stop
+                | Purpose::Pause
                 | Purpose::Start
                 | Purpose::Shutdown,
                 _,
@@ -631,6 +721,7 @@ impl Store {
                     self.dirty = true;
                 }
                 if p == Purpose::SaveSettings {
+                    self.ready_settings = false;
                     self.queue(Command::Settings {}, Purpose::Settings);
                 }
                 self.effects.push_back(Effect::Reply(id, p, reply));
@@ -745,6 +836,92 @@ mod tests {
         ));
         assert_eq!(link.next, None);
         assert!(!link.runtime.tun);
+    }
+
+    #[test]
+    fn active_route_edit_waits_for_stop_and_resumes_after_save() {
+        let mut store = Store::default();
+        store.link.apply(Runtime {
+            profile_id: Some(7),
+            route_id: Some(4),
+            system_proxy: true,
+            ..Default::default()
+        });
+        let command = Command::Exceptions {
+            route_ids: vec![4],
+            entries: vec!["domain:example.org".into()],
+            remove: false,
+        };
+        let token = store.pause_for_edit(command, Purpose::Mutate).unwrap();
+        assert!(matches!(
+            store.queue.pop_front().unwrap().0.command,
+            Command::Stop {}
+        ));
+        assert!(store.queue.is_empty());
+        store
+            .pending
+            .insert(token, (Purpose::Pause, Instant::now()));
+        store
+            .accept(Frame::Response {
+                id: token,
+                result: Reply::Status(Runtime::default()),
+            })
+            .unwrap();
+        let (request, purpose) = store.queue.pop_front().unwrap();
+        assert!(matches!(request.command, Command::Exceptions { .. }));
+        assert!(store.queue.is_empty());
+        store.pending.insert(request.id, (purpose, Instant::now()));
+        store
+            .accept(Frame::Response {
+                id: request.id,
+                result: Reply::Ok,
+            })
+            .unwrap();
+        assert!(
+            matches!(store.effects.pop_front(),Some(Effect::Reply(id,Purpose::Mutate,Reply::Ok)) if id==token)
+        );
+        assert!(
+            matches!(store.queue.pop_front().unwrap().0.command,Command::Validate{start} if start.profile_id==7&&start.route_id==Some(4)&&start.system_proxy)
+        );
+        assert_eq!(store.link.phase, Phase::Connecting);
+    }
+
+    #[test]
+    fn recovery_or_disconnect_clears_deferred_settings() {
+        for lost in [true, false] {
+            let mut store = Store::default();
+            store.link.apply(Runtime {
+                profile_id: Some(7),
+                ..Default::default()
+            });
+            let token = store
+                .pause_for_edit(
+                    Command::SetSettings {
+                        settings: Box::default(),
+                    },
+                    Purpose::SaveSettings,
+                )
+                .unwrap();
+            store.queue.clear();
+            if lost {
+                store.offline(Issue::Offline);
+            } else {
+                store
+                    .pending
+                    .insert(token, (Purpose::Pause, Instant::now()));
+                store
+                    .accept(Frame::Response {
+                        id: token,
+                        result: Reply::Status(Runtime {
+                            recovery_pending: true,
+                            ..Default::default()
+                        }),
+                    })
+                    .unwrap();
+                assert_eq!(store.issue, Some(Issue::Recovery));
+            }
+            assert!(!store.has_outgoing() && store.paused_edit.is_none() && store.resume.is_none());
+        }
     }
 
     #[test]
