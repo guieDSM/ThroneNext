@@ -96,6 +96,12 @@ impl Store {
             .execute("DELETE FROM group_refs WHERE owner=?", [id])
             .db()?;
         for target in g.front.iter().chain(&g.landing) {
+            if matches!(
+                self.get_profile(*target)?.1.kind,
+                Protocol::Chain | Protocol::Autoselector
+            ) {
+                return Err(Error::InvalidProfile);
+            }
             self.db
                 .execute("INSERT INTO group_refs VALUES(?,?)", [id, *target])
                 .db()?;
@@ -219,6 +225,16 @@ impl Store {
         let kind = p.kind.as_str();
         let (server, port) = endpoint(p).unzip();
         let id = if let Some(id) = id.filter(|_| !migrating) {
+            if p.kind != Protocol::Wireguard
+                && self
+                    .db
+                    .query_row("SELECT EXISTS(SELECT 1 FROM warp WHERE id=?)", [id], |r| {
+                        r.get::<_, bool>(0)
+                    })
+                    .db()?
+            {
+                return Err(Error::Conflict);
+            }
             require_row(
                 self.db
                     .prepare_cached(
@@ -279,7 +295,7 @@ impl Store {
             && self
                 .db
                 .query_row(
-                    "SELECT 1 FROM chain_refs WHERE target=? LIMIT 1",
+                    "SELECT 1 FROM chain_refs WHERE target=?1 UNION ALL SELECT 1 FROM group_refs WHERE target=?1 LIMIT 1",
                     [id],
                     |_| Ok(()),
                 )

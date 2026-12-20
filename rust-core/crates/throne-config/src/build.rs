@@ -86,6 +86,18 @@ pub fn compile(
         }
     }
     routing::normalize(&mut route)?;
+    if s.warp.is_none() {
+        // Bypass skips only the WireGuard wrapper. It must still use the
+        // selected proxy when there is no wrapper, including the final rule.
+        if route.default_outbound == Target::WARP {
+            route.default_outbound = Target::PROXY;
+        }
+        for rule in &mut route.rules {
+            if rule.outbound == Some(Target::WARP) {
+                rule.outbound = Some(Target::PROXY);
+            }
+        }
+    }
     if start.system_dns && (s.dns.listen_port != Some(53) || route.prevent_modifications) {
         return Err(Error::InvalidConfig);
     }
@@ -166,10 +178,6 @@ pub fn compile(
             return Err(Error::InvalidConfig);
         }
         b.hop(warp, p, "proxy", Some(proxy))?;
-    } else if route.default_outbound == Target::WARP
-        || route.rules.iter().any(|r| r.outbound == Some(Target::WARP))
-    {
-        return Err(Error::InvalidConfig);
     }
     for id in routing::references(&route) {
         b.add(id, &Target::Profile(id).tag(), false)?;

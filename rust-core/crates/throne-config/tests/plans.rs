@@ -437,6 +437,67 @@ fn check_in(variable: &str, binary: &str, cmd: &[&str], v: &Value) {
 }
 
 #[test]
+#[ignore = "requires THRONE_TEST_ENGINES and THRONE_TEST_FORK"]
+fn warp_wraps_the_selected_outbound_and_bypass_never_becomes_direct() {
+    let mut db = chain();
+    db.insert(
+        5,
+        json!({
+            "type":"wireguard","address":["172.16.0.2/32","fd00::2/128"],
+            "private_key":"AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=","mtu":1280,
+            "peers":[{"address":"192.0.2.1","port":2408,"reserved":[1,2,3],
+                "public_key":"AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=",
+                "allowed_ips":["0.0.0.0/0","::/0"],"persistent_keepalive_interval":10}]
+        }),
+    );
+    for warp in [None, Some(5)] {
+        let built = compile(
+            &db,
+            &mut Ports(15000),
+            &Settings {
+                warp,
+                ..Default::default()
+            },
+            &Start {
+                profile_id: 1,
+                ..Default::default()
+            },
+            &Route {
+                name: "Test".into(),
+                default_outbound: Target::WARP,
+                rules: vec![Rule {
+                    domain: vec!["test.example".into()],
+                    outbound: Some(Target::WARP),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let tag = if warp.is_some() {
+            "warp-bypass"
+        } else {
+            "proxy"
+        };
+        assert_eq!(built.sing["outbounds"][1]["tag"], tag);
+        assert_eq!(built.sing["route"]["final"], tag);
+        let rules = built.sing["route"]["rules"].as_array().unwrap();
+        assert!(
+            rules
+                .iter()
+                .any(|r| r["outbound"] == tag && r["domain"][0] == "test.example")
+        );
+        if warp.is_some() {
+            assert_eq!(built.sing["endpoints"][0]["detour"], tag);
+            assert_eq!(built.sing["endpoints"][0]["tag"], "proxy");
+        }
+        for variable in ["THRONE_TEST_FORK", "THRONE_TEST_ENGINES"] {
+            check_in(variable, "sing-box", &["check", "-c", "stdin"], &built.sing);
+        }
+    }
+}
+
+#[test]
 #[ignore = "requires THRONE_TEST_ENGINES with sing-box and Xray"]
 fn external_validation() {
     let mut db = chain();

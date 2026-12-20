@@ -276,6 +276,60 @@ fn legacy_dns_answers_and_time_sync_use_typed_settings() {
 }
 
 #[test]
+fn warp_uses_fresh_ids_and_keeps_secrets_in_a_wireguard_profile() {
+    let tmp = tempfile::tempdir().unwrap();
+    let source = tmp.path().join("throne.db");
+    fixture(&source, &tmp.path().join("stats.db"));
+    let src = Connection::open(&source).unwrap();
+    src.execute_batch(
+        r#"
+        UPDATE profiles SET id=78 WHERE id=5;
+        INSERT INTO settings VALUES ('enable_warp','true'),
+            ('warp_ifc_addrs','["172.16.0.2/32","fd00::2/128"]'),
+            ('warp_ep','[2001:db8::53]:2410'),('warp_reserved','["1","128","255"]'),
+            ('warp_private_key','AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE='),
+            ('warp_public_key','AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=');
+    "#,
+    )
+    .unwrap();
+    for enabled in [true, false] {
+        let db = Store::memory().unwrap();
+        let r = db.migrate(&source, None).unwrap();
+        assert_eq!((r.profiles, r.groups, r.settings), (4, 3, 8));
+        let (gid, p) = db.get_profile(79).unwrap();
+        assert_eq!(gid, 43);
+        assert_eq!(p.kind, Protocol::Wireguard);
+        assert!(!format!("{p:?}").contains("AQEBAQ"));
+        assert_eq!(db.settings().unwrap().warp, enabled.then_some(79));
+        assert_eq!(db.get_group(gid).unwrap().archived, !enabled);
+        let peer = &p.settings["peers"][0];
+        assert_eq!(peer["address"], "2001:db8::53");
+        assert_eq!(peer["port"], 2410);
+        assert_eq!(peer["reserved"], serde_json::json!([1, 128, 255]));
+        if enabled {
+            assert_eq!(
+                db.save_profile(Some(79), gid, db.get_profile(7).unwrap().1),
+                Err(Error::Conflict)
+            );
+            assert_eq!(db.get_profile(79).unwrap().1.kind, Protocol::Wireguard);
+        }
+        src.execute(
+            "UPDATE settings SET value='false' WHERE key='enable_warp'",
+            [],
+        )
+        .unwrap();
+    }
+    src.execute_batch(
+        "UPDATE settings SET value='true' WHERE key='enable_warp';
+        UPDATE settings SET value='[256]' WHERE key='warp_reserved';",
+    )
+    .unwrap();
+    let db = Store::memory().unwrap();
+    assert_eq!(db.migrate(&source, None), Err(Error::InvalidInput));
+    assert!(db.groups().unwrap().is_empty());
+}
+
+#[test]
 fn authentication_must_migrate_as_a_unit() {
     let tmp = tempfile::tempdir().unwrap();
     let source = tmp.path().join("throne.db");

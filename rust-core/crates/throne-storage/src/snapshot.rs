@@ -390,6 +390,7 @@ impl Store {
         }
         let unsafe_ref:bool=self.db.query_row("SELECT EXISTS(
             SELECT 1 FROM chain_refs c JOIN profiles p ON p.id=c.target WHERE p.kind IN ('chain','autoselector')
+            UNION ALL SELECT 1 FROM group_refs g JOIN profiles p ON p.id=g.target WHERE p.kind IN ('chain','autoselector')
             UNION ALL SELECT 1 FROM warp w JOIN profiles p ON p.id=w.id WHERE p.kind<>'wireguard')",[],|r|r.get(0)).db()?;
         if unsafe_ref {
             return Err(Error::Conflict);

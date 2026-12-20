@@ -145,42 +145,110 @@ impl Store {
             return Err(BAD);
         }
         let stats = stats.map(Source::open).transpose()?;
-        self.atomic(||{
-            let populated:bool=self.db.query_row("SELECT EXISTS(SELECT 1 FROM groups UNION ALL SELECT 1 FROM profiles
-                UNION ALL SELECT 1 FROM routes UNION ALL SELECT 1 FROM otp UNION ALL SELECT 1 FROM traffic
-                UNION ALL SELECT 1 FROM meta WHERE name<>'key_check' UNION ALL SELECT 1 FROM sqlite_sequence)",[],|r|r.get(0)).db()?;
-            if populated{return Err(Error::Conflict);}
-            let mut report=Migration::default();
-            self.migrate_catalogue(&input,&mut report)?;
-            self.migrate_routes(&input,&mut report)?;
-            if input.has("otp_profiles"){
-                input.rows("SELECT * FROM otp_profiles ORDER BY sort_order,id",None,4096,|row|{
-                    let oid=id(&row,"id")?;
-                    match convert::otp(&row).and_then(|e|self.put_otp(Some(oid),&e,true)){
-                        Ok(_)=>report.otp+=1,
-                        Err(Error::InvalidInput|Error::Unsupported)=>self.quarantine("otp",oid,&row,&mut report)?,
-                        Err(e)=>return Err(e),
+        self.atomic(|| {
+            let populated: bool = self.db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM groups UNION ALL SELECT 1 FROM profiles
+                    UNION ALL SELECT 1 FROM routes UNION ALL SELECT 1 FROM otp UNION ALL SELECT 1 FROM traffic
+                    UNION ALL SELECT 1 FROM meta WHERE name<>'key_check' UNION ALL SELECT 1 FROM sqlite_sequence)",
+                [], |r| r.get(0),
+            ).db()?;
+            if populated {
+                return Err(Error::Conflict);
+            }
+            let mut report = Migration::default();
+            self.migrate_catalogue(&input, &mut report)?;
+            self.migrate_routes(&input, &mut report)?;
+            if input.has("otp_profiles") {
+                input.rows("SELECT * FROM otp_profiles ORDER BY sort_order,id", None, 4096, |row| {
+                    let oid = id(&row, "id")?;
+                    match convert::otp(&row).and_then(|e| self.put_otp(Some(oid), &e, true)) {
+                        Ok(_) => report.otp += 1,
+                        Err(Error::InvalidInput | Error::Unsupported) => self.quarantine("otp", oid, &row, &mut report)?,
+                        Err(e) => return Err(e),
                     }
                     Ok(())
                 })?;
             }
+            self.reserve_legacy_ids(&input)?;
             self.migrate_settings(&input, &mut report)?;
-            if input.has("entity_ids"){
-                input.rows("SELECT * FROM entity_ids",None,1,|row|{
-                    for (table,column) in [("groups","group_last_id"),("profiles","profile_last_id"),("routes","route_profile_last_id"),("otp","otp_profile_last_id")]{
-                        let high=positive(&row,column);
-                        if high>i64::from(i32::MAX){return Err(BAD);}
-                        if self.db.execute("UPDATE sqlite_sequence SET seq=max(seq,?) WHERE name=?",params![high,table]).db()?==0{
-                            self.db.execute("INSERT INTO sqlite_sequence(name,seq) VALUES(?,?)",params![table,high]).db()?;
-                        }
-                    }
-                    Ok(())
-                })?;
+            if let Some(stats) = stats {
+                self.migrate_stats(&stats, &mut report)?;
             }
-            if let Some(stats)=stats{self.migrate_stats(&stats,&mut report)?;}
-            self.db.execute("INSERT INTO meta VALUES('migration',?)",[self.vault.seal("migration",0,&report)?]).db()?;
+            self.db.execute(
+                "INSERT INTO meta VALUES('migration',?)",
+                [self.vault.seal("migration", 0, &report)?],
+            ).db()?;
             Ok(report)
         })
+    }
+
+    // Reserve IDs even for quarantined records. entity_ids may be missing
+    // or out of date. New WARP entries must never reuse these IDs.
+    fn reserve_legacy_ids(&self, input: &Source) -> Result<()> {
+        let mut counters = Value::Null;
+        if input.has("entity_ids") {
+            input.rows("SELECT * FROM entity_ids", None, 1, |row| {
+                counters = row;
+                Ok(())
+            })?;
+        }
+        for (src, dest, column, sql) in [
+            (
+                "groups",
+                "groups",
+                "group_last_id",
+                "SELECT max(id) FROM groups",
+            ),
+            (
+                "profiles",
+                "profiles",
+                "profile_last_id",
+                "SELECT max(id) FROM profiles",
+            ),
+            (
+                "route_profiles",
+                "routes",
+                "route_profile_last_id",
+                "SELECT max(id) FROM route_profiles",
+            ),
+            (
+                "otp_profiles",
+                "otp",
+                "otp_profile_last_id",
+                "SELECT max(id) FROM otp_profiles",
+            ),
+        ] {
+            let mut high = positive(&counters, column);
+            if input.has(src) {
+                let last: Option<i64> = input.db.query_row(sql, [], |r| r.get(0)).db()?;
+                high = high.max(last.unwrap_or_default());
+            }
+            self.reserve_ids(dest, high)?;
+        }
+        Ok(())
+    }
+
+    fn reserve_ids(&self, table: &str, high: i64) -> Result<()> {
+        if !(0..=i64::from(i32::MAX)).contains(&high) {
+            return Err(BAD);
+        }
+        if self
+            .db
+            .execute(
+                "UPDATE sqlite_sequence SET seq=max(seq,?) WHERE name=?",
+                params![high, table],
+            )
+            .db()?
+            == 0
+        {
+            self.db
+                .execute(
+                    "INSERT INTO sqlite_sequence(name,seq) VALUES(?,?)",
+                    params![table, high],
+                )
+                .db()?;
+        }
+        Ok(())
     }
 
     fn migrate_settings(&self, input: &Source, report: &mut Migration) -> Result<()> {
@@ -206,7 +274,20 @@ impl Store {
             )?;
         }
         let count = values.len();
-        self.put_settings(&convert::settings(&mut values)?)?;
+        let mut settings = convert::settings(&mut values)?;
+        if let Some((mut profile, enabled)) = convert::warp(&mut values)? {
+            let group = Group {
+                name: "WARP".into(),
+                archived: !enabled,
+                ..Group::default()
+            };
+            let gid = self.put_group(None, &group, true)?;
+            let pid = self.put_profile(None, gid, &mut profile, true)?;
+            settings.warp = enabled.then_some(pid);
+            report.groups += 1;
+            report.profiles += 1;
+        }
+        self.put_settings(&settings)?;
         report.settings = (count - values.len()) as u32;
         if !values.is_empty() {
             self.archive("settings", 0, &Value::Object(values))?;

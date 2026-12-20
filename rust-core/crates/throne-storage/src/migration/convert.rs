@@ -238,6 +238,62 @@ fn take_string(values: &mut Map<String, Value>, key: &str, default: &str) -> Res
     }
 }
 
+/// A legacy WARP account is already provisioned. Import it as a regular
+/// userspace WireGuard endpoint without contacting an enrollment service.
+pub(super) fn warp(values: &mut Map<String, Value>) -> Result<Option<(Profile, bool)>> {
+    let enabled = take_flag(values, "enable_warp")?;
+    let field = |k: &str| values.get(k).and_then(Value::as_str).unwrap_or_default();
+    let parse = || -> Result<Profile> {
+        let ep = text(field("warp_ep"), 320)?;
+        let (address, port) = if let Ok(socket) = ep.parse::<std::net::SocketAddr>() {
+            (host(&socket.ip().to_string())?, socket.port())
+        } else if ep.parse::<std::net::Ipv6Addr>().is_ok() || ep.ends_with(']') {
+            (host(ep)?, 2408)
+        } else if let Some((name, port)) = ep.rsplit_once(':') {
+            (host(name)?, port.parse::<u16>().map_err(|_| BAD)?)
+        } else {
+            (host(ep)?, 2408)
+        };
+        let addresses = strict_json(field("warp_ifc_addrs").as_bytes(), 4096)?;
+        let mut peer = json!({
+            "address": address, "port": port, "public_key": field("warp_public_key"),
+            "allowed_ips": ["0.0.0.0/0", "::/0"], "persistent_keepalive_interval": 10
+        });
+        let reserved = field("warp_reserved");
+        if !reserved.is_empty() {
+            let list = strict_json(reserved.as_bytes(), 128)?;
+            let list = list.as_array().ok_or(BAD)?;
+            if !list.is_empty() {
+                let octets = list
+                    .iter()
+                    .map(|v| v.as_str().ok_or(BAD)?.parse::<u8>().map_err(|_| BAD))
+                    .collect::<Result<Vec<_>>>()?;
+                peer["reserved"] = json!(octets);
+            }
+        }
+        throne_config::from_value(json!({
+            "type": "wireguard", "tag": "WARP", "private_key": field("warp_private_key"),
+            "address": addresses, "mtu": 1280, "peers": [peer]
+        }))
+    };
+    let profile = match parse() {
+        Ok(p) => p,
+        // Disabled, incomplete accounts remain in the encrypted archive.
+        Err(_) if !enabled => return Ok(None),
+        Err(_) => return Err(BAD),
+    };
+    for key in [
+        "warp_private_key",
+        "warp_public_key",
+        "warp_ep",
+        "warp_ifc_addrs",
+        "warp_reserved",
+    ] {
+        values.remove(key);
+    }
+    Ok(Some((profile, enabled)))
+}
+
 fn network_services(values: &mut Map<String, Value>, s: &mut Settings) -> Result<()> {
     let dns = &mut s.dns;
     let strategy = match dns.final_server {
