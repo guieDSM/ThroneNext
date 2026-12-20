@@ -40,8 +40,10 @@ use eframe::egui::{
 use egui_phosphor::regular as icon;
 use navigation::Page;
 use std::{
+    cell::Cell,
     collections::BTreeSet,
     path::PathBuf,
+    rc::Rc,
     time::{Duration, Instant},
 };
 
@@ -67,11 +69,14 @@ pub fn run() -> eframe::Result {
         dithering: false,
         ..Default::default()
     };
-    eframe::run_native(
-        "ThroneNext",
-        native,
-        Box::new(move |cc| Ok(Box::new(App::new(&cc.egui_ctx, options)))),
-    )
+    let hidden = Rc::new(Cell::new(false));
+    let visibility = hidden.clone();
+    let create: eframe::AppCreator<'_> =
+        Box::new(move |cc| Ok(Box::new(App::new(&cc.egui_ctx, options, visibility))));
+    #[cfg(windows)]
+    return platform::event_loop::run(native, create, hidden);
+    #[cfg(not(windows))]
+    eframe::run_native("ThroneNext", native, create)
 }
 
 struct App {
@@ -92,7 +97,7 @@ struct App {
     dialog_issue: Option<Issue>,
     waiting: Option<u64>,
     notice: Option<(String, Instant)>,
-    hidden: bool,
+    hidden: Rc<Cell<bool>>,
     exiting: bool,
     next_tick: Instant,
     log: Journal,
@@ -107,7 +112,7 @@ struct App {
 }
 
 impl App {
-    fn new(ctx: &Context, options: Options) -> Self {
+    fn new(ctx: &Context, options: Options, hidden: Rc<Cell<bool>>) -> Self {
         let mut prefs_path = options.file();
         let mut store = Store::default();
         let mut prefs = Preferences::load(prefs_path.as_deref()).unwrap_or_else(|issue| {
@@ -167,7 +172,7 @@ impl App {
             dialog_issue: None,
             waiting: None,
             notice: None,
-            hidden: false,
+            hidden,
             exiting: false,
             next_tick: Instant::now(),
             preview: options.preview.map(preview::Preview::new),
@@ -250,7 +255,7 @@ impl App {
         }
     }
     fn show_window(&mut self, ctx: &Context) {
-        self.hidden = false;
+        self.hidden.set(false);
         ctx.send_viewport_cmd(Window::Visible(true));
         ctx.send_viewport_cmd(Window::Minimized(false));
         ctx.send_viewport_cmd(Window::Focus);
@@ -421,7 +426,7 @@ impl App {
             self.client = None;
             self.waiting = None;
             self.pause_question = None;
-            if self.hidden {
+            if self.hidden.get() {
                 self.show_window(ctx);
             }
         }
@@ -571,7 +576,7 @@ impl App {
         }
     }
     fn observe(&mut self, ctx: &Context) {
-        if self.hidden
+        if self.hidden.get()
             || ctx.input(|i| i.viewport().minimized == Some(true))
             || self.store.link.phase != Phase::Online
         {
@@ -623,7 +628,7 @@ impl eframe::App for App {
                 && self.shell.available()
                 && self.store.link.phase != Phase::Closing
             {
-                self.hidden = true;
+                self.hidden.set(true);
                 ctx.send_viewport_cmd(Window::Visible(false));
             } else {
                 self.close(ctx);
@@ -637,13 +642,13 @@ impl eframe::App for App {
             return;
         }
         self.file_events(ctx);
-        if self.hidden {
+        if self.hidden.get() {
             self.mask_secrets();
         }
         self.sync_shell(ctx);
         self.observe(ctx);
         self.clipboard.tick(ctx);
-        if !self.hidden {
+        if !self.hidden.get() {
             self.shortcuts(ctx);
             self.window(ctx);
             self.modal(ctx);

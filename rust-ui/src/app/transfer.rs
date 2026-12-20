@@ -79,7 +79,7 @@ impl App {
                 _ => {}
             }
         }
-        if self.dialog.is_none() && !self.hidden {
+        if self.dialog.is_none() && !self.hidden.get() {
             let path = ctx.input(|i| i.raw.dropped_files.first().and_then(|f| f.path.clone()));
             if let Some(path) = path {
                 let dest = if self.page == Page::Routes {

@@ -64,6 +64,9 @@ pub struct MenuState {
 pub use desktop::Shell;
 
 #[cfg(windows)]
+pub(crate) mod event_loop;
+
+#[cfg(windows)]
 mod desktop {
     use super::*;
     use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState, hotkey::HotKey};
