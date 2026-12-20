@@ -156,10 +156,16 @@ pub(crate) fn check_private(path: &Path, dir: bool) -> Result<()> {
     })
 }
 
-pub(crate) fn commit_file(temp: &Path, final_path: &Path) -> Result<()> {
+pub(crate) fn commit_file(temp: &Path, final_path: &Path, replace: bool) -> Result<()> {
     let (src, dst) = (path_wide(temp), path_wide(final_path));
+    let flags = MOVEFILE_WRITE_THROUGH
+        | if replace {
+            MOVEFILE_REPLACE_EXISTING
+        } else {
+            0
+        };
     // SAFETY: Both names are NUL-terminated paths inside the locked directory.
-    if unsafe { MoveFileExW(src.as_ptr(), dst.as_ptr(), MOVEFILE_WRITE_THROUGH) } == 0 {
+    if unsafe { MoveFileExW(src.as_ptr(), dst.as_ptr(), flags) } == 0 {
         return Err(Error::Io);
     }
     Ok(())

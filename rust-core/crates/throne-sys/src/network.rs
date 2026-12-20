@@ -73,8 +73,9 @@ fn restore(dir: &StateDir, api: &impl Backend) -> Result<Recovery> {
         return Err(Error::RecoveryRequired);
     }
     let mut report = Recovery::default();
-    let mut unresolved = false;
-    for edit in changes.iter().rev() {
+    let count = changes.len();
+    let mut unresolved = Vec::new();
+    for edit in changes.into_iter().rev() {
         match api.read(&edit.applied) {
             Ok(value) if value == edit.before => (),
             Ok(value) if value == edit.applied => {
@@ -83,21 +84,32 @@ fn restore(dir: &StateDir, api: &impl Backend) -> Result<Recovery> {
                 {
                     report.restored += 1;
                 } else {
-                    unresolved = true;
+                    unresolved.push(edit);
                 }
             }
             Ok(_) => report.preserved += 1,
-            Err(_) => unresolved = true,
+            Err(_) => unresolved.push(edit),
         }
     }
     if report.restored != 0 {
         api.notify();
     }
-    if unresolved {
+    if !unresolved.is_empty() {
+        if unresolved.len() != count {
+            // A later retry must never claim a setting already restored or
+            // released to its new owner by this pass.
+            unresolved.reverse();
+            save(dir, &unresolved, true).map_err(|_| Error::RecoveryRequired)?;
+        }
         return Err(Error::RecoveryRequired);
     }
     dir.clear_journal()?;
     Ok(report)
+}
+
+fn save(dir: &StateDir, edits: &[Edit], replace: bool) -> Result<()> {
+    let bytes = dir.vault().seal("system-network", 0, edits)?;
+    dir.save_journal(&bytes, replace)
 }
 
 fn commit(dir: &StateDir, api: &impl Backend, changes: &[Edit]) -> Result<()> {
@@ -107,11 +119,17 @@ fn commit(dir: &StateDir, api: &impl Backend, changes: &[Edit]) -> Result<()> {
     if changes.len() > 256 {
         return Err(Error::LimitExceeded);
     }
-    dir.save_journal(&dir.vault().seal("system-network", 0, changes)?)?;
-    let result = changes.iter().try_for_each(|edit| {
+    if dir.pending()? {
+        return Err(Error::RecoveryRequired);
+    }
+    let result = changes.iter().enumerate().try_for_each(|(index, edit)| {
         if api.read(&edit.before)? != edit.before {
             return Err(Error::Conflict);
         }
+        // Record only the prefix for which writes are about to be attempted.
+        // Another application may already have set a later adapter to exactly
+        // our intended value. Rolling back the full plan would erase that edit.
+        save(dir, &changes[..=index], index != 0)?;
         api.write(&edit.applied)?;
         if api.read(&edit.applied)? != edit.applied {
             return Err(Error::Unavailable);
@@ -313,6 +331,24 @@ mod tests {
     }
 
     #[test]
+    fn interrupted_commit_recovers_the_durable_prefix_after_reopen() {
+        let temp = tempfile::tempdir().unwrap();
+        let (api, changes) = setup(temp.path());
+        save(&api.dir, &changes[..1], false).unwrap();
+        api.write(&changes[0].applied).unwrap();
+        // Only the LAN write was staged. RAS has the same endpoint independently.
+        let mut values = api.values.into_inner();
+        values.insert("ras".into(), changes[1].applied.clone());
+        drop(api.dir);
+        let (after, _) = setup(temp.path());
+        after.values.replace(values);
+        assert_eq!(restore(&after.dir, &after).unwrap().restored, 1);
+        assert!(after.read(&changes[0].before).unwrap() == changes[0].before);
+        assert!(after.read(&changes[1].before).unwrap() == changes[1].applied);
+        assert!(!after.dir.pending().unwrap());
+    }
+
+    #[test]
     fn failed_second_write_restores_first() {
         let temp = tempfile::tempdir().unwrap();
         let (api, changes) = setup(temp.path());
@@ -321,6 +357,37 @@ mod tests {
         assert!(api.read(&changes[0].before).unwrap() == changes[0].before);
         assert!(!api.dir.pending().unwrap());
     }
+    #[test]
+    fn changed_before_apply_is_never_claimed_during_rollback() {
+        for index in 0..=1 {
+            let temp = tempfile::tempdir().unwrap();
+            let (api, changes) = setup(temp.path());
+            let key = ["", "ras"][index];
+            api.values
+                .borrow_mut()
+                .insert(key.into(), changes[index].applied.clone());
+            assert_eq!(commit(&api.dir, &api, &changes), Err(Error::Conflict));
+            assert_eq!(api.count.get(), index * 2);
+            assert!(api.read(&changes[index].applied).unwrap() == changes[index].applied);
+            assert!(!api.dir.pending().unwrap());
+        }
+    }
+
+    #[test]
+    fn retry_does_not_overwrite_released_adapter() {
+        let temp = tempfile::tempdir().unwrap();
+        let (api, changes) = setup(temp.path());
+        commit(&api.dir, &api, &changes).unwrap();
+        api.fail.set(Some(4));
+        assert_eq!(restore(&api.dir, &api), Err(Error::RecoveryRequired));
+        assert!(api.read(&changes[1].before).unwrap() == changes[1].before);
+        api.values
+            .borrow_mut()
+            .insert("ras".into(), changes[1].applied.clone());
+        assert_eq!(restore(&api.dir, &api).unwrap().restored, 1);
+        assert!(api.read(&changes[1].applied).unwrap() == changes[1].applied);
+    }
+
     #[test]
     fn stale_journal_preserves_external_edits_and_retries() {
         let temp = tempfile::tempdir().unwrap();
@@ -343,7 +410,7 @@ mod tests {
             restore(&api.dir, &api).unwrap(),
             Recovery {
                 restored: 1,
-                preserved: 1
+                preserved: 0
             }
         );
         assert!(api.read(&changes[1].before).unwrap() == setting("ras", "admin"));
@@ -353,7 +420,7 @@ mod tests {
     fn corrupted_journal_is_retained_without_writes() {
         let temp = tempfile::tempdir().unwrap();
         let (api, _) = setup(temp.path());
-        api.dir.save_journal(b"bad").unwrap();
+        api.dir.save_journal(b"bad", false).unwrap();
         assert_eq!(restore(&api.dir, &api), Err(Error::RecoveryRequired));
         assert!(api.dir.pending().unwrap());
         assert_eq!(api.count.get(), 0);

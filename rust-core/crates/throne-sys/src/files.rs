@@ -206,10 +206,17 @@ fn read_file(path: &Path, max: usize) -> Result<Zeroizing<Vec<u8>>> {
 }
 
 fn persist(root: &Path, name: &str, bytes: &[u8]) -> Result<()> {
+    write_atomic(root, name, bytes, false)
+}
+
+fn write_atomic(root: &Path, name: &str, bytes: &[u8], replace: bool) -> Result<()> {
     let temp = root.join(format!("{name}.new"));
     let final_path = root.join(name);
-    if regular(&final_path)? {
+    if regular(&final_path)? != replace {
         return Err(Error::Conflict);
+    }
+    if replace {
+        os::check_private(&final_path, false)?;
     }
     if regular(&temp)? {
         os::check_private(&temp, false)?;
@@ -220,7 +227,7 @@ fn persist(root: &Path, name: &str, bytes: &[u8]) -> Result<()> {
         .and_then(|_| file.sync_all())
         .map_err(|_| Error::Io)?;
     drop(file);
-    os::commit_file(&temp, &final_path)
+    os::commit_file(&temp, &final_path, replace)
 }
 
 impl StateDir {
@@ -376,11 +383,11 @@ impl StateDir {
     pub(crate) fn journal(&self) -> Result<Zeroizing<Vec<u8>>> {
         read_file(&self.0.root.join(JOURNAL), 1024 * 1024)
     }
-    pub(crate) fn save_journal(&self, bytes: &[u8]) -> Result<()> {
+    pub(crate) fn save_journal(&self, bytes: &[u8], replace: bool) -> Result<()> {
         if bytes.len() > 1024 * 1024 {
             return Err(Error::LimitExceeded);
         }
-        persist(&self.0.root, JOURNAL, bytes)
+        write_atomic(&self.0.root, JOURNAL, bytes, replace)
     }
     pub(crate) fn clear_journal(&self) -> Result<()> {
         let path = self.0.root.join(JOURNAL);

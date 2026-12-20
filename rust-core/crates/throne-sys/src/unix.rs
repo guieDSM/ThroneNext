@@ -30,7 +30,7 @@ pub(crate) fn check_private(path: &Path, dir: bool) -> Result<()> {
     }
     Ok(())
 }
-pub(crate) fn commit_file(temp: &Path, final_path: &Path) -> Result<()> {
+pub(crate) fn commit_file(temp: &Path, final_path: &Path, _replace: bool) -> Result<()> {
     fs::rename(temp, final_path).map_err(|_| Error::Io)?;
     File::open(temp.parent().ok_or(DENY)?)
         .and_then(|f| f.sync_all())
