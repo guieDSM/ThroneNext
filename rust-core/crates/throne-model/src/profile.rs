@@ -519,6 +519,26 @@ pub struct Ntp {
 
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct CustomFragment {
+    pub size_bytes: [u16; 2],
+    pub sleep_ms: [u16; 2],
+}
+
+/// Defaults for sing-box outbounds with TLS enabled. An explicit per-profile
+/// boolean, including false, always wins over the matching default.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TlsDefaults {
+    pub fingerprint: Option<String>,
+    pub fragment: bool,
+    pub custom_fragment: Option<CustomFragment>,
+    pub mixedcase_sni: bool,
+}
+
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
     pub mixed_enabled: bool,
@@ -528,6 +548,7 @@ pub struct Settings {
     pub dns: Dns,
     pub ntp: Option<Ntp>,
     pub mozilla_certs: bool,
+    pub tls: TlsDefaults,
     /// Optional SRS file for the built-in advertising filter.
     pub adblock: Option<String>,
     pub tun: Tun,
@@ -551,6 +572,7 @@ impl Default for Settings {
             dns: Dns::default(),
             ntp: None,
             mozilla_certs: false,
+            tls: TlsDefaults::default(),
             adblock: None,
             tun: Tun::default(),
             stats: true,

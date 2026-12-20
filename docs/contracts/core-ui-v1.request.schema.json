@@ -1450,6 +1450,38 @@
         }
       ]
     },
+    "CustomFragment": {
+      "type": "object",
+      "properties": {
+        "size_bytes": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0
+          },
+          "maxItems": 2,
+          "minItems": 2
+        },
+        "sleep_ms": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0
+          },
+          "maxItems": 2,
+          "minItems": 2
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "size_bytes",
+        "sleep_ms"
+      ]
+    },
     "Dns": {
       "type": "object",
       "properties": {
@@ -2433,6 +2465,15 @@
           "type": "string",
           "default": "https://www.gstatic.com/generate_204"
         },
+        "tls": {
+          "$ref": "#/$defs/TlsDefaults",
+          "default": {
+            "custom_fragment": null,
+            "fingerprint": null,
+            "fragment": false,
+            "mixedcase_sni": false
+          }
+        },
         "tun": {
           "$ref": "#/$defs/Tun",
           "default": {
@@ -2546,6 +2587,39 @@
         "upload",
         "exit_ip"
       ]
+    },
+    "TlsDefaults": {
+      "description": "Defaults for sing-box outbounds with TLS enabled. An explicit per-profile\nboolean, including false, always wins over the matching default.",
+      "type": "object",
+      "properties": {
+        "custom_fragment": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CustomFragment"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "fingerprint": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "fragment": {
+          "type": "boolean",
+          "default": false
+        },
+        "mixedcase_sni": {
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "additionalProperties": false
     },
     "Topic": {
       "type": "string",

@@ -276,6 +276,38 @@ fn legacy_dns_answers_and_time_sync_use_typed_settings() {
 }
 
 #[test]
+fn import_global_tls_settings_and_keep_profile_exceptions() {
+    let tmp = tempfile::tempdir().unwrap();
+    let source = tmp.path().join("throne.db");
+    fixture(&source, &tmp.path().join("stats.db"));
+    Connection::open(&source).unwrap().execute_batch(r#"
+        INSERT INTO settings VALUES ('tls_tricks_default_on','true'),('fragment_default_on','true'),
+            ('utlsFingerprint','chrome'),('fragment_implementation','custom'),
+            ('fragment_size','8-90'),('fragment_sleep','3-6');
+        UPDATE profiles SET outbound_json='{"type":"http","server":"example.org","server_port":443,
+            "bind_interface":"Wi-Fi","tls":{"enabled":true,"fragment":false,"tls_tricks":{"mixedcase_sni":false}}}' WHERE id=6;
+    "#).unwrap();
+    let db = Store::memory().unwrap();
+    assert_eq!(db.migrate(&source, None).unwrap().settings, 8);
+    let s = db.settings().unwrap();
+    assert_eq!(
+        s.tls,
+        TlsDefaults {
+            fragment: true,
+            mixedcase_sni: true,
+            fingerprint: Some("chrome".into()),
+            custom_fragment: Some(CustomFragment {
+                size_bytes: [8, 90],
+                sleep_ms: [3, 6]
+            })
+        }
+    );
+    let p = db.get_profile(6).unwrap().1;
+    assert_eq!(p.settings["tls"]["tls_tricks"]["mixedcase_sni"], false);
+    assert_eq!(p.settings["bind_interface"], "Wi-Fi");
+}
+
+#[test]
 fn warp_uses_fresh_ids_and_keeps_secrets_in_a_wireguard_profile() {
     let tmp = tempfile::tempdir().unwrap();
     let source = tmp.path().join("throne.db");

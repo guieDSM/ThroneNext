@@ -437,6 +437,76 @@ fn check_in(variable: &str, binary: &str, cmd: &[&str], v: &Value) {
 }
 
 #[test]
+#[ignore = "requires THRONE_TEST_FORK"]
+fn fork_tls_defaults_yield_to_local_flags_and_preserve_the_stored_profile() {
+    let mut db = TestStore::default();
+    db.insert(
+        1,
+        json!({"type":"trojan","server":"test.example","server_port":443,
+        "password":"fixture","tcp_fast_open":true,"tls":{"enabled":true}}),
+    );
+    db.insert(
+        2,
+        json!({"type":"trojan","server":"test.example","server_port":443,
+        "password":"fixture","tcp_fast_open":true,
+        "tls":{"enabled":true,"fragment":false,"tls_tricks":{"mixedcase_sni":false},
+            "utls":{"enabled":true,"fingerprint":"firefox"}}}),
+    );
+    let mut s = Settings {
+        tls: TlsDefaults {
+            fragment: true,
+            mixedcase_sni: true,
+            fingerprint: Some("chrome".into()),
+            custom_fragment: Some(CustomFragment {
+                size_bytes: [10, 100],
+                sleep_ms: [2, 5],
+            }),
+        },
+        ..Default::default()
+    };
+    let build = |id, s: &Settings| {
+        compile(
+            &db,
+            &mut Ports(17000),
+            s,
+            &Start {
+                profile_id: id,
+                ..Default::default()
+            },
+            &Route {
+                name: "Default".into(),
+                ..Default::default()
+            },
+        )
+    };
+    for id in [1, 2] {
+        let config = build(id, &s).unwrap().sing;
+        let node = &config["outbounds"][1];
+        assert!(node["tls"].get("fragment").is_none());
+        if id == 1 {
+            assert_eq!(node["tls_fragment"]["size"], "10-100");
+            assert_eq!(node["tls"]["tls_tricks"]["mixedcase_sni"], true);
+            assert_eq!(node["tls"]["utls"]["fingerprint"], "chrome");
+            assert!(node.get("tcp_fast_open").is_none());
+            assert_eq!(db.profiles[&id].settings["tcp_fast_open"], true);
+        } else {
+            assert!(node.get("tls_fragment").is_none());
+            assert!(node["tls"].get("tls_tricks").is_none());
+            assert_eq!(node["tls"]["utls"]["fingerprint"], "firefox");
+            assert_eq!(node["tcp_fast_open"], true);
+        }
+        check_in(
+            "THRONE_TEST_FORK",
+            "sing-box",
+            &["check", "-c", "stdin"],
+            &config,
+        );
+    }
+    s.tls.custom_fragment.as_mut().unwrap().size_bytes = [100, 10];
+    assert!(matches!(build(1, &s), Err(Error::InvalidConfig)));
+}
+
+#[test]
 #[ignore = "requires THRONE_TEST_ENGINES and THRONE_TEST_FORK"]
 fn warp_wraps_the_selected_outbound_and_bypass_never_becomes_direct() {
     let mut db = chain();

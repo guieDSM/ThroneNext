@@ -375,6 +375,27 @@ fn network_services(values: &mut Map<String, Value>, s: &mut Settings) -> Result
     Ok(())
 }
 
+fn fragments(values: &mut Map<String, Value>, s: &mut Settings) -> Result<()> {
+    let range = |input: &str, default: [u16; 2]| -> Result<[u16; 2]> {
+        if input.is_empty() {
+            return Ok(default);
+        }
+        let (lo, hi) = input.split_once('-').ok_or(BAD)?;
+        Ok([lo.parse().map_err(|_| BAD)?, hi.parse().map_err(|_| BAD)?])
+    };
+    match take_string(values, "fragment_implementation", "built-in")?.as_str() {
+        "custom" => {
+            s.tls.custom_fragment = Some(CustomFragment {
+                size_bytes: range(&take_string(values, "fragment_size", "")?, [10, 100])?,
+                sleep_ms: range(&take_string(values, "fragment_sleep", "")?, [2, 5])?,
+            });
+        }
+        "built-in" | "" => (),
+        _ => return Err(BAD),
+    }
+    Ok(())
+}
+
 fn resolver(value: &str) -> String {
     // Match DnsAddressPolicy.hpp for older databases that stored an IP as DoT SNI.
     if let Ok(mut url) = url::Url::parse(value)
@@ -426,6 +447,7 @@ pub(super) fn settings(values: &mut Map<String, Value>) -> Result<Settings> {
         });
     }
     network_services(values, &mut s)?;
+    fragments(values, &mut s)?;
     throne_config::validate_settings(&s)?;
     Ok(s)
 }
@@ -464,6 +486,9 @@ fn setting(s: &mut Settings, k: &str, v: &str) -> Result<()> {
         "dns_disable_expire" => s.dns.disable_expire = flag()?,
         "enable_dns_routing" => s.dns.route_rules = flag()?,
         "adblock_enable" => s.adblock = flag()?.then(|| "throne-adblocksingbox.srs".into()),
+        "tls_tricks_default_on" => s.tls.mixedcase_sni = flag()?,
+        "fragment_default_on" => s.tls.fragment = flag()?,
+        "utlsFingerprint" => s.tls.fingerprint = (!v.is_empty()).then(|| v.into()),
         "use_mozilla_certs" => s.mozilla_certs = flag()?,
         _ => return Err(Error::Unsupported),
     }

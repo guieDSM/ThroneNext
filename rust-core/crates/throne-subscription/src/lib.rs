@@ -66,6 +66,12 @@ fn check_remote(v: &Value) -> Result<()> {
     match v {
         Value::Object(m) => {
             for (key, value) in m {
+                if matches!(
+                    key.as_str(),
+                    "bind_interface" | "inet4_bind_address" | "inet6_bind_address" | "reuse_addr"
+                ) {
+                    return Err(Error::Unsupported);
+                }
                 if matches!(key.as_str(), "server" | "address")
                     && let Some(addr) = value.as_str()
                 {

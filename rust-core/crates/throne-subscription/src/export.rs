@@ -57,7 +57,7 @@ impl Params {
     fn dial(&mut self, v: &Value) {
         self.fields(
             v,
-            "connect_timeout tcp_fast_open tcp_multi_path udp_fragment",
+            "connect_timeout tcp_fast_open tcp_multi_path udp_fragment reuse_addr bind_interface inet4_bind_address inet6_bind_address",
         );
         let mux = &v["multiplex"];
         if mux["enabled"] == true {
@@ -90,6 +90,7 @@ impl Params {
         self.put("sni", &tls["server_name"]);
         self.put("fp", &tls["utls"]["fingerprint"]);
         self.put("disable_sni", &tls["disable_sni"]);
+        self.put("tls_tricks", &tls["tls_tricks"]["mixedcase_sni"]);
         self.list("alpn", &tls["alpn"], ",");
         for k in [
             "fragment",
@@ -109,6 +110,7 @@ impl Params {
         }
         if tls["ech"]["enabled"] == true {
             self.pair("ech_enabled", "true");
+            self.put("ech_server_name", &tls["ech"]["query_server_name"]);
             self.list("ech_config", &tls["ech"]["config"], ",");
         }
     }

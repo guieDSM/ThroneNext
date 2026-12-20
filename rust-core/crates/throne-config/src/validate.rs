@@ -52,7 +52,7 @@ pub fn endpoint(p: &Profile) -> Option<(&str, u16)> {
 fn tls(v: &Value) -> Result<()> {
     object(
         v,
-        "enabled disable_sni server_name insecure alpn min_version max_version cipher_suites curve_preferences certificate certificate_public_key_sha256 client_certificate client_key fragment fragment_fallback_delay record_fragment utls reality ech",
+        "enabled disable_sni server_name insecure alpn min_version max_version cipher_suites curve_preferences certificate certificate_public_key_sha256 client_certificate client_key fragment fragment_fallback_delay record_fragment utls reality ech tls_tricks",
     )?;
     optional_fields(
         v,
@@ -63,6 +63,12 @@ fn tls(v: &Value) -> Result<()> {
         return Err(BAD);
     }
     optional_fields(v, "fragment_fallback_delay", duration)?;
+    if let Some(tricks) = v.get("tls_tricks") {
+        object(tricks, "mixedcase_sni")?;
+        if !tricks["mixedcase_sni"].is_boolean() {
+            return Err(BAD);
+        }
+    }
     if v["min_version"] == "1.3" && v["max_version"] == "1.2"
         || v.get("client_certificate").is_some() != v.get("client_key").is_some()
         || v.get("certificate_public_key_sha256").is_some_and(|x| {
@@ -87,7 +93,9 @@ fn tls(v: &Value) -> Result<()> {
     if let Some(u) = v.get("utls") {
         object(u, "enabled fingerprint")?;
         optional_fields(u, "enabled", Value::is_boolean)?;
-        string(u, "fingerprint")?;
+        if !fingerprint(string(u, "fingerprint")?) {
+            return Err(BAD);
+        }
     }
     if let Some(r) = v.get("reality") {
         object(r, "enabled public_key short_id")?;
@@ -103,12 +111,26 @@ fn tls(v: &Value) -> Result<()> {
         }
     }
     if let Some(e) = v.get("ech") {
-        object(e, "enabled config")?;
-        if e["enabled"] != true || !strings(&e["config"]) {
+        object(e, "enabled config query_server_name")?;
+        if e["enabled"] != true
+            || e.get("config")
+                .is_some_and(|a| !strings(a) || a.as_array().is_none_or(Vec::is_empty))
+        {
             return Err(BAD);
+        }
+        if let Some(name) = e.get("query_server_name") {
+            domain(name.as_str().ok_or(BAD)?)?;
         }
     }
     Ok(())
+}
+
+pub(crate) fn fingerprint(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && name
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
 }
 
 fn transport(v: &Value) -> Result<()> {
@@ -330,7 +352,7 @@ fn sing(kind: Protocol, v: &Value) -> Result<()> {
         }
         _ => return Err(BAD),
     };
-    const COMMON: &str = "type server server_port network tcp_fast_open tcp_multi_path udp_fragment connect_timeout tcp_keep_alive tcp_keep_alive_interval";
+    const COMMON: &str = "type server server_port network tcp_fast_open tcp_multi_path udp_fragment connect_timeout tcp_keep_alive tcp_keep_alive_interval reuse_addr bind_interface inet4_bind_address inet6_bind_address";
     let m = v.as_object().ok_or(BAD)?;
     for k in m.keys() {
         if !COMMON
@@ -342,6 +364,27 @@ fn sing(kind: Protocol, v: &Value) -> Result<()> {
         }
     }
     host(string(v, "server")?)?;
+    if let Some(name) = v.get("bind_interface") {
+        let name = text(name.as_str().ok_or(BAD)?, 256)?;
+        if name.trim() != name
+            || !name
+                .chars()
+                .all(|c| c.is_alphanumeric() || " ._()-#".contains(c))
+            || matches!(name, "." | "..")
+        {
+            return Err(BAD);
+        }
+    }
+    for (key, ipv4) in [("inet4_bind_address", true), ("inet6_bind_address", false)] {
+        if let Some(addr) = v.get(key) {
+            let s = addr.as_str().ok_or(BAD)?;
+            let ip = s.parse::<std::net::IpAddr>().map_err(|_| BAD)?;
+            if ip.is_ipv4() != ipv4 || ip.to_canonical().is_ipv4() != ipv4 {
+                return Err(BAD);
+            }
+            host(s)?;
+        }
+    }
     if v.get("server_port").is_some() || v.get("server_ports").is_none() {
         port(v, "server_port")?;
     }
@@ -350,7 +393,7 @@ fn sing(kind: Protocol, v: &Value) -> Result<()> {
     }
     optional_fields(
         v,
-        "tcp_fast_open tcp_multi_path udp_fragment global_padding authenticated_length disable_mtu_discovery udp_over_stream zero_rtt_handshake quic health_check udp_over_tcp",
+        "reuse_addr tcp_fast_open tcp_multi_path udp_fragment global_padding authenticated_length disable_mtu_discovery udp_over_stream zero_rtt_handshake quic health_check udp_over_tcp",
         Value::is_boolean,
     )?;
     optional_fields(v, "up_mbps down_mbps recv_window_conn recv_window", |x| {

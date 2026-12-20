@@ -552,9 +552,12 @@ fn fields(scheme: &str, url: &Url, q: &Query) -> Result<Profile> {
             ("tls_record_fragment", "record_fragment"),
             ("disable_sni", "disable_sni"),
         ] {
-            if q.flag(k)? {
-                tls[key] = true.into();
+            if q.get(k).is_some() {
+                tls[key] = q.flag(k)?.into();
             }
+        }
+        if q.get("tls_tricks").is_some() {
+            tls["tls_tricks"] = json!({"mixedcase_sni":q.flag("tls_tricks")?});
         }
         for key in ["min_version", "max_version", "fragment_fallback_delay"] {
             q.put(&format!("tls_{key}"), key, &mut tls);
@@ -569,7 +572,12 @@ fn fields(scheme: &str, url: &Url, q: &Query) -> Result<Profile> {
             }
         }
         if q.flag("ech_enabled")? {
-            tls["ech"] = json!({"enabled":true,"config":q.get("ech_config").ok_or(BAD)?.split(',').collect::<Vec<_>>()});
+            let mut ech = json!({"enabled":true});
+            q.put("ech_server_name", "query_server_name", &mut ech);
+            if let Some(config) = q.get("ech_config") {
+                ech["config"] = json!(config.split(',').collect::<Vec<_>>());
+            }
+            tls["ech"] = ech;
         }
         v["tls"] = tls;
     }
@@ -577,12 +585,24 @@ fn fields(scheme: &str, url: &Url, q: &Query) -> Result<Profile> {
 }
 
 fn dial(q: &Query, v: &mut Value) -> Result<()> {
-    for k in ["tcp_fast_open", "tcp_multi_path", "udp_fragment"] {
+    for k in [
+        "tcp_fast_open",
+        "tcp_multi_path",
+        "udp_fragment",
+        "reuse_addr",
+    ] {
         if q.get(k).is_some() {
             v[k] = q.flag(k)?.into();
         }
     }
-    q.put("connect_timeout", "connect_timeout", v);
+    for key in [
+        "connect_timeout",
+        "bind_interface",
+        "inet4_bind_address",
+        "inet6_bind_address",
+    ] {
+        q.put(key, key, v);
+    }
     if q.flag("mux")? {
         let mut m = json!({"enabled":true});
         q.put("mux_protocol", "protocol", &mut m);

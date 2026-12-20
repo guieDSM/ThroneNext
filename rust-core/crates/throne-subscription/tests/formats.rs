@@ -78,6 +78,29 @@ fn parse_schemes_and_round_trip() {
 }
 
 #[test]
+fn local_dial_and_tls_options_round_trip_with_explicit_overrides() {
+    let link = "trojan://fixture@host.example:443?tls_fragment=false&tls_tricks=false&bind_interface=Wi-Fi%202&reuse_addr=true&inet4_bind_address=10.1.0.2&inet6_bind_address=fd00%3A%3A1&ech_enabled=true&ech_server_name=ech.example";
+    let p = parse_link(link).unwrap();
+    assert_eq!(p.settings["tls"]["tls_tricks"]["mixedcase_sni"], false);
+    assert_eq!(p.settings["tls"]["fragment"], false);
+    assert_eq!(p.settings["bind_interface"], "Wi-Fi 2");
+    let exported = export(std::slice::from_ref(&p), true, false).unwrap();
+    assert!(exported.0.starts_with("trojan:"));
+    assert_eq!(parse_link(&exported.0).unwrap(), p);
+    assert_eq!(parse_remote(link), Err(Error::Unsupported));
+    for item in [
+        "bind_interface=..%2Fetc",
+        "bind_interface=LAN%3Bcmd",
+        "inet4_bind_address=fd00%3A%3A1",
+        "inet6_bind_address=127.0.0.1",
+        "tls_tricks=no",
+        "ech_enabled=true&ech_server_name=bad%2Fname",
+    ] {
+        assert!(parse_link(&format!("trojan://fixture@host.example:443?{item}")).is_err());
+    }
+}
+
+#[test]
 fn shadowsocks_and_v2rayn() {
     let encoded = encode64(b"chacha20-ietf-poly1305:secret:fixture");
     let one = parse_link(&format!("ss://{encoded}@example.org:443#test")).unwrap();

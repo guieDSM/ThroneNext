@@ -72,6 +72,20 @@ pub fn validate_settings(s: &Settings) -> Result<()> {
         return Err(bad);
     }
     remote_url(&s.test_url)?;
+    if s.tls
+        .fingerprint
+        .as_deref()
+        .is_some_and(|f| !crate::validate::fingerprint(f))
+    {
+        return Err(bad);
+    }
+    if let Some(custom) = &s.tls.custom_fragment {
+        let [small, large] = custom.size_bytes;
+        let [fast, slow] = custom.sleep_ms;
+        if small == 0 || small > large || large > 16384 || fast > slow || slow > 1000 {
+            return Err(bad);
+        }
+    }
     if let Some(file) = &s.adblock {
         throne_routing::asset_name(file)?;
     }

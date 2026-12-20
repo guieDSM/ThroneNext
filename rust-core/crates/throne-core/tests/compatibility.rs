@@ -60,6 +60,7 @@ fn upstream_engines_accept_link_plans() {
             "https://user:fixture@node.example:443",
             "ss://aes-256-gcm:fixture@node.example:443",
             "trojan://fixture@node.example:443?type=ws&path=%2F",
+            "trojan://fixture@node.example:443?tls_tricks=false&tls_fragment=true&reuse_addr=true&inet4_bind_address=127.0.0.1",
             "vless://UUID@node.example:443?security=tls&type=grpc&serviceName=test",
             "vless://UUID@node.example:443?security=tls&type=xhttp&path=%2F",
             "vmess://UUID@node.example:443?security=tls&alterId=0",
@@ -83,6 +84,7 @@ fn upstream_engines_accept_link_plans() {
         &[
             "mierus://user:fixture@node.example?port=443&protocol=TCP",
             "juicity://UUID:fixture@node.example:443",
+            "trojan://fixture@node.example:443?tls_tricks=true&ech_enabled=true&ech_server_name=ech.example",
             "tt://user:fixture@node.example:443?health_check=true",
             "wg://node.example:51820?private_key=KEY&public_key=KEY&local_address=10.0.0.2%2F32&jc=2",
         ],

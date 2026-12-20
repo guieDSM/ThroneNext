@@ -45,6 +45,48 @@ struct Builder<'a> {
     remaining: usize,
 }
 
+fn apply_tls(outbound: &mut Value, policy: &TlsDefaults) -> Result<()> {
+    if outbound["tls"]["enabled"] != true {
+        return Ok(());
+    }
+    let tls = &mut outbound["tls"];
+    let fragment = tls["fragment"].as_bool().unwrap_or(policy.fragment);
+    let mixedcase = tls["tls_tricks"]["mixedcase_sni"]
+        .as_bool()
+        .unwrap_or(policy.mixedcase_sni);
+    if let Some(fp) = &policy.fingerprint
+        && tls.get("utls").is_none()
+    {
+        tls["utls"] = json!({"enabled":true, "fingerprint":fp});
+    }
+    let obj = tls.as_object_mut().ok_or(Error::InvalidConfig)?;
+    if mixedcase {
+        obj.insert("tls_tricks".into(), json!({"mixedcase_sni":true}));
+    } else {
+        obj.remove("tls_tricks");
+    }
+    if fragment && policy.custom_fragment.is_none() {
+        obj.insert("fragment".into(), true.into());
+    } else {
+        obj.remove("fragment");
+        obj.remove("fragment_fallback_delay");
+    }
+    if fragment && let Some(custom) = &policy.custom_fragment {
+        let range = |[min, max]: [u16; 2]| format!("{min}-{max}");
+        let ob = outbound.as_object_mut().ok_or(Error::InvalidConfig)?;
+        // The fork implements custom fragmentation on the dialer and
+        // rejects TCP Fast Open in combination with it.
+        ob.remove("tcp_fast_open");
+        ob.insert(
+            "tls_fragment".into(),
+            json!({
+                "enabled":true, "size":range(custom.size_bytes), "sleep":range(custom.sleep_ms)
+            }),
+        );
+    }
+    Ok(())
+}
+
 pub fn compile(
     catalog: &dyn Catalog,
     ports: &mut dyn PortAllocator,
@@ -357,6 +399,7 @@ impl Builder<'_> {
             self.xray(p, tag, next)?
         } else {
             let mut ob = p.settings;
+            apply_tls(&mut ob, &self.settings.tls)?;
             if let Some(next) = next {
                 if matches!(p.kind, Protocol::Direct | Protocol::Tailscale) {
                     return Err(Error::InvalidConfig);
