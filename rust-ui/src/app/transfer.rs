@@ -18,11 +18,12 @@ pub(super) struct Import {
 pub(super) enum Source {
     Profiles(Vec<Id>),
     Route(Id),
-    Otp(Id),
+    Otp(Vec<Id>),
 }
 pub(super) struct Export {
     source: Source,
     format: ExportFormat,
+    otp_format: dto::OtpFormat,
     data: Option<Secret>,
     qr: Option<egui::TextureHandle>,
     reveal: bool,
@@ -38,6 +39,7 @@ impl Export {
         Self {
             source,
             format,
+            otp_format: dto::OtpFormat::Links,
             data: None,
             qr: None,
             reveal: false,
@@ -105,6 +107,12 @@ impl App {
         }
         if text.is_empty() {
             self.report(Issue::EmptySelection);
+            return;
+        }
+        if dest == Destination::Auto
+            && (text.starts_with("otpauth://") || text.starts_with("otpauth-migration://"))
+        {
+            self.show(Dialog::Confirm(Confirm::ImportOtp(data)));
             return;
         }
         if matches!(
@@ -291,8 +299,8 @@ impl App {
     pub(super) fn export_route(&mut self, id: Id) {
         self.show(Dialog::Export(Box::new(Export::new(Source::Route(id)))));
     }
-    pub(super) fn export_otp(&mut self, id: Id) {
-        self.show(Dialog::Export(Box::new(Export::new(Source::Otp(id)))));
+    pub(super) fn export_otp(&mut self, ids: Vec<Id>) {
+        self.show(Dialog::Export(Box::new(Export::new(Source::Otp(ids)))));
     }
 
     pub(super) fn export_ready(&mut self, _ctx: &Context, data: Secret) {
@@ -335,8 +343,17 @@ impl App {
             )
         };
         c::secondary(ui, warning);
-        if !otp {
-            let previous = form.format;
+        let before = (form.format, form.otp_format);
+        if otp {
+            use dto::OtpFormat::*;
+            c::line(ui, 36., |ui| {
+                c::choice(ui, &mut form.otp_format, Links, l.t("Ссылки", "Links"));
+                c::choice(ui, &mut form.otp_format, Json, "JSON");
+                ui.add_enabled_ui(!self.backend.demo(), |ui| {
+                    c::choice(ui, &mut form.otp_format, Migration, "Google Authenticator");
+                });
+            });
+        } else {
             c::line(ui, 36., |ui| {
                 c::choice(ui, &mut form.format, ExportFormat::Json, "JSON");
                 c::choice(
@@ -349,12 +366,12 @@ impl App {
                     c::choice(ui, &mut form.format, ExportFormat::Base64, "Base64");
                 }
             });
-            if previous != form.format {
-                form.qr = None;
-                form.data = None;
-                form.reveal = false;
-                self.dialog_issue = None;
-            }
+        }
+        if before != (form.format, form.otp_format) {
+            form.qr = None;
+            form.data = None;
+            form.reveal = false;
+            self.dialog_issue = None;
         }
         if let Some(value) = &form.data {
             c::line(ui, 38., |ui| {
@@ -370,6 +387,7 @@ impl App {
                 {
                     let filename = match (route, form.format) {
                         (true, ExportFormat::Json) => "profile.throne-route.json",
+                        _ if otp && form.otp_format == dto::OtpFormat::Json => "otp.json",
                         (false, ExportFormat::Json) => "profiles.json",
                         _ if otp => "otp.txt",
                         _ => "throne.txt",
@@ -439,8 +457,17 @@ impl App {
                             Purpose::ExportRoute(link),
                         );
                     }
-                    Source::Otp(id) => {
-                        self.submit(Op::OtpExport { id: *id }, Purpose::ExportProfile)
+                    Source::Otp(ids) => {
+                        let command = if ids.len() == 1 && form.otp_format == dto::OtpFormat::Links
+                        {
+                            Op::OtpExport { id: ids[0] }
+                        } else {
+                            Op::OtpExportBatch {
+                                ids: ids.clone(),
+                                format: form.otp_format,
+                            }
+                        };
+                        self.submit(command, Purpose::ExportProfile)
                     }
                 },
                 _ => {}

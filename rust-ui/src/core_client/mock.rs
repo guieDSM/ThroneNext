@@ -11,6 +11,8 @@ use crate::{
 };
 use std::{collections::BTreeMap, thread};
 
+mod otp;
+
 pub(super) fn spawn(worker: Worker, empty: bool) -> crate::validation::Checked<()> {
     thread::Builder::new()
         .name("preview-core".into())
@@ -334,47 +336,26 @@ impl Peer {
                 })
             }
             OtpImport { data } => {
-                let id = valid_or_next(None, &self.otp)?;
-                let mut entry = Otp::default();
-                if let Ok(url) = url::Url::parse(data.0.trim()) {
-                    if url.scheme() != "otpauth" {
-                        return Err(Error::InvalidInput);
-                    }
-                    entry.kind = if url.host_str() == Some("hotp") {
-                        OtpKind::Hotp
-                    } else {
-                        OtpKind::Totp
-                    };
-                    entry.name = url.path().trim_start_matches('/').to_owned();
-                    for (key, v) in url.query_pairs() {
-                        match key.as_ref() {
-                            "secret" => entry.secret = Secret(v.into_owned()),
-                            "issuer" => entry.issuer = v.into_owned(),
-                            _ => {}
-                        }
-                    }
-                } else {
-                    entry.name = "OTP".into();
-                    entry.secret = data;
+                let mut entries = otp::parse(&data.0)?;
+                if entries.len() != 1 {
+                    return Err(Error::InvalidInput);
                 }
-                text(&entry.secret.0, 1024)?;
-                self.otp.insert(id, entry);
+                let id = valid_or_next(None, &self.otp)?;
+                self.otp.insert(id, entries.remove(0));
                 Reply::Id(id)
             }
-            OtpExport { id } => {
-                let entry = self.otp.get(&id).ok_or(Error::NotFound)?;
-                let mut url = url::Url::parse(if entry.kind == OtpKind::Totp {
-                    "otpauth://totp/"
-                } else {
-                    "otpauth://hotp/"
-                })
-                .map_err(|_| Error::InvalidInput)?;
-                url.set_path(&entry.name);
-                url.query_pairs_mut()
-                    .append_pair("secret", &entry.secret.0)
-                    .append_pair("issuer", &entry.issuer);
-                Reply::Export(Secret(url.into()))
+            OtpImportBatch { data } => {
+                let entries = otp::parse(&data.0)?;
+                let mut ids = Vec::with_capacity(entries.len());
+                for entry in entries {
+                    let id = valid_or_next(None, &self.otp)?;
+                    self.otp.insert(id, entry);
+                    ids.push(id);
+                }
+                Reply::Ids(ids)
             }
+            OtpExport { id } => Reply::Export(otp::export(&self.otp, &[id], OtpFormat::Links)?),
+            OtpExportBatch { ids, format } => Reply::Export(otp::export(&self.otp, &ids, format)?),
             Settings {} => Reply::Settings(Box::new(self.settings.clone())),
             SetSettings { settings } => {
                 if self.runtime.profile_id.is_some() {

@@ -10,6 +10,7 @@ pub(super) enum Dialog {
     Backups(Vec<dto::BackupInfo>),
     Restore(backups::Restore),
     OtpList(Vec<dto::OtpInfo>),
+    ChooseKeys(Vec<dto::OtpInfo>, BTreeSet<Id>),
     OtpCode(credentials::Code),
     OtpNew(Box<credentials::NewOtp>),
     Keys(dto::KeyPair, bool),
@@ -208,6 +209,7 @@ impl App {
             Dialog::Backups(list) => self.backups(ui, list),
             Dialog::Restore(restore) => self.restore(ui, restore),
             Dialog::OtpList(entries) => self.otp_entries(ui, entries),
+            Dialog::ChooseKeys(entries, selected) => self.choose_keys(ui, entries, selected),
             Dialog::OtpCode(code) => self.otp_code(ui, code),
             Dialog::OtpNew(form) => self.create_otp(ui, form),
             Dialog::Keys(keys, reveal) => self.show_keys(ui, keys, reveal),
@@ -339,10 +341,10 @@ impl App {
                 l.t("Сбросить", "Reset"),
             ),
             Confirm::ImportOtp(_) => (
-                l.t("Добавить ключ OTP?", "Import OTP key?"),
+                l.t("Импортировать ключи OTP?", "Import OTP keys?"),
                 l.t(
-                    "Ключ будет передан в хранилище ядра.",
-                    "The key will be sent to core storage.",
+                    "Ядро добавит все ключи из этого источника в хранилище.",
+                    "The core will add all keys from this source to storage.",
                 )
                 .into(),
                 l.add(),
@@ -387,7 +389,7 @@ impl App {
                         self.submit(Op::ResetTraffic { profile_id: *id }, Purpose::Mutate)
                     }
                     Confirm::ImportOtp(data) => {
-                        self.submit(Op::OtpImport { data: data.clone() }, Purpose::OtpMutation)
+                        self.submit(credentials::import(data.clone()), Purpose::OtpMutation)
                     }
                 }
                 true

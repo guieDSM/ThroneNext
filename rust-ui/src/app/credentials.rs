@@ -3,6 +3,16 @@
 use super::*;
 use crate::core_client::dto::{OtpAlgorithm, OtpKind, Secret};
 
+pub(super) fn import(data: Secret) -> Op {
+    let raw = data.0.trim();
+    if raw.starts_with(['{', '[']) || raw.starts_with("otpauth-migration://") || raw.contains('\n')
+    {
+        Op::OtpImportBatch { data }
+    } else {
+        Op::OtpImport { data }
+    }
+}
+
 pub(super) struct Code {
     value: Secret,
     until: Instant,
@@ -31,6 +41,74 @@ impl App {
     pub(super) fn otp_list(&mut self) {
         self.fetch(Op::OtpList {}, Purpose::OtpList);
     }
+
+    pub(super) fn choose_keys(
+        &mut self,
+        ui: &mut Ui,
+        entries: &[dto::OtpInfo],
+        selected: &mut BTreeSet<Id>,
+    ) -> bool {
+        let l = self.prefs.lang;
+        if dialog_header(
+            ui,
+            l,
+            l.t(
+                "Какие ключи перенести?",
+                "Which keys do you want to transfer?",
+            ),
+        ) {
+            return true;
+        }
+        c::secondary(
+            ui,
+            l.t(
+                "За один раз можно перенести до 256 ключей.",
+                "Transfer up to 256 keys at once.",
+            ),
+        );
+        ScrollArea::vertical()
+            .id_salt("transfer keys")
+            .max_height(234.)
+            .show_rows(ui, 32., entries.len(), |ui, range| {
+                for entry in &entries[range] {
+                    let mut on = selected.contains(&entry.id);
+                    let name = if entry.issuer.is_empty() {
+                        entry.name.clone()
+                    } else {
+                        format!("{}   ·   {}", entry.name, entry.issuer)
+                    };
+                    ui.add_enabled_ui(on || selected.len() < 256, |ui| {
+                        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+                        if ui
+                            .add_sized(
+                                [ui.available_width(), 32.],
+                                egui::Checkbox::new(&mut on, name),
+                            )
+                            .changed()
+                        {
+                            if on {
+                                selected.insert(entry.id);
+                            } else {
+                                selected.remove(&entry.id);
+                            }
+                        }
+                    });
+                }
+            });
+        let label = format!("{}  ({})", l.export(), selected.len());
+        match dialog_buttons(ui, l, &label, !selected.is_empty(), false) {
+            Decision::Cancel => self.otp_list(),
+            Decision::Submit => self.export_otp(
+                entries
+                    .iter()
+                    .filter(|e| selected.contains(&e.id))
+                    .map(|e| e.id)
+                    .collect(),
+            ),
+            _ => {}
+        }
+        false
+    }
     pub(super) fn otp_entries(&mut self, ui: &mut Ui, entries: &[dto::OtpInfo]) -> bool {
         let l = self.prefs.lang;
         if dialog_header(ui, l, l.t("Одноразовые пароли", "One-time passwords")) {
@@ -40,11 +118,18 @@ impl App {
             if c::plain(ui, l.add(), icon::PLUS).clicked() {
                 self.show(Dialog::OtpNew(Box::default()));
             }
-            if c::plain(ui, l.t("Ссылка или QR", "Link or QR"), icon::QR_CODE).clicked() {
+            if c::plain(ui, l.t("Импорт", "Import"), icon::QR_CODE).clicked() {
                 self.show(Dialog::OtpNew(Box::new(NewOtp {
                     from_link: true,
                     ..Default::default()
                 })));
+            }
+            if !entries.is_empty() {
+                c::trailing(ui, |ui| {
+                    if c::plain(ui, l.export(), icon::SHARE_FAT).clicked() {
+                        self.show(Dialog::ChooseKeys(entries.to_vec(), BTreeSet::new()));
+                    }
+                });
             }
         });
         if self.backend.demo() {
@@ -95,7 +180,7 @@ impl App {
                                         c::tool(ui, icon::DOTS_THREE, l.t("Действия", "Actions"));
                                     egui::Popup::menu(&more).show(|ui| {
                                         if ui.button(l.export()).clicked() {
-                                            self.export_otp(id);
+                                            self.export_otp(vec![id]);
                                             ui.close();
                                         }
                                         for (dest, name) in [
@@ -196,18 +281,31 @@ impl App {
 
     pub(super) fn create_otp(&mut self, ui: &mut Ui, form: &mut NewOtp) -> bool {
         let l = self.prefs.lang;
-        if dialog_header(ui, l, l.t("Новый ключ OTP", "New OTP key")) {
+        let title = if form.from_link {
+            l.t("Импорт ключей OTP", "Import OTP keys")
+        } else {
+            l.t("Новый ключ OTP", "New OTP key")
+        };
+        if dialog_header(ui, l, title) {
             return true;
         }
         if form.from_link {
-            c::field(
+            let name = c::field_label(ui, l.t("Ключ, ссылки или JSON", "Key, links or JSON"));
+            ui.add(
+                egui::TextEdit::multiline(&mut form.link.0)
+                    .password(!form.reveal)
+                    .desired_width(ui.available_width())
+                    .desired_rows(3)
+                    .margin(egui::Margin::same(8))
+                    .hint_text("otpauth://"),
+            )
+            .labelled_by(name.id);
+            if c::plain(
                 ui,
-                l.t("Ссылка или ключ", "Link or key"),
-                &mut form.link.0,
-                "otpauth://",
-                !form.reveal,
-            );
-            if c::plain(ui, l.t("Файл с QR-кодом", "Open QR image"), icon::QR_CODE).clicked()
+                l.t("Файл или QR-код", "File or QR image"),
+                icon::QR_CODE,
+            )
+            .clicked()
             {
                 self.file(ui.ctx(), FileJob::Read(None, Destination::Otp));
             }
@@ -268,9 +366,7 @@ impl App {
             Decision::Cancel => true,
             Decision::Submit => {
                 let op = if form.from_link {
-                    Op::OtpImport {
-                        data: form.link.clone(),
-                    }
+                    import(form.link.clone())
                 } else {
                     Op::OtpSave {
                         id: None,

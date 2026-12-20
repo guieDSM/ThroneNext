@@ -483,7 +483,7 @@ impl App {
             (Purpose::OtpCode(_), Reply::Code(code)) => {
                 self.show(Dialog::OtpCode(credentials::Code::new(code)))
             }
-            (Purpose::OtpMutation, Reply::Ok | Reply::Id(_)) => self.otp_list(),
+            (Purpose::OtpMutation, Reply::Ok | Reply::Id(_) | Reply::Ids(_)) => self.otp_list(),
             (Purpose::Keys, Reply::Keys(keys)) => self.show(Dialog::Keys(keys, false)),
             (Purpose::SaveSettings, Reply::Ok) => {
                 self.settings.draft = None;
