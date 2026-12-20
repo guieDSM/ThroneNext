@@ -210,9 +210,56 @@ fn numeric_range(v: &Value, max: u32) -> bool {
     }
 }
 
-fn wireguard(v: &Value) -> Result<()> {
-    object(
+fn dial_fields(v: &Value, common: &str, fields: &str) -> Result<()> {
+    const DIAL: &str = "tcp_fast_open tcp_multi_path udp_fragment connect_timeout tcp_keep_alive tcp_keep_alive_interval reuse_addr bind_interface inet4_bind_address inet6_bind_address";
+    let m = v.as_object().ok_or(BAD)?;
+    for k in m.keys() {
+        if !DIAL
+            .split_ascii_whitespace()
+            .chain(common.split_ascii_whitespace())
+            .chain(fields.split_ascii_whitespace())
+            .any(|x| x == k)
+        {
+            return Err(BAD);
+        }
+    }
+    if let Some(name) = v.get("bind_interface") {
+        let name = text(name.as_str().ok_or(BAD)?, 256)?;
+        if name.trim() != name
+            || !name
+                .chars()
+                .all(|c| c.is_alphanumeric() || " ._()-#".contains(c))
+            || matches!(name, "." | "..")
+        {
+            return Err(BAD);
+        }
+    }
+    for (key, ipv4) in [("inet4_bind_address", true), ("inet6_bind_address", false)] {
+        if let Some(addr) = v.get(key) {
+            let s = addr.as_str().ok_or(BAD)?;
+            let ip = s.parse::<std::net::IpAddr>().map_err(|_| BAD)?;
+            if ip.is_ipv4() != ipv4 || ip.to_canonical().is_ipv4() != ipv4 {
+                return Err(BAD);
+            }
+            host(s)?;
+        }
+    }
+    optional_fields(
         v,
+        "reuse_addr tcp_fast_open tcp_multi_path udp_fragment",
+        Value::is_boolean,
+    )?;
+    optional_fields(
+        v,
+        "connect_timeout tcp_keep_alive tcp_keep_alive_interval",
+        duration,
+    )
+}
+
+fn wireguard(v: &Value) -> Result<()> {
+    dial_fields(
+        v,
+        "",
         "type address private_key mtu peers system udp_timeout workers amnezia_wg",
     )?;
     if !key32(string(v, "private_key")?) || v["system"] == true {
@@ -296,13 +343,11 @@ fn sing(kind: Protocol, v: &Value) -> Result<()> {
         return Err(BAD);
     }
     let fields = match kind {
-        Direct => {
-            object(v, "type")?;
-            return Ok(());
-        }
+        Direct => return dial_fields(v, "", "type"),
         Tailscale => {
-            object(
+            dial_fields(
                 v,
+                "",
                 "type hostname auth_key ephemeral accept_routes exit_node exit_node_allow_lan_access",
             )?;
             optional_fields(
@@ -352,39 +397,8 @@ fn sing(kind: Protocol, v: &Value) -> Result<()> {
         }
         _ => return Err(BAD),
     };
-    const COMMON: &str = "type server server_port network tcp_fast_open tcp_multi_path udp_fragment connect_timeout tcp_keep_alive tcp_keep_alive_interval reuse_addr bind_interface inet4_bind_address inet6_bind_address";
-    let m = v.as_object().ok_or(BAD)?;
-    for k in m.keys() {
-        if !COMMON
-            .split_ascii_whitespace()
-            .chain(fields.split_ascii_whitespace())
-            .any(|x| x == k)
-        {
-            return Err(BAD);
-        }
-    }
+    dial_fields(v, "type server server_port network", fields)?;
     host(string(v, "server")?)?;
-    if let Some(name) = v.get("bind_interface") {
-        let name = text(name.as_str().ok_or(BAD)?, 256)?;
-        if name.trim() != name
-            || !name
-                .chars()
-                .all(|c| c.is_alphanumeric() || " ._()-#".contains(c))
-            || matches!(name, "." | "..")
-        {
-            return Err(BAD);
-        }
-    }
-    for (key, ipv4) in [("inet4_bind_address", true), ("inet6_bind_address", false)] {
-        if let Some(addr) = v.get(key) {
-            let s = addr.as_str().ok_or(BAD)?;
-            let ip = s.parse::<std::net::IpAddr>().map_err(|_| BAD)?;
-            if ip.is_ipv4() != ipv4 || ip.to_canonical().is_ipv4() != ipv4 {
-                return Err(BAD);
-            }
-            host(s)?;
-        }
-    }
     if v.get("server_port").is_some() || v.get("server_ports").is_none() {
         port(v, "server_port")?;
     }
@@ -393,7 +407,7 @@ fn sing(kind: Protocol, v: &Value) -> Result<()> {
     }
     optional_fields(
         v,
-        "reuse_addr tcp_fast_open tcp_multi_path udp_fragment global_padding authenticated_length disable_mtu_discovery udp_over_stream zero_rtt_handshake quic health_check udp_over_tcp",
+        "global_padding authenticated_length disable_mtu_discovery udp_over_stream zero_rtt_handshake quic health_check udp_over_tcp",
         Value::is_boolean,
     )?;
     optional_fields(v, "up_mbps down_mbps recv_window_conn recv_window", |x| {
@@ -405,7 +419,7 @@ fn sing(kind: Protocol, v: &Value) -> Result<()> {
     optional_fields(v, "network", |x| matches!(x.as_str(), Some("tcp" | "udp")))?;
     optional_fields(
         v,
-        "heartbeat connect_timeout tcp_keep_alive tcp_keep_alive_interval idle_session_check_interval idle_session_timeout hop_interval",
+        "heartbeat idle_session_check_interval idle_session_timeout hop_interval",
         duration,
     )?;
     optional_fields(v, "packet_encoding", |x| {
