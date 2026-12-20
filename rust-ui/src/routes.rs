@@ -45,9 +45,21 @@ impl TryFrom<Value> for Document {
     }
 }
 
+/// The editing JSON and the file/QR preview must never contain source URLs.
+/// The opaque hints are retained on the original typed route only.
+pub fn without_sources(route: &dto::Route) -> dto::Route {
+    let mut local = route.clone();
+    local.remote_url = None;
+    for set in &mut local.rule_set {
+        set.origin = None;
+    }
+    local
+}
+
 impl Document {
     pub fn from_route(route: &dto::Route) -> Checked<Self> {
-        let mut data = serde_json::to_value(route).map_err(|_| Issue::InvalidRoute)?;
+        let mut data =
+            serde_json::to_value(without_sources(route)).map_err(|_| Issue::InvalidRoute)?;
         let map = data.as_object_mut().ok_or(Issue::InvalidRoute)?;
         for key in [
             "remote_url",

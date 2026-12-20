@@ -63,8 +63,8 @@ impl App {
             return;
         }
         self.routing.request = None;
-        // A subscription URL is credential material, not list data. Remote
-        // profiles can only be refreshed, exported or copied into local ones.
+        // Keep the subscription URL out of the viewer. Updating local
+        // SRS bindings re-reads the typed route before sending it back.
         route.remote_url = None;
         self.routing.keys = route
             .rules

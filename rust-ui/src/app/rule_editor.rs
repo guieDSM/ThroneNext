@@ -41,6 +41,14 @@ impl RouteForm {
             if route.remote_url.is_some() || route.auto_update {
                 return Err(Issue::InvalidRoute);
             }
+            for set in &mut route.rule_set {
+                if set.origin.is_some() {
+                    return Err(Issue::InvalidRoute);
+                }
+                if let Some(source) = self.route.rule_set.iter().find(|s| s.tag == set.tag) {
+                    set.origin.clone_from(&source.origin);
+                }
+            }
             route.name = self.route.name.clone();
             route
         } else {
@@ -319,7 +327,8 @@ impl App {
             });
             self.binding(ui, &mut form.binding, &mut form.route, form.locked);
             if c::quiet(ui, l.t("Показать JSON", "Show JSON")).clicked() {
-                let mut json = serde_json::to_value(&form.route).unwrap_or_default();
+                let mut json =
+                    serde_json::to_value(routes::without_sources(&form.route)).unwrap_or_default();
                 if let Some(m) = json.as_object_mut() {
                     for key in ["remote_url", "auto_update", "name"] {
                         m.remove(key);
@@ -335,6 +344,21 @@ impl App {
             }
         }
         if form.locked {
+            if form.advanced.is_none()
+                && let Some(id) = form.id
+                && form
+                    .original
+                    .as_ref()
+                    .is_some_and(|v| v.rule_set != form.route.rule_set)
+                && c::primary(
+                    ui,
+                    l.t("Сохранить привязки файлов", "Save file bindings"),
+                    "",
+                )
+                .clicked()
+            {
+                self.submit(Op::GetRoute { id }, Purpose::BindRoute(id));
+            }
             c::caption(
                 ui,
                 l.t(
@@ -380,6 +404,37 @@ impl App {
             }
             _ => false,
         }
+    }
+    pub(super) fn save_binding(&mut self, id: Id, mut fresh: Box<dto::Route>) {
+        let Some(Dialog::RouteForm(form)) = &self.dialog else {
+            return;
+        };
+        // The list view deliberately omits remote_url. Re-read it only for
+        // this update and preserve all remote properties on the wire.
+        let source = fresh.remote_url.take();
+        if form.id != Some(id)
+            || form.original.as_ref() != Some(&fresh)
+            || !form.locked
+            || fresh.rule_set.len() != form.route.rule_set.len()
+        {
+            self.dialog_issue = Some(Issue::Conflict);
+            return;
+        }
+        for (old, local) in fresh.rule_set.iter_mut().zip(&form.route.rule_set) {
+            if old.tag != local.tag || old.origin != local.origin {
+                self.dialog_issue = Some(Issue::Conflict);
+                return;
+            }
+            old.file.clone_from(&local.file);
+        }
+        fresh.remote_url = source;
+        self.submit(
+            Op::SaveRoute {
+                id: Some(id),
+                route: fresh,
+            },
+            Purpose::SaveRoute,
+        );
     }
     fn current_route(&self, id: Id) -> Checked<&dto::Route> {
         if self.store.route(id).is_none_or(|r| r.remote) {
@@ -709,6 +764,31 @@ mod tests {
         form.target = dto::Target::BLOCK;
         assert_eq!(form.build().unwrap().action, dto::Action::Reject);
         assert!(Target::managed(&form.build().unwrap()).is_none());
+    }
+    #[test]
+    fn asset_urls_survive_field_edits_but_stay_out_of_json_and_exports() {
+        let route = dto::Route {
+            name: "Work".into(),
+            rule_set: vec![dto::RuleSet {
+                file: "sites.srs".into(),
+                tag: "sites".into(),
+                origin: Some(dto::Secret(
+                    "https://example.org/files?token=private-test".into(),
+                )),
+            }],
+            ..Default::default()
+        };
+        let visible = serde_json::to_string(&routes::without_sources(&route)).unwrap();
+        assert!(!visible.contains("private-test"));
+        let mut draft = RouteForm::new(1, &route, false);
+        draft.advanced = Some(visible);
+        let updated = draft.build().unwrap();
+        assert_eq!(updated.rule_set, route.rule_set);
+        let document = routes::Document::from_route(&updated).unwrap();
+        assert!(!document.pretty().contains("private-test"));
+        assert!(!document.pretty().contains("origin"));
+        draft.advanced = Some(serde_json::to_string(&route).unwrap());
+        assert!(matches!(draft.build(), Err(Issue::InvalidRoute)));
     }
     #[test]
     fn local_copy_never_inherits_remote_updates() {

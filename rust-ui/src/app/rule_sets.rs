@@ -49,6 +49,7 @@ impl Binding {
         route.rule_set.push(RuleSet {
             file: set.file.clone(),
             tag: tag.into(),
+            origin: None,
         });
         self.selected = None;
         self.tag.clear();
@@ -83,6 +84,7 @@ impl App {
                 form.binding.entries = Some(entries)
             }
             (Some(Dialog::RuleSets(form)), Reply::RuleSets(entries)) => {
+                self.settings.assets = Some(entries.clone());
                 **form = Assets {
                     entries,
                     ..Assets::default()
@@ -323,33 +325,85 @@ impl App {
     ) {
         let l = self.prefs.lang;
         let mut remove = None;
-        for (i, set) in route.rule_set.iter().enumerate() {
-            c::line(ui, 40., |ui| {
-                let (area, r) =
-                    ui.allocate_exact_size(vec2(ui.available_width() - 55., 40.), Sense::hover());
-                c::pair(ui, area, &set.tag, &set.file, false);
-                r.on_hover_text(&set.file);
-                if !locked
-                    && c::tool(
-                        ui,
-                        icon::MINUS,
-                        l.t("Убрать из маршрута", "Detach from route"),
-                    )
-                    .clicked()
+        for (i, set) in route.rule_set.iter_mut().enumerate() {
+            ui.push_id(("srs-link", i), |ui| {
+                c::line(ui, 40., |ui| {
+                    let (area, r) = ui
+                        .allocate_exact_size(vec2(ui.available_width() - 92., 40.), Sense::hover());
+                    let file = if set.file.is_empty() {
+                        l.t("Нужен локальный файл", "Missing local file")
+                    } else {
+                        &set.file
+                    };
+                    c::pair(ui, area, &set.tag, file, false);
+                    r.on_hover_text(file);
+                    c::trailing(ui, |ui| {
+                        if !locked
+                            && c::tool(
+                                ui,
+                                icon::MINUS,
+                                l.t("Убрать из маршрута", "Detach from route"),
+                            )
+                            .clicked()
+                        {
+                            remove = Some(i);
+                        }
+                        if let Some(origin) = &set.origin
+                            && c::tool(
+                                ui,
+                                icon::COPY,
+                                l.t(
+                                    "Скопировать адрес источника с ключом",
+                                    "Copy source URL including credentials",
+                                ),
+                            )
+                            .clicked()
+                        {
+                            self.copy(&origin.0, true);
+                        }
+                    });
+                });
+                if let Some(entries) = &b.entries
+                    && !entries.is_empty()
                 {
-                    remove = Some(i);
+                    let mut pick = entries.iter().position(|e| e.file == set.file);
+                    let mut choices = vec![(None, l.t("Выберите файл SRS", "Choose an SRS file"))];
+                    choices.extend(
+                        entries
+                            .iter()
+                            .enumerate()
+                            .map(|(i, r)| (Some(i), r.file.as_str())),
+                    );
+                    if c::combo(
+                        ui,
+                        "asset-substitution",
+                        &mut pick,
+                        &choices,
+                        ui.available_width(),
+                    ) && let Some(index) = pick
+                    {
+                        set.file.clone_from(&entries[index].file);
+                    }
                 }
             });
         }
         if let Some(i) = remove {
             route.rule_set.remove(i);
         }
-        if locked {
+        if route.rule_set.iter().any(|s| s.file.is_empty()) {
+            c::caption(ui,l.t("Установите проверенный файл SRS в настройках ядра и назначьте его метке. До этого маршрут нельзя запустить или экспортировать.",
+                "Install a verified SRS file under Core and assign it to the tag before starting or exporting this route."));
+        }
+        if locked && route.rule_set.is_empty() {
             return;
         }
         let Some(entries) = &b.entries else {
-            if c::quiet(ui, l.t("Добавить набор правил…", "Attach rule set…")).clicked()
-            {
+            let action = if route.rule_set.is_empty() {
+                l.t("Добавить набор правил…", "Attach rule set…")
+            } else {
+                l.t("Выбрать локальные файлы…", "Choose local files…")
+            };
+            if c::quiet(ui, action).clicked() {
                 self.submit(Op::RuleSets {}, Purpose::RuleSets);
             }
             return;
@@ -362,6 +416,9 @@ impl App {
                     "Install a rule set in Core settings.",
                 ),
             );
+            return;
+        }
+        if locked {
             return;
         }
         let mut choices = vec![(None, l.t("Выберите файл SRS", "Choose an SRS file"))];

@@ -11,6 +11,7 @@ pub enum Issue {
     Endpoint,
     NoListener,
     ProxyAuth,
+    Tls,
     TimeServer,
     DnsAnswer,
     Dns,
@@ -250,6 +251,19 @@ pub fn settings(value: &crate::core_client::dto::Settings) -> Checked<()> {
             return Err(Issue::ProxyAuth);
         }
     }
+    if value.tls.fingerprint.as_ref().is_some_and(|name| {
+        name.is_empty()
+            || name.len() > 64
+            || !name
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+    }) || value.tls.custom_fragment.as_ref().is_some_and(|f| {
+        let [low, high] = f.size_bytes;
+        let [fast, slow] = f.sleep_ms;
+        low == 0 || low > high || high > 16384 || fast > slow || slow > 1000
+    }) {
+        return Err(Issue::Tls);
+    }
     if let Some(ntp) = &value.ntp
         && (crate::core_client::dto::host(&ntp.server).is_err()
             || ntp.port == 0
@@ -340,6 +354,32 @@ pub fn name_filter(input: &str) -> Checked<Option<regex::Regex>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn tls_settings_validate_names_and_ordered_bounds() {
+        use crate::core_client::dto::{CustomFragment, Settings};
+        let mut s = Settings::default();
+        s.tls.fingerprint = Some("invalid name".into());
+        assert_eq!(settings(&s), Err(Issue::Tls));
+        s.tls.fingerprint = Some("chrome".into());
+        for (size_bytes, sleep_ms) in [
+            ([0, 1], [0, 1]),
+            ([1, 16385], [1, 1]),
+            ([1, 2], [5, 4]),
+            ([2, 1], [0, 1]),
+            ([1, 2], [0, 1001]),
+        ] {
+            s.tls.custom_fragment = Some(CustomFragment {
+                size_bytes,
+                sleep_ms,
+            });
+            assert_eq!(settings(&s), Err(Issue::Tls));
+        }
+        s.tls.custom_fragment = Some(CustomFragment {
+            size_bytes: [1, 16384],
+            sleep_ms: [0, 1000],
+        });
+        assert_eq!(settings(&s), Ok(()));
+    }
 
     #[test]
     fn credentials_and_listener_are_checked_before_switching() {

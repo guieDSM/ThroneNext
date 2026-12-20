@@ -157,6 +157,8 @@ pub enum Purpose {
     Migration,
     Archive,
     RuleSets,
+    AssetChoices,
+    BindRoute(Id),
     Backups,
     Backup,
     Restore,

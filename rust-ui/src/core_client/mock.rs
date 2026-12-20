@@ -725,8 +725,11 @@ impl Peer {
                 Reply::Id(id)
             }
             ExportRoute { id, link } => {
-                let doc = Document::from_route(self.data.routes.get(&id).ok_or(Error::NotFound)?)
-                    .map_err(|_| Error::InvalidRoute)?;
+                let route = self.data.routes.get(&id).ok_or(Error::NotFound)?;
+                if route.rule_set.iter().any(|s| s.file.is_empty()) {
+                    return Err(Error::NotFound);
+                }
+                let doc = Document::from_route(route).map_err(|_| Error::InvalidRoute)?;
                 Reply::Export(Secret(if link { doc.link() } else { doc.pretty() }))
             }
             RefreshRoute { id } => {

@@ -43,6 +43,8 @@ const SCENES: &[&str] = &[
     "compact-routes",
     "compact-exception",
     "compact-settings",
+    "compact-network",
+    "compact-logs",
     "compact-connection",
     "empty",
     "recovery",
@@ -267,7 +269,8 @@ impl Preview {
                     ctx.send_viewport_cmd(Window::InnerSize(vec2(786., 662.)));
                 }
                 "compact-profiles" | "compact-routes" | "compact-exception"
-                | "compact-settings" | "compact-connection" => {
+                | "compact-settings" | "compact-connection" | "compact-network"
+                | "compact-logs" => {
                     ctx.send_viewport_cmd(Window::InnerSize(layout::MIN.into()));
                     app.prefs.theme = Appearance::Dark;
                     match scene {
@@ -278,6 +281,14 @@ impl Preview {
                             }
                         }
                         "compact-routes" => app.go(Page::Routes),
+                        "compact-network" => {
+                            app.go(Page::Settings);
+                            app.settings.tab = settings::Section::Network;
+                        }
+                        "compact-logs" => {
+                            app.go(Page::Activity);
+                            app.activity.tab = activity::Tab::Logs;
+                        }
                         "compact-exception" => {
                             app.exception(None, Some("music.example.net".into()))
                         }

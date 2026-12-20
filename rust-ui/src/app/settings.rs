@@ -3,6 +3,7 @@
 use super::*;
 use crate::model::Settings;
 mod answers;
+mod tls;
 pub(super) use answers::Answer;
 use answers::list as answers;
 
@@ -61,6 +62,7 @@ pub(super) struct SettingsView {
     pub tab: Section,
     pub draft: Option<Draft>,
     pub migration: Option<dto::Migration>,
+    pub assets: Option<Vec<dto::RuleSetInfo>>,
     pub requested_migration: bool,
 }
 
@@ -132,6 +134,14 @@ impl App {
         {
             self.settings.draft = Some(Draft::new(&self.store.settings));
         }
+        if self.settings.tab == Section::Network
+            && self.store.link.ready()
+            && self.settings.assets.is_none()
+            && !self.store.pending(Purpose::AssetChoices)
+        {
+            self.settings.assets = Some(vec![]);
+            self.store.queue(Op::RuleSets {}, Purpose::AssetChoices);
+        }
         let dirty = self.settings.draft.as_ref().is_some_and(Draft::changed);
         let conflict = self
             .settings
@@ -202,7 +212,13 @@ impl App {
                         ui.add_enabled_ui(
                             self.store.ready_settings && self.store.link.ready(),
                             |ui| match other {
-                                Network => network(ui, draft, l, &self.store),
+                                Network => network(
+                                    ui,
+                                    draft,
+                                    l,
+                                    &self.store,
+                                    self.settings.assets.as_deref().unwrap_or_default(),
+                                ),
                                 Dns => {
                                     dns(ui, &mut draft.value.dns, l);
                                     answer = answers(ui, &mut draft.value.dns, l);
@@ -252,6 +268,7 @@ impl App {
                 self.settings.tab = match e {
                     Issue::Dns | Issue::SystemDns | Issue::DnsAnswer => Section::Dns,
                     Issue::Address => Section::Tun,
+                    Issue::Tls => Section::Security,
                     Issue::Bypass | Issue::ProxyAuth | Issue::NoListener => Section::Network,
                     _ => Section::Core,
                 };
@@ -402,7 +419,7 @@ impl App {
     }
 }
 
-fn network(ui: &mut Ui, draft: &mut Draft, l: Lang, store: &Store) {
+fn network(ui: &mut Ui, draft: &mut Draft, l: Lang, store: &Store, assets: &[dto::RuleSetInfo]) {
     header(ui, l.t("Локальный прокси", "Local proxy"));
     c::surface(ui, |ui| {
         let s = &mut draft.value;
@@ -466,13 +483,60 @@ fn network(ui: &mut Ui, draft: &mut Draft, l: Lang, store: &Store) {
     c::surface(ui, |ui| {
         let s = &mut draft.value;
         let mut choices = vec![(None, l.t("Не выбран", "None"))];
-        choices.extend(store.profiles.iter().map(|p| (Some(p.id), p.name.as_str())));
+        choices.extend(
+            store
+                .profiles
+                .iter()
+                .filter(|p| p.protocol == "wireguard")
+                .map(|p| (Some(p.id), p.name.as_str())),
+        );
         select(
             ui,
             l.t("Профиль WARP", "WARP profile"),
             &mut s.warp,
             &choices,
         );
+        if s.warp
+            .is_some_and(|id| !choices.iter().any(|(v, _)| *v == Some(id)))
+        {
+            c::caption(
+                ui,
+                l.t(
+                    "Выбранный профиль WireGuard недоступен.",
+                    "Selected WireGuard profile unavailable.",
+                ),
+            );
+        }
+        let mut filters = vec![(None, l.t("Выкл.", "Off"))];
+        filters.extend(
+            assets
+                .iter()
+                .map(|a| (Some(a.file.as_str()), a.file.as_str())),
+        );
+        if let Some(current) = s.adblock.as_deref()
+            && !assets.iter().any(|set| set.file == current)
+        {
+            filters.push((Some(current), current));
+        }
+        let mut file = s.adblock.as_deref();
+        select(
+            ui,
+            l.t("Блокировка рекламы", "Ad blocking"),
+            &mut file,
+            &filters,
+        );
+        if file != s.adblock.as_deref() {
+            s.adblock = file.map(str::to_owned);
+        }
+        if assets.is_empty() {
+            c::caption(
+                ui,
+                l.t(
+                    "В разделе «Ядро» можно установить файл SRS.",
+                    "Install an SRS file under Core.",
+                ),
+            );
+        }
     });
     header(
         ui,
@@ -711,6 +775,7 @@ impl App {
                         l.t("Корневые сертификаты Mozilla", "Mozilla root certificates"),
                         &mut draft.value.mozilla_certs,
                     );
+                    tls::controls(ui, l, &mut draft.value.tls);
                 });
             });
         }

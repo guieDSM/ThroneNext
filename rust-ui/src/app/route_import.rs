@@ -125,6 +125,12 @@ impl App {
             }
             Some(RouteSource::File(doc)) => {
                 c::section(ui, &doc.name);
+                if doc.rule_set.iter().any(|set| set.file.is_empty()) {
+                    c::caption(ui,l.t(
+                        "Перед подключением назначьте локальные файлы SRS в параметрах маршрута. Источники не загружаются автоматически.",
+                        "Assign local SRS files in the routing profile before connecting. Imported sources are never fetched automatically."
+                    ));
+                }
                 c::secondary(
                     ui,
                     format!(

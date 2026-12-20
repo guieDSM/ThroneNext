@@ -493,6 +493,12 @@ impl App {
             }
             return;
         }
+        if purpose == Purpose::AssetChoices
+            && let Reply::RuleSets(sets) = reply
+        {
+            self.settings.assets = Some(sets);
+            return;
+        }
         if let Purpose::Coverage(route_id) = purpose
             && let Reply::Route(route) = reply
         {
@@ -507,6 +513,7 @@ impl App {
             (Purpose::Selection, reply) => self.selector_result(reply),
             (Purpose::Archive, reply) => self.archive_result(ctx, reply),
             (Purpose::RuleSets, reply) => self.assets_result(reply),
+            (Purpose::BindRoute(id), Reply::Route(route)) => self.save_binding(id, route),
             (Purpose::Backups, Reply::Backups(list)) => self.show(Dialog::Backups(list)),
             (Purpose::Backup, Reply::Backup(copy)) => {
                 if let Some(Dialog::Backups(list)) = &mut self.dialog {

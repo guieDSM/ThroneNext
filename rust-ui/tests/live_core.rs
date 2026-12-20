@@ -233,6 +233,10 @@ async fn exercise(backend: Backend) {
         panic!("settings");
     };
     settings.retention_days = 60;
+    settings.tls = TlsDefaults {
+        fingerprint: Some("chrome".into()),
+        ..Default::default()
+    };
     settings.route_refresh_minutes = 120;
     settings.mixed_auth = Some(MixedAuth {
         username: Secret("test-user".into()),
@@ -400,6 +404,7 @@ async fn exercise(backend: Backend) {
     assert_eq!(settings.dns.answers.len(), 1);
     assert_eq!(settings.ntp.unwrap().interval_secs, 600);
     assert!(settings.mixed_auth.is_some());
+    assert_eq!(settings.tls.fingerprint.as_deref(), Some("chrome"));
     restored.shutdown().await;
 }
 

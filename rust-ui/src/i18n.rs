@@ -253,6 +253,7 @@ impl Lang {
             ),
             Issue::Checksum=>self.t("Сверьте SHA-256 с источником файла. Нужны 64 шестнадцатеричных знака.", "Verify the SHA-256 with the file provider. Enter 64 hexadecimal characters."),
             Issue::RuleTag=>self.t("Для метки используйте до 96 латинских букв, цифр и знаков . _ -", "Use up to 96 letters (A–Z), digits or . _ - for a tag."),
+            Issue::Tls=>self.t("Проверьте название профиля TLS и границы диапазонов.","Check the TLS profile name and the range limits."),
             Issue::Pattern => self.t(
                 "Проверьте регулярное выражение. Предел длины — 512 байт.",
                 "Check the regular expression. The limit is 512 bytes.",
