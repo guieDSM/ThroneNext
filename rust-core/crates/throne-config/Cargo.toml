@@ -1,0 +1,18 @@
+[package]
+name = "throne-config"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+throne-model.workspace = true
+throne-routing.workspace = true
+serde_json.workspace = true
+ipnet.workspace = true
+url.workspace = true
+uuid.workspace = true

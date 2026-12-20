@@ -1,0 +1,24 @@
+[package]
+name = "throne-ipc"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+schema = ["dep:schemars", "throne-model/schema"]
+
+[[example]]
+name = "schema"
+required-features = ["schema"]
+
+[dependencies]
+schemars = {workspace = true, optional = true}
+throne-model.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+zeroize.workspace = true

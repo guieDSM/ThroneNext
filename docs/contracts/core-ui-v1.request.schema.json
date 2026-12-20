@@ -1,0 +1,2687 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Request",
+  "type": "object",
+  "properties": {
+    "command": {
+      "$ref": "#/$defs/Command"
+    },
+    "id": {
+      "type": "integer",
+      "format": "uint64",
+      "minimum": 1
+    },
+    "version": {
+      "type": "integer",
+      "format": "uint16",
+      "maximum": 1,
+      "minimum": 1
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "id",
+    "command"
+  ],
+  "$defs": {
+    "Action": {
+      "type": "string",
+      "enum": [
+        "route",
+        "bypass",
+        "reject",
+        "route-options",
+        "sniff",
+        "resolve",
+        "hijack-dns"
+      ]
+    },
+    "BackupPart": {
+      "type": "string",
+      "enum": [
+        "profiles",
+        "routes",
+        "settings",
+        "traffic",
+        "otp"
+      ]
+    },
+    "Builtin": {
+      "type": "string",
+      "enum": [
+        "proxy",
+        "direct",
+        "block",
+        "warp-bypass"
+      ]
+    },
+    "Command": {
+      "description": "Each operation is explicit. No IPC argument selects files, executables or command lines.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "const": "hello"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "const": "subscribe"
+            },
+            "topics": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Topic"
+              }
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "topics"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "const": "status"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "const": "migration"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "limit": {
+              "type": "integer",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0
+            },
+            "offset": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "op": {
+              "type": "string",
+              "const": "legacy_items"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "offset",
+            "limit"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "item": {
+              "$ref": "#/$defs/LegacyItem"
+            },
+            "offset": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "op": {
+              "type": "string",
+              "const": "read_legacy"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "item",
+            "offset"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "const": "backups"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "const": "backup"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "at": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "op": {
+              "type": "string",
+              "const": "restore"
+            },
+            "parts": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/BackupPart"
+              }
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "at",
+            "parts"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "const": "settings"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "const": "set_settings"
+            },
+            "settings": {
+              "$ref": "#/$defs/Settings"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "settings"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "const": "groups"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "op": {
+              "type": "string",
+              "const": "get_group"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "id"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "group": {
+              "$ref": "#/$defs/Group"
+            },
+            "id": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int64"
+            },
+            "op": {
+              "type": "string",
+              "const": "save_group"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "group"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "ids": {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "format": "int64"
+              }
+            },
+            "op": {
+              "type": "string",
+              "const": "order_groups"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "ids"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "op": {
+              "type": "string",
+              "const": "delete_group"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "id"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "group_id": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "limit": {
+              "type": "integer",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0
+            },
+            "offset": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "op": {
+              "type": "string",
+              "const": "profiles"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "group_id",
+            "offset",
+            "limit"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "op": {
+              "type": "string",
+              "const": "get_profile"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "id"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "group_id": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "id": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int64"
+            },
+            "op": {
+              "type": "string",
+              "const": "save_profile"
+            },
+            "profile": {
+              "$ref": "#/$defs/Profile"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "group_id",
+            "profile"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "group_id": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "ids": {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "format": "int64"
+              }
+            },
+            "op": {
+              "type": "string",
+              "const": "move_profiles"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "ids",
+            "group_id"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "group_id": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "ids": {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "format": "int64"
+              }
+            },
+            "op": {
+              "type": "string",
+              "const": "order_profiles"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "ids",
+            "group_id"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "ids": {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "format": "int64"
+              }
+            },
+            "op": {
+              "type": "string",
+              "const": "delete_profiles"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "ids"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "data": {
+              "$ref": "#/$defs/Secret"
+            },
+            "group_id": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "op": {
+              "type": "string",
+              "const": "import"
+            },
+            "replace": {
+              "type": "boolean"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "group_id",
+            "data",
+            "replace"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "data": {
+              "$ref": "#/$defs/Secret"
+            },
+            "op": {
+              "type": "string",
+              "const": "preview_import"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "data"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "data": {
+              "$ref": "#/$defs/Secret"
+            },
+            "op": {
+              "type": "string",
+              "const": "preview_source"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "data"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "group_id": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "ids": {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "format": "int64"
+              }
+            },
+            "op": {
+              "type": "string",
+              "const": "copy_profiles"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "ids",
+            "group_id"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "group_id": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "op": {
+              "type": "string",
+              "const": "deduplicate"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "group_id"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "group_id": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "op": {
+              "type": "string",
+              "const": "remove_unavailable"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "group_id"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "format": {
+              "$ref": "#/$defs/ExportFormat"
+            },
+            "ids": {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "format": "int64"
+              }
+            },
+            "op": {
+              "type": "string",
+              "const": "export"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "ids",
+            "format"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "group_id": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "op": {
+              "type": "string",
+              "const": "refresh"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "group_id"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "const": "routes"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "const": "rule_sets"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "const": "install_rule_set"
+            },
+            "sha256": {
+              "type": "string"
+            },
+            "source": {
+              "$ref": "#/$defs/RuleSetSource"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "source",
+            "sha256"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "const": "remove_rule_set"
+            },
+            "sha256": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "sha256"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "op": {
+              "type": "string",
+              "const": "get_route"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "id"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int64"
+            },
+            "op": {
+              "type": "string",
+              "const": "save_route"
+            },
+            "route": {
+              "$ref": "#/$defs/Route"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "route"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "op": {
+              "type": "string",
+              "const": "delete_route"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "id"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "data": {
+              "$ref": "#/$defs/Secret"
+            },
+            "op": {
+              "type": "string",
+              "const": "import_route"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "data"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "data": {
+              "$ref": "#/$defs/Secret"
+            },
+            "op": {
+              "type": "string",
+              "const": "preview_route"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "data"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "link": {
+              "type": "boolean"
+            },
+            "op": {
+              "type": "string",
+              "const": "export_route"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "id",
+            "link"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "op": {
+              "type": "string",
+              "const": "refresh_route"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "id"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "const": "explain"
+            },
+            "probe": {
+              "$ref": "#/$defs/Probe"
+            },
+            "route_id": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "route_id",
+            "probe"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "entries": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "op": {
+              "type": "string",
+              "const": "exceptions"
+            },
+            "remove": {
+              "type": "boolean"
+            },
+            "route_ids": {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "format": "int64"
+              }
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "route_ids",
+            "entries",
+            "remove"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "op": {
+              "type": "string",
+              "const": "capture"
+            },
+            "site": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "enabled"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "const": "validate"
+            },
+            "start": {
+              "$ref": "#/$defs/Start"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "start"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "const": "start"
+            },
+            "start": {
+              "$ref": "#/$defs/Start"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "start"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "const": "stop"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "const": "recover"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "const": "stats"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "limit": {
+              "type": "integer",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0
+            },
+            "offset": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "op": {
+              "type": "string",
+              "const": "connections"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "offset",
+            "limit"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "from": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "op": {
+              "type": "string",
+              "const": "history"
+            },
+            "subject": {
+              "$ref": "#/$defs/Subject"
+            },
+            "until": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "subject",
+            "from",
+            "until"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "from": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "limit": {
+              "type": "integer",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0
+            },
+            "offset": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "op": {
+              "type": "string",
+              "const": "traffic"
+            },
+            "scope": {
+              "$ref": "#/$defs/TrafficScope"
+            },
+            "until": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "scope",
+            "from",
+            "until",
+            "offset",
+            "limit"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "const": "reset_traffic"
+            },
+            "profile_id": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "profile_id"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "ids": {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "format": "int64"
+              }
+            },
+            "kind": {
+              "$ref": "#/$defs/TestKind"
+            },
+            "op": {
+              "type": "string",
+              "const": "test"
+            },
+            "url": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Secret"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "ids",
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "job_id": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "op": {
+              "type": "string",
+              "const": "cancel"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "job_id"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "const": "selector"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "const": "selector_plan"
+            },
+            "profile_id": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "profile_id"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "const": "selector_history"
+            },
+            "profile_id": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "profile_id"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "member": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "op": {
+              "type": "string",
+              "const": "select"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "member"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "const": "recheck"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "const": "wireguard_keys"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "const": "otp_list"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "ids": {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "format": "int64"
+              }
+            },
+            "op": {
+              "type": "string",
+              "const": "order_otp"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "ids"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "entry": {
+              "$ref": "#/$defs/Otp"
+            },
+            "id": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int64"
+            },
+            "op": {
+              "type": "string",
+              "const": "otp_save"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "entry"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "data": {
+              "$ref": "#/$defs/Secret"
+            },
+            "op": {
+              "type": "string",
+              "const": "otp_import"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "data"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "data": {
+              "$ref": "#/$defs/Secret"
+            },
+            "op": {
+              "type": "string",
+              "const": "otp_import_batch"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "data"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "format": {
+              "$ref": "#/$defs/OtpFormat"
+            },
+            "ids": {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "format": "int64"
+              }
+            },
+            "op": {
+              "type": "string",
+              "const": "otp_export_batch"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "ids",
+            "format"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "op": {
+              "type": "string",
+              "const": "otp_export"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "id"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "op": {
+              "type": "string",
+              "const": "otp_code"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "id"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "op": {
+              "type": "string",
+              "const": "otp_delete"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "id"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "op": {
+              "type": "string",
+              "const": "shutdown"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op"
+          ]
+        }
+      ]
+    },
+    "CustomFragment": {
+      "type": "object",
+      "properties": {
+        "size_bytes": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0
+          },
+          "maxItems": 2,
+          "minItems": 2
+        },
+        "sleep_ms": {
+          "type": "array",
+          "items": {
+            "type": "integer",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0
+          },
+          "maxItems": 2,
+          "minItems": 2
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "size_bytes",
+        "sleep_ms"
+      ]
+    },
+    "Dns": {
+      "type": "object",
+      "properties": {
+        "answers": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/DnsAnswer"
+          }
+        },
+        "cache_capacity": {
+          "type": "integer",
+          "format": "uint32",
+          "default": 65536,
+          "minimum": 0
+        },
+        "direct": {
+          "type": "string",
+          "default": "local"
+        },
+        "disable_expire": {
+          "type": "boolean",
+          "default": false
+        },
+        "fake_ip": {
+          "type": "boolean",
+          "default": false
+        },
+        "final_server": {
+          "$ref": "#/$defs/DnsFinal",
+          "default": "remote"
+        },
+        "listen_port": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "default": null,
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "remote": {
+          "type": "string",
+          "default": "https://8.8.8.8/dns-query"
+        },
+        "reverse_mapping": {
+          "type": "boolean",
+          "default": false
+        },
+        "route_rules": {
+          "type": "boolean",
+          "default": true
+        },
+        "strategy": {
+          "$ref": "#/$defs/DnsStrategy",
+          "default": "prefer_ipv4"
+        }
+      },
+      "additionalProperties": false
+    },
+    "DnsAnswer": {
+      "type": "object",
+      "properties": {
+        "ipv4": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "ipv4"
+        },
+        "ipv6": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "ipv6"
+        },
+        "selectors": {
+          "description": "Domain selectors use the same syntax as routing exceptions.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "selectors"
+      ]
+    },
+    "DnsFinal": {
+      "type": "string",
+      "enum": [
+        "direct",
+        "remote"
+      ]
+    },
+    "DnsStrategy": {
+      "type": "string",
+      "enum": [
+        "auto",
+        "prefer_ipv4",
+        "prefer_ipv6",
+        "ipv4_only",
+        "ipv6_only"
+      ]
+    },
+    "ExportFormat": {
+      "type": "string",
+      "enum": [
+        "json",
+        "links",
+        "base64"
+      ]
+    },
+    "Group": {
+      "type": "object",
+      "properties": {
+        "archived": {
+          "type": "boolean",
+          "default": false
+        },
+        "auto_clear_unavailable": {
+          "type": "boolean",
+          "default": false
+        },
+        "front": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64",
+          "default": null
+        },
+        "hwid": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Secret"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "landing": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64",
+          "default": null
+        },
+        "name": {
+          "type": "string",
+          "default": ""
+        },
+        "skip_auto_update": {
+          "type": "boolean",
+          "default": false
+        },
+        "subscription": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Secret"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        }
+      },
+      "additionalProperties": false
+    },
+    "LegacyCategory": {
+      "type": "string",
+      "enum": [
+        "group",
+        "group_links",
+        "profile",
+        "route",
+        "otp",
+        "selector",
+        "settings",
+        "config_meta",
+        "app_meta"
+      ]
+    },
+    "LegacyItem": {
+      "type": "object",
+      "properties": {
+        "category": {
+          "$ref": "#/$defs/LegacyCategory"
+        },
+        "source_id": {
+          "type": "integer",
+          "format": "int64"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "category",
+        "source_id"
+      ]
+    },
+    "Logic": {
+      "type": "string",
+      "enum": [
+        "and",
+        "or"
+      ]
+    },
+    "MixedAuth": {
+      "type": "object",
+      "properties": {
+        "password": {
+          "$ref": "#/$defs/Secret"
+        },
+        "username": {
+          "$ref": "#/$defs/Secret"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "username",
+        "password"
+      ]
+    },
+    "Ntp": {
+      "type": "object",
+      "properties": {
+        "interval_secs": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "port": {
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "server": {
+          "type": "string"
+        },
+        "via_proxy": {
+          "type": "boolean"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "server",
+        "port",
+        "interval_secs",
+        "via_proxy"
+      ]
+    },
+    "Otp": {
+      "type": "object",
+      "properties": {
+        "algorithm": {
+          "$ref": "#/$defs/OtpAlgorithm",
+          "default": "sha1"
+        },
+        "counter": {
+          "type": "integer",
+          "format": "uint64",
+          "default": 0,
+          "minimum": 0
+        },
+        "digits": {
+          "type": "integer",
+          "format": "uint8",
+          "default": 6,
+          "maximum": 255,
+          "minimum": 0
+        },
+        "issuer": {
+          "type": "string",
+          "default": ""
+        },
+        "kind": {
+          "$ref": "#/$defs/OtpKind",
+          "default": "totp"
+        },
+        "name": {
+          "type": "string",
+          "default": ""
+        },
+        "period": {
+          "type": "integer",
+          "format": "uint32",
+          "default": 30,
+          "minimum": 0
+        },
+        "secret": {
+          "$ref": "#/$defs/Secret",
+          "default": ""
+        }
+      },
+      "additionalProperties": false
+    },
+    "OtpAlgorithm": {
+      "type": "string",
+      "enum": [
+        "sha1",
+        "sha256",
+        "sha512"
+      ]
+    },
+    "OtpFormat": {
+      "type": "string",
+      "enum": [
+        "links",
+        "json",
+        "migration"
+      ]
+    },
+    "OtpKind": {
+      "type": "string",
+      "enum": [
+        "totp",
+        "hotp"
+      ]
+    },
+    "Probe": {
+      "type": "object",
+      "properties": {
+        "domain": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "inbound": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "ip": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "ip",
+          "default": null
+        },
+        "network": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "port": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "default": null,
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "process_name": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "process_path": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "protocol": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "source_ip": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "ip",
+          "default": null
+        },
+        "source_port": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "default": null,
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "wifi_bssid": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "wifi_ssid": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        }
+      },
+      "additionalProperties": false
+    },
+    "Profile": {
+      "description": "The only representation containing engine credentials. Never used in a list or event.",
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/Protocol"
+        },
+        "name": {
+          "type": "string"
+        },
+        "settings": {
+          "description": "Engine-specific object. Semantic validation depends on the protocol.",
+          "type": "object",
+          "additionalProperties": true
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "kind",
+        "settings"
+      ]
+    },
+    "Protocol": {
+      "type": "string",
+      "enum": [
+        "socks",
+        "http",
+        "shadowsocks",
+        "trojan",
+        "vmess",
+        "vless",
+        "hysteria",
+        "hysteria2",
+        "tuic",
+        "anytls",
+        "mieru",
+        "naive",
+        "juicity",
+        "trusttunnel",
+        "shadowtls",
+        "wireguard",
+        "tailscale",
+        "ssh",
+        "direct",
+        "xray",
+        "chain",
+        "autoselector",
+        "singconfig",
+        "xrayconfig"
+      ]
+    },
+    "Route": {
+      "type": "object",
+      "properties": {
+        "auto_detect_interface": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "default": null
+        },
+        "auto_update": {
+          "type": "boolean",
+          "default": false
+        },
+        "default_outbound": {
+          "$ref": "#/$defs/Target",
+          "default": "proxy"
+        },
+        "find_process": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "default": null
+        },
+        "name": {
+          "type": "string",
+          "default": ""
+        },
+        "prevent_modifications": {
+          "type": "boolean",
+          "default": false
+        },
+        "raw": {
+          "type": "boolean",
+          "default": false
+        },
+        "remote_url": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Secret"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "rule_set": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/RuleSet"
+          }
+        },
+        "rules": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Rule"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "Rule": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "$ref": "#/$defs/Action",
+          "default": "route"
+        },
+        "domain": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        },
+        "domain_keyword": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        },
+        "domain_regex": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        },
+        "domain_suffix": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        },
+        "inbound": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        },
+        "invert": {
+          "type": "boolean",
+          "default": false
+        },
+        "ip_cidr": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        },
+        "ip_is_private": {
+          "type": "boolean",
+          "default": false
+        },
+        "ip_version": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint8",
+          "default": null,
+          "maximum": 255,
+          "minimum": 0
+        },
+        "mode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Logic"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "name": {
+          "type": "string",
+          "default": ""
+        },
+        "network": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        },
+        "no_drop": {
+          "type": "boolean",
+          "default": false
+        },
+        "outbound": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Target"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "override_address": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "override_destination": {
+          "type": "boolean",
+          "default": false
+        },
+        "override_port": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "default": null,
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "port": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "integer",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0
+          }
+        },
+        "port_range": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        },
+        "process_name": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        },
+        "process_path": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        },
+        "process_path_regex": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        },
+        "protocol": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        },
+        "reject_method": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "rule_set": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        },
+        "rules": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/Rule"
+          }
+        },
+        "sniffer": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        },
+        "source_ip_cidr": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        },
+        "source_ip_is_private": {
+          "type": "boolean",
+          "default": false
+        },
+        "source_port": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "integer",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0
+          }
+        },
+        "source_port_range": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        },
+        "strategy": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "type": {
+          "type": "string",
+          "default": ""
+        },
+        "wifi_bssid": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        },
+        "wifi_ssid": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "RuleSet": {
+      "type": "object",
+      "properties": {
+        "file": {
+          "description": "Packaged or content-addressed file. Empty for a pending legacy download.",
+          "type": "string"
+        },
+        "origin": {
+          "description": "Untrusted import hint for the editor, never an instruction to download.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Secret"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "tag": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "tag",
+        "file"
+      ]
+    },
+    "RuleSetSource": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "data": {
+              "$ref": "#/$defs/Secret"
+            },
+            "kind": {
+              "type": "string",
+              "const": "https"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "data"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "data": {
+              "$ref": "#/$defs/Secret"
+            },
+            "kind": {
+              "type": "string",
+              "const": "base64"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "data"
+          ]
+        }
+      ]
+    },
+    "Secret": {
+      "description": "Sensitive fields are serialized only on explicit edit/export or input paths.",
+      "type": "string"
+    },
+    "Settings": {
+      "type": "object",
+      "properties": {
+        "adblock": {
+          "description": "Optional SRS file for the built-in advertising filter.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "bypass": {
+          "type": "array",
+          "default": [
+            "<local>",
+            "localhost",
+            "127.*",
+            "[::1]"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "dns": {
+          "$ref": "#/$defs/Dns",
+          "default": {
+            "answers": [],
+            "cache_capacity": 65536,
+            "direct": "local",
+            "disable_expire": false,
+            "fake_ip": false,
+            "final_server": "remote",
+            "listen_port": null,
+            "remote": "https://8.8.8.8/dns-query",
+            "reverse_mapping": false,
+            "route_rules": true,
+            "strategy": "prefer_ipv4"
+          }
+        },
+        "mixed_auth": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MixedAuth"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "mixed_enabled": {
+          "type": "boolean",
+          "default": true
+        },
+        "mixed_port": {
+          "description": "0 selects an ephemeral port at start.",
+          "type": "integer",
+          "format": "uint16",
+          "default": 2080,
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "mozilla_certs": {
+          "type": "boolean",
+          "default": false
+        },
+        "ntp": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Ntp"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "refresh_minutes": {
+          "type": "integer",
+          "format": "uint32",
+          "default": 360,
+          "minimum": 0
+        },
+        "retention_days": {
+          "type": "integer",
+          "format": "uint16",
+          "default": 90,
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "route_refresh_minutes": {
+          "type": "integer",
+          "format": "uint32",
+          "default": 0,
+          "minimum": 0
+        },
+        "stats": {
+          "type": "boolean",
+          "default": true
+        },
+        "test_concurrency": {
+          "type": "integer",
+          "format": "uint8",
+          "default": 8,
+          "maximum": 255,
+          "minimum": 0
+        },
+        "test_timeout_ms": {
+          "type": "integer",
+          "format": "uint32",
+          "default": 7000,
+          "minimum": 0
+        },
+        "test_url": {
+          "type": "string",
+          "default": "https://www.gstatic.com/generate_204"
+        },
+        "tls": {
+          "$ref": "#/$defs/TlsDefaults",
+          "default": {
+            "custom_fragment": null,
+            "fingerprint": null,
+            "fragment": false,
+            "mixedcase_sni": false
+          }
+        },
+        "tun": {
+          "$ref": "#/$defs/Tun",
+          "default": {
+            "auto_redirect": false,
+            "bypass_direct": false,
+            "bypass_private": true,
+            "ipv4": "172.28.0.1/24",
+            "ipv6": null,
+            "mtu": 1500,
+            "stack": "system",
+            "strict": true
+          }
+        },
+        "warp": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64",
+          "default": null
+        }
+      },
+      "additionalProperties": false
+    },
+    "Stack": {
+      "type": "string",
+      "enum": [
+        "system",
+        "gvisor",
+        "mixed"
+      ]
+    },
+    "Start": {
+      "type": "object",
+      "properties": {
+        "profile_id": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "route_id": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        },
+        "system_dns": {
+          "type": "boolean",
+          "default": false
+        },
+        "system_proxy": {
+          "type": "boolean",
+          "default": false
+        },
+        "tun": {
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "profile_id"
+      ]
+    },
+    "Subject": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "profile": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "profile"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "app": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "app"
+          ]
+        }
+      ]
+    },
+    "Target": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Builtin"
+        },
+        {
+          "type": "integer",
+          "format": "int64"
+        }
+      ]
+    },
+    "TestKind": {
+      "type": "string",
+      "enum": [
+        "tcp",
+        "url",
+        "download",
+        "upload",
+        "exit_ip"
+      ]
+    },
+    "TlsDefaults": {
+      "description": "Defaults for sing-box outbounds with TLS enabled. An explicit per-profile\nboolean, including false, always wins over the matching default.",
+      "type": "object",
+      "properties": {
+        "custom_fragment": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CustomFragment"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "fingerprint": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "fragment": {
+          "type": "boolean",
+          "default": false
+        },
+        "mixedcase_sni": {
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "Topic": {
+      "type": "string",
+      "enum": [
+        "state",
+        "log",
+        "stats",
+        "jobs",
+        "capture",
+        "catalog"
+      ]
+    },
+    "TrafficScope": {
+      "type": "string",
+      "enum": [
+        "apps",
+        "profiles"
+      ]
+    },
+    "Tun": {
+      "type": "object",
+      "properties": {
+        "auto_redirect": {
+          "type": "boolean",
+          "default": false
+        },
+        "bypass_direct": {
+          "type": "boolean",
+          "default": false
+        },
+        "bypass_private": {
+          "type": "boolean",
+          "default": true
+        },
+        "ipv4": {
+          "type": "string",
+          "default": "172.28.0.1/24"
+        },
+        "ipv6": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
+        "mtu": {
+          "type": "integer",
+          "format": "uint16",
+          "default": 1500,
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "stack": {
+          "$ref": "#/$defs/Stack",
+          "default": "system"
+        },
+        "strict": {
+          "type": "boolean",
+          "default": true
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

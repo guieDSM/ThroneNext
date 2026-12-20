@@ -1,0 +1,33 @@
+[package]
+name = "throne-sys"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+throne-model.workspace = true
+getrandom.workspace = true
+throne-vault.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+zeroize.workspace = true
+tempfile.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation", "Win32_Security", "Win32_Security_Cryptography",
+    "Win32_System_Threading", "Win32_System_JobObjects", "Win32_System_Memory",
+    "Win32_System_LibraryLoader", "Win32_System_ProcessStatus",
+    "Win32_Networking_WinInet", "Win32_Networking_WinSock",
+    "Win32_NetworkManagement_Rras", "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis", "Win32_System_Registry",
+    "Win32_Storage_FileSystem", "Win32_Security_Authorization"
+] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
