@@ -380,6 +380,7 @@ pub enum Stack {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DnsStrategy {
+    Auto,
     #[default]
     PreferIpv4,
     PreferIpv6,
@@ -387,13 +388,34 @@ pub enum DnsStrategy {
     Ipv6Only,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DnsFinal {
+    Direct,
+    #[default]
+    Remote,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct DnsAnswer {
+    /// Domain selectors use the same syntax as routing exceptions.
+    pub selectors: Vec<String>,
+    pub ipv4: Option<std::net::Ipv4Addr>,
+    pub ipv6: Option<std::net::Ipv6Addr>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Dns {
     pub direct: String,
     pub remote: String,
+    pub final_server: DnsFinal,
+    pub route_rules: bool,
+    pub answers: Vec<DnsAnswer>,
     pub strategy: DnsStrategy,
     pub cache_capacity: u32,
+    pub disable_expire: bool,
     pub reverse_mapping: bool,
     pub fake_ip: bool,
     pub listen_port: Option<u16>,
@@ -403,8 +425,12 @@ impl Default for Dns {
         Self {
             direct: "local".into(),
             remote: "https://8.8.8.8/dns-query".into(),
+            final_server: DnsFinal::default(),
+            route_rules: true,
+            answers: Vec::new(),
             strategy: DnsStrategy::default(),
             cache_capacity: 65536,
+            disable_expire: false,
             reverse_mapping: false,
             fake_ip: false,
             listen_port: None,
@@ -446,6 +472,15 @@ pub struct MixedAuth {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Ntp {
+    pub server: String,
+    pub port: u16,
+    pub interval_secs: u32,
+    pub via_proxy: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
     pub mixed_enabled: bool,
@@ -453,6 +488,8 @@ pub struct Settings {
     pub mixed_port: u16,
     pub mixed_auth: Option<MixedAuth>,
     pub dns: Dns,
+    pub ntp: Option<Ntp>,
+    pub mozilla_certs: bool,
     pub tun: Tun,
     pub stats: bool,
     pub retention_days: u16,
@@ -472,6 +509,8 @@ impl Default for Settings {
             mixed_port: 2080,
             mixed_auth: None,
             dns: Dns::default(),
+            ntp: None,
+            mozilla_certs: false,
             tun: Tun::default(),
             stats: true,
             retention_days: 90,

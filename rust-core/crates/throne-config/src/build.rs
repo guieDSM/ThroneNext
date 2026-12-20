@@ -164,6 +164,20 @@ pub fn compile(
     let dns = dns::build(s, &route, b.domains, start.system_dns, direct_proxy)?;
     let mut config = json!({"log":{"disabled":true},"dns":dns,"route":rules,
         "experimental":{"clash_api":{"external_controller":format!("127.0.0.1:{controller}"),"secret":b.plan.bearer.0}}});
+    if s.mozilla_certs {
+        config["certificate"] = json!({"store":"mozilla"});
+    }
+    if let Some(ntp) = &s.ntp {
+        let server = host(&ntp.server)?;
+        let mut time = json!({"enabled":true, "write_to_system":false, "server":server,
+            "server_port":ntp.port,"interval":format!("{}s",ntp.interval_secs)});
+        if ntp.via_proxy && !direct_proxy {
+            time["detour"] = "proxy".into();
+        } else if server.parse::<IpAddr>().is_err() {
+            time["domain_resolver"] = "dns-direct".into();
+        }
+        config["ntp"] = time;
+    }
     config["outbounds"] = Value::Array(b.out);
     config["inbounds"] = Value::Array(b.inbounds);
     if !b.endpoints.is_empty() {

@@ -53,6 +53,80 @@ fn engines() -> Engines {
 }
 
 #[test]
+#[ignore = "requires both test engine directories, loopback only"]
+fn real_dns_answers_with_no_mixed_listener() {
+    use std::net::UdpSocket;
+    for directory in ["THRONE_TEST_ENGINES", "THRONE_TEST_FORK"] {
+        let engines = Engines::new(&PathBuf::from(std::env::var_os(directory).unwrap())).unwrap();
+        let port = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let settings = Settings {
+            mixed_enabled: false,
+            dns: Dns {
+                direct: "udp://127.0.0.1:9".into(),
+                remote: "udp://127.0.0.1:9".into(),
+                listen_port: Some(port),
+                answers: vec![DnsAnswer {
+                    selectors: vec!["suffix:site.invalid".into()],
+                    ipv4: Some("192.0.2.42".parse().unwrap()),
+                    ipv6: Some("2001:db8::42".parse().unwrap()),
+                }],
+                ..Dns::default()
+            },
+            ..Settings::default()
+        };
+        let plan = Prepared::new(
+            &Fixture,
+            &settings,
+            &Start {
+                profile_id: 1,
+                ..Start::default()
+            },
+            &Route {
+                name: "local".into(),
+                ..Route::default()
+            },
+        )
+        .unwrap();
+        let mut child = engines.start(plan, &AtomicBool::new(false)).unwrap();
+        assert_eq!(child.port(), None);
+        let client = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(4)))
+            .unwrap();
+        client.connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+        for (kind, expected) in [
+            (1, vec![192, 0, 2, 42]),
+            (
+                28,
+                "2001:db8::42"
+                    .parse::<std::net::Ipv6Addr>()
+                    .unwrap()
+                    .octets()
+                    .to_vec(),
+            ),
+        ] {
+            let mut question =
+                b"\x23\x45\x01\x00\x00\x01\x00\x00\x00\x00\x00\x00\x03app\x04site\x07invalid\x00"
+                    .to_vec();
+            question.extend_from_slice(&[0, kind, 0, 1]);
+            client.send(&question).unwrap();
+            let mut response = [0u8; 512];
+            let size = client.recv(&mut response).unwrap();
+            assert!(size > question.len());
+            assert_eq!(response[..2], question[..2]);
+            assert_eq!(response[3] & 0xf, 0);
+            assert_eq!(response[6..8], [0, 1]);
+            assert!(response[..size].ends_with(&expected));
+        }
+        child.ensure_running().unwrap();
+    }
+}
+
+#[test]
 fn reservations_and_missing_executable() {
     let dir = tempfile::tempdir().unwrap();
     assert!(Engines::new(Path::new("relative")).is_err());

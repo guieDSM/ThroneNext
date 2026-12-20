@@ -50,10 +50,12 @@ pub fn prepare_probe(
             mixed_auth: Some(auth.clone()),
             stats: false,
             dns: settings.dns.clone(),
+            mozilla_certs: settings.mozilla_certs,
             ..Settings::default()
         };
         s.dns.listen_port = None;
         s.dns.fake_ip = false;
+        s.dns.answers.clear();
         let start = Start {
             profile_id: id,
             ..Start::default()

@@ -210,6 +210,39 @@ fn independent_schedules_and_disabled_inbounds_survive_migration() {
 }
 
 #[test]
+fn legacy_dns_answers_and_time_sync_use_typed_settings() {
+    let tmp = tempfile::tempdir().unwrap();
+    let input = tmp.path().join("throne.db");
+    fixture(&input, &tmp.path().join("stats.db"));
+    Connection::open(&input).unwrap().execute_batch(r#"
+        INSERT INTO settings VALUES ('dns_final_out','direct'), ('direct_dns_strategy','ipv6_only'),
+            ('remote_dns_strategy','prefer_ipv4'), ('direct_dns','tls://77.88.8.8:853'),
+            ('dns_disable_cache','true'),('enable_dns_server','true'),('dns_server_listen_port','10053'),
+            ('dns_v6_resp',''), ('dns_server_rules','["domain:site.example"]'),
+            ('enable_ntp','true'),('ntp_server_address','ntp.example'),('ntp_interval','5m'),
+            ('ntp_outbound','proxy'),('use_mozilla_certs','true');
+    "#).unwrap();
+    let db = Store::memory().unwrap();
+    db.migrate(&input, None).unwrap();
+    let s = db.settings().unwrap();
+    assert!(s.mozilla_certs);
+    assert_eq!(
+        s.ntp.unwrap(),
+        Ntp {
+            server: "ntp.example".into(),
+            port: 123,
+            interval_secs: 300,
+            via_proxy: true
+        }
+    );
+    assert_eq!(s.dns.direct, "tls://common.dot.dns.yandex.net:853");
+    assert_eq!(s.dns.strategy, DnsStrategy::Ipv6Only);
+    assert_eq!(s.dns.cache_capacity, 0);
+    assert_eq!(s.dns.listen_port, Some(10053));
+    assert_eq!(s.dns.answers[0].ipv6, None);
+}
+
+#[test]
 fn authentication_must_migrate_as_a_unit() {
     let tmp = tempfile::tempdir().unwrap();
     let source = tmp.path().join("throne.db");

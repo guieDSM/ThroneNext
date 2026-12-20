@@ -148,6 +148,90 @@ pub fn dns_rules(route: &Route) -> Vec<Value> {
     out
 }
 
+/// DNS rule-set selectors are separate rules: combining them with a domain
+/// selector in a single rule would require both conditions to match.
+pub fn answer_rules(entries: &[DnsAnswer], route: Option<&Route>) -> Result<Vec<Value>> {
+    if entries.len() > 128 {
+        return Err(Error::LimitExceeded);
+    }
+    let mut result = Vec::new();
+    let mut bytes = 512 * 1024usize;
+    let mut selectors = MAX_RULES;
+    let mut patterns = crate::MAX_PATTERNS;
+    for entry in entries {
+        selectors = selectors
+            .checked_sub(entry.selectors.len())
+            .ok_or(Error::LimitExceeded)?;
+        if entry.ipv4.is_none() && entry.ipv6.is_none() {
+            return Err(Error::InvalidConfig);
+        }
+        let mut domains = serde_json::Map::new();
+        let mut sets = Vec::new();
+        for raw in &entry.selectors {
+            bytes = bytes.checked_sub(raw.len()).ok_or(Error::LimitExceeded)?;
+            let Some(line) = crate::parse_line(raw, Target::DIRECT)? else {
+                continue;
+            };
+            patterns = patterns
+                .checked_sub(line.domain_regex.len())
+                .ok_or(Error::LimitExceeded)?;
+            if !line.ip_cidr.is_empty()
+                || !line.process_name.is_empty()
+                || !line.process_path.is_empty()
+            {
+                return Err(Error::InvalidConfig);
+            }
+            for tag in line.rule_set {
+                if !crate::token(&tag)
+                    || route.is_some_and(|r| !r.rule_set.iter().any(|s| s.tag == tag))
+                {
+                    return Err(Error::InvalidConfig);
+                }
+                sets.push(tag);
+            }
+            for (key, values) in [
+                ("domain", line.domain),
+                ("domain_suffix", line.domain_suffix),
+                ("domain_regex", line.domain_regex),
+                ("domain_keyword", line.domain_keyword),
+            ] {
+                if !values.is_empty() {
+                    let list = domains
+                        .entry(key)
+                        .or_insert_with(|| Value::Array(Vec::new()));
+                    list.as_array_mut()
+                        .ok_or(Error::Internal)?
+                        .extend(values.into_iter().map(Value::String));
+                }
+            }
+        }
+        if domains.is_empty() && sets.is_empty() {
+            return Err(Error::InvalidConfig);
+        }
+        let mut append = |mut rule: Value| {
+            rule["action"] = "predefined".into();
+            rule["rcode"] = "NOERROR".into();
+            if let Some(ip) = entry.ipv4 {
+                rule["query_type"] = "A".into();
+                rule["answer"] = format!("*. 60 IN A {ip}").into();
+                result.push(rule.clone());
+            }
+            if let Some(ip) = entry.ipv6 {
+                rule["query_type"] = "AAAA".into();
+                rule["answer"] = format!("*. 60 IN AAAA {ip}").into();
+                result.push(rule);
+            }
+        };
+        if !sets.is_empty() {
+            append(json!({"rule_set":sets}));
+        }
+        if !domains.is_empty() {
+            append(Value::Object(domains));
+        }
+    }
+    Ok(result)
+}
+
 fn overlaps(a: &IpNet, b: &IpNet) -> bool {
     a.contains(b) || b.contains(a)
 }

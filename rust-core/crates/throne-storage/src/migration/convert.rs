@@ -228,6 +228,107 @@ fn take_flag(values: &mut Map<String, Value>, key: &str) -> Result<bool> {
         .map_or(Ok(false), |v| boolean(v.as_str().ok_or(BAD)?))
 }
 
+fn take_string(values: &mut Map<String, Value>, key: &str, default: &str) -> Result<String> {
+    match values.remove(key) {
+        Some(Value::String(s)) => Ok(s),
+        None => Ok(default.into()),
+        _ => Err(BAD),
+    }
+}
+
+fn network_services(values: &mut Map<String, Value>, s: &mut Settings) -> Result<()> {
+    let dns = &mut s.dns;
+    let strategy = match dns.final_server {
+        DnsFinal::Direct => "direct_dns_strategy",
+        DnsFinal::Remote => "remote_dns_strategy",
+    };
+    if let Some(v) = values.get(strategy) {
+        if v == "" {
+            dns.strategy = DnsStrategy::Auto;
+            values.remove(strategy);
+        } else if let Ok(strategy_value) = serde_json::from_value(v.clone()) {
+            dns.strategy = strategy_value;
+            values.remove(strategy);
+        }
+    }
+    if take_flag(values, "dns_disable_cache")? {
+        dns.cache_capacity = 0;
+    }
+    if take_flag(values, "enable_dns_server")? {
+        dns.listen_port = Some(
+            take_string(values, "dns_server_listen_port", "53")?
+                .parse()
+                .map_err(|_| BAD)?,
+        );
+        let input = take_string(values, "dns_server_rules", "[]")?;
+        let selectors: Vec<String> =
+            serde_json::from_value(strict_json(input.as_bytes(), MAX_DOCUMENT)?)
+                .map_err(|_| BAD)?;
+        if selectors
+            .iter()
+            .any(|s| !s.trim().is_empty() && !s.trim_start().starts_with('#'))
+        {
+            let ipv4 = take_string(values, "dns_v4_resp", "127.0.0.1")?;
+            let ipv6 = take_string(values, "dns_v6_resp", "::1")?;
+            dns.answers.push(DnsAnswer {
+                selectors,
+                ipv4: (!ipv4.is_empty())
+                    .then(|| ipv4.parse())
+                    .transpose()
+                    .map_err(|_| BAD)?,
+                ipv6: (!ipv6.is_empty())
+                    .then(|| ipv6.parse())
+                    .transpose()
+                    .map_err(|_| BAD)?,
+            });
+        }
+    }
+    if take_flag(values, "enable_ntp")? {
+        let interval = take_string(values, "ntp_interval", "")?;
+        let interval_secs = if interval.is_empty() {
+            1800
+        } else {
+            let scale = match interval.as_bytes().last() {
+                Some(b's') => 1,
+                Some(b'm') => 60,
+                Some(b'h') => 3600,
+                _ => return Err(BAD),
+            };
+            interval[..interval.len() - 1]
+                .parse::<u32>()
+                .ok()
+                .and_then(|v| v.checked_mul(scale))
+                .ok_or(BAD)?
+        };
+        let port = take_string(values, "ntp_server_port", "123")?
+            .parse()
+            .map_err(|_| BAD)?;
+        s.ntp = Some(Ntp {
+            server: take_string(values, "ntp_server_address", "")?,
+            port: if port == 0 { 123 } else { port },
+            via_proxy: match take_string(values, "ntp_outbound", "direct")?.as_str() {
+                "direct" => false,
+                "proxy" => true,
+                _ => return Err(BAD),
+            },
+            interval_secs,
+        });
+    }
+    Ok(())
+}
+
+fn resolver(value: &str) -> String {
+    // Match DnsAddressPolicy.hpp for older databases that stored an IP as DoT SNI.
+    if let Ok(mut url) = url::Url::parse(value)
+        && url.scheme() == "tls"
+        && matches!(url.host_str(), Some("77.88.8.8" | "77.88.8.1"))
+        && url.set_host(Some("common.dot.dns.yandex.net")).is_ok()
+    {
+        return url.into();
+    }
+    value.to_owned()
+}
+
 pub(super) fn settings(values: &mut Map<String, Value>) -> Result<Settings> {
     // An absent, malformed or disabled schedule must never enable downloads.
     let mut s = Settings {
@@ -266,6 +367,7 @@ pub(super) fn settings(values: &mut Map<String, Value>) -> Result<Settings> {
             _ => return Err(BAD),
         });
     }
+    network_services(values, &mut s)?;
     throne_config::validate_settings(&s)?;
     Ok(s)
 }
@@ -296,11 +398,14 @@ fn setting(s: &mut Settings, k: &str, v: &str) -> Result<()> {
         "fakedns" => s.dns.fake_ip = flag()?,
         "dns_reverse_mapping" => s.dns.reverse_mapping = flag()?,
         "dns_cache_capacity" => s.dns.cache_capacity = v.parse().map_err(|_| BAD)?,
-        "direct_dns" => s.dns.direct = v.into(),
-        "remote_dns" => s.dns.remote = v.into(),
-        "remote_dns_strategy" => {
-            s.dns.strategy = serde_json::from_value(json!(v)).map_err(|_| BAD)?
+        "direct_dns" => s.dns.direct = resolver(v),
+        "remote_dns" => s.dns.remote = resolver(v),
+        "dns_final_out" => {
+            s.dns.final_server = serde_json::from_value(json!(v)).map_err(|_| BAD)?
         }
+        "dns_disable_expire" => s.dns.disable_expire = flag()?,
+        "enable_dns_routing" => s.dns.route_rules = flag()?,
+        "use_mozilla_certs" => s.mozilla_certs = flag()?,
         _ => return Err(Error::Unsupported),
     }
     Ok(())

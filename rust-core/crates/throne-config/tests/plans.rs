@@ -95,6 +95,108 @@ fn plan(db: &TestStore, id: Id) -> Plan {
 }
 
 #[test]
+fn scoped_dns_answers_never_degenerate_into_unconditional_rules() {
+    let mut entry = DnsAnswer {
+        selectors: vec![
+            "domain:EXAMPLE.org".into(),
+            "suffix:dept.test".into(),
+            "ruleset:local".into(),
+        ],
+        ipv4: Some("127.0.0.1".parse().unwrap()),
+        ipv6: Some("::1".parse().unwrap()),
+    };
+    let route = Route {
+        rule_set: vec![RuleSet {
+            tag: "local".into(),
+            file: "local.srs".into(),
+        }],
+        ..Route::default()
+    };
+    let make = |entry: &DnsAnswer, route: &Route| {
+        throne_routing::answer_rules(std::slice::from_ref(entry), Some(route))
+    };
+    assert!(make(&entry, &Route::default()).is_err());
+    let rules = make(&entry, &route).unwrap();
+    assert_eq!(rules.len(), 4);
+    assert_eq!(rules[0]["rule_set"][0], "local");
+    assert!(rules[0].get("domain").is_none());
+    assert_eq!(rules[2]["domain"][0], "example.org");
+    assert_eq!(rules[2]["domain_suffix"][0], "dept.test");
+    assert_eq!(rules[3]["answer"], "*. 60 IN AAAA ::1");
+    for s in [
+        "",
+        " # comment",
+        "processName:unknown",
+        "ip:192.0.2.1",
+        "regex:(",
+    ] {
+        entry.selectors = vec![s.into()];
+        assert!(make(&entry, &route).is_err());
+    }
+}
+
+fn advanced_dns_plan() -> Plan {
+    let settings = Settings {
+        dns: Dns {
+            listen_port: Some(53),
+            direct: "1.1.1.1".into(),
+            remote: "https://resolver.example/dns-query".into(),
+            strategy: DnsStrategy::Auto,
+            final_server: DnsFinal::Direct,
+            answers: vec![DnsAnswer {
+                selectors: vec!["domain:test.example".into(), "suffix:dept.example".into()],
+                ipv4: Some("127.0.0.1".parse().unwrap()),
+                ipv6: Some("::1".parse().unwrap()),
+            }],
+            fake_ip: true,
+            disable_expire: true,
+            ..Dns::default()
+        },
+        ntp: Some(Ntp {
+            server: "time.example".into(),
+            port: 123,
+            interval_secs: 1800,
+            via_proxy: false,
+        }),
+        mozilla_certs: true,
+        ..Settings::default()
+    };
+    let start = Start {
+        profile_id: 1,
+        system_dns: true,
+        tun: true,
+        ..Start::default()
+    };
+    let route = Route {
+        name: "route".into(),
+        ..Route::default()
+    };
+    compile(&chain(), &mut Ports(15000), &settings, &start, &route).unwrap()
+}
+
+#[test]
+fn local_answers_precede_fake_ip_and_bootstrap_stays_independent() {
+    let plan = advanced_dns_plan().sing;
+    assert_eq!(plan["dns"]["final"], "dns-direct");
+    assert!(plan["dns"].get("strategy").is_none());
+    assert_eq!(plan["dns"]["rules"][0]["domain"][0], "first.example");
+    assert_eq!(plan["dns"]["rules"][1]["answer"], "*. 60 IN A 127.0.0.1");
+    assert_eq!(plan["dns"]["rules"][2]["answer"], "*. 60 IN AAAA ::1");
+    assert_eq!(plan["dns"]["rules"][3]["server"], "fake");
+    assert_eq!(plan["ntp"]["write_to_system"], false);
+    assert_eq!(plan["certificate"]["store"], "mozilla");
+}
+
+#[test]
+#[ignore = "runs offline check only on both configured sing-box versions"]
+fn external_dns_validation() {
+    let plan = advanced_dns_plan();
+    for env in ["THRONE_TEST_ENGINES", "THRONE_TEST_FORK"] {
+        check_in(env, "sing-box", &["check", "-c", "stdin"], &plan.sing);
+    }
+}
+
+#[test]
 fn tun_only_has_no_public_proxy_listener() {
     let db = chain();
     let settings = Settings {
@@ -264,8 +366,10 @@ fn namespaced_full_document_and_legacy_wrapper() {
 }
 
 fn check_engine(binary: &str, cmd: &[&str], v: &Value) {
-    let root =
-        std::env::var_os("THRONE_TEST_ENGINES").expect("provide an absolute test engine directory");
+    check_in("THRONE_TEST_ENGINES", binary, cmd, v);
+}
+fn check_in(variable: &str, binary: &str, cmd: &[&str], v: &Value) {
+    let root = std::env::var_os(variable).expect("provide an absolute test engine directory");
     let path =
         std::path::Path::new(&root).join(format!("{binary}{}", std::env::consts::EXE_SUFFIX));
     assert!(path.is_absolute());

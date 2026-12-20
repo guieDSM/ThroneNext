@@ -72,6 +72,13 @@ pub fn validate_settings(s: &Settings) -> Result<()> {
         return Err(bad);
     }
     remote_url(&s.test_url)?;
+    if let Some(ntp) = &s.ntp {
+        host(&ntp.server)?;
+        if ntp.port == 0 || !(60..=86400).contains(&ntp.interval_secs) {
+            return Err(bad);
+        }
+    }
+    throne_routing::answer_rules(&s.dns.answers, None)?;
     if let Some(auth) = &s.mixed_auth {
         if text(&auth.username.0, 255)?.contains(':') {
             return Err(bad);
@@ -155,13 +162,23 @@ pub(super) fn build(
     if !domains.is_empty() {
         rules.push(json!({"domain":domains,"server":"dns-direct"}));
     }
-    rules.extend(throne_routing::dns_rules(route));
+    rules.extend(throne_routing::answer_rules(&s.dns.answers, Some(route))?);
     if s.dns.fake_ip {
         servers.push(json!({"type":"fakeip","tag":"fake","inet4_range":"198.18.0.0/15","inet6_range":"fc00::/18"}));
         rules.push(json!({"query_type":["A","AAAA"],"server":"fake"}));
     }
-    let mut output = json!({"servers":servers,"rules":rules,"strategy":s.dns.strategy,"final":"dns-remote",
-        "reverse_mapping":s.dns.reverse_mapping});
+    if s.dns.route_rules {
+        rules.extend(throne_routing::dns_rules(route));
+    }
+    let final_server = match s.dns.final_server {
+        DnsFinal::Direct => "dns-direct",
+        DnsFinal::Remote => "dns-remote",
+    };
+    let mut output = json!({"servers":servers,"rules":rules,"final":final_server,
+        "reverse_mapping":s.dns.reverse_mapping,"disable_expire":s.dns.disable_expire});
+    if s.dns.strategy != DnsStrategy::Auto {
+        output["strategy"] = json!(s.dns.strategy);
+    }
     if s.dns.cache_capacity == 0 {
         output["disable_cache"] = true.into();
     } else {
