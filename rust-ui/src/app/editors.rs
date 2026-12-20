@@ -273,6 +273,20 @@ impl App {
             form.advanced = !form.advanced;
         }
         if form.advanced {
+            c::switch_line(
+                ui,
+                l.t(
+                    "Удалять недоступные после URL-теста",
+                    "Remove unavailable after URL test",
+                ),
+                &mut form.group.auto_clear_unavailable,
+            );
+            if form.group.auto_clear_unavailable {
+                c::caption(ui,l.t(
+                    "После проверки ядро удалит недоступные профили без зависимостей, если в этой группе ответил хотя бы один сервер.",
+                    "The core removes failed profiles without dependencies if at least one tested server in this group responds.",
+                ));
+            }
             let mut choices = vec![(None, l.t("Без профиля", "None"))];
             choices.extend(
                 self.store

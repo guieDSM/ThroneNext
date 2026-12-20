@@ -12,7 +12,8 @@ use std::{
 };
 
 const PAGE: u16 = 128;
-const MAX_PENDING: usize = 16;
+// Match the v1 SDK window. Queued requests keep their correlation IDs.
+const MAX_PENDING: usize = 4;
 const TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]

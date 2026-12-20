@@ -9,7 +9,15 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+schema = ["dep:schemars", "throne-model/schema"]
+
+[[example]]
+name = "schema"
+required-features = ["schema"]
+
 [dependencies]
+schemars = {workspace = true, optional = true}
 throne-model.workspace = true
 serde.workspace = true
 serde_json.workspace = true

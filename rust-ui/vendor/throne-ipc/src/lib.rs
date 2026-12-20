@@ -1,6 +1,9 @@
 //! Versioned UI wire types and framed transport.
 #![forbid(unsafe_code)]
 
+mod client;
+pub use client::Client;
+
 use model::*;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::io::{Read, Write};
@@ -9,10 +12,13 @@ use zeroize::Zeroizing;
 
 pub const VERSION: u16 = 1;
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Request {
+    #[cfg_attr(feature = "schema", schemars(range(min = 1, max = 1)))]
     pub version: u16,
+    #[cfg_attr(feature = "schema", schemars(range(min = 1)))]
     pub id: u64,
     pub command: Command,
 }
@@ -28,6 +34,7 @@ impl Request {
 }
 
 /// Each operation is explicit. No IPC argument selects files, executables or command lines.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Command {
@@ -244,6 +251,7 @@ pub enum Command {
     Shutdown {},
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ExportFormat {
@@ -252,6 +260,7 @@ pub enum ExportFormat {
     Base64,
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Topic {
@@ -263,6 +272,7 @@ pub enum Topic {
     Catalog,
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Frame {
@@ -271,6 +281,7 @@ pub enum Frame {
     Event { sequence: u64, event: Event },
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Deserialize, Serialize)]
 #[serde(
     tag = "kind",
@@ -319,6 +330,7 @@ pub enum Reply {
     Code(OtpCode),
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Preview {
@@ -326,6 +338,7 @@ pub struct Preview {
     pub kind: Protocol,
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Source {
@@ -334,6 +347,7 @@ pub struct Source {
     pub route: bool,
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(
     tag = "kind",
@@ -375,6 +389,7 @@ impl Event {
     }
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Level {
@@ -383,6 +398,7 @@ pub enum Level {
     Error,
 }
 
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Log {
@@ -446,12 +462,20 @@ pub fn read<T: DeserializeOwned>(r: &mut impl Read) -> Result<Option<T>> {
 }
 
 pub fn write<T: Serialize>(w: &mut impl Write, message: &T) -> Result<()> {
+    write_bytes(w, &encode(message)?)
+}
+
+fn encode<T: Serialize>(message: &T) -> Result<Zeroizing<Vec<u8>>> {
     let buf = Zeroizing::new(serde_json::to_vec(message).map_err(|_| Error::InvalidFrame)?);
     if buf.len() > MAX_FRAME {
         return Err(Error::LimitExceeded);
     }
+    Ok(buf)
+}
+
+fn write_bytes(w: &mut impl Write, buf: &[u8]) -> Result<()> {
     w.write_all(&(buf.len() as u32).to_le_bytes())
-        .and_then(|_| w.write_all(&buf))
+        .and_then(|_| w.write_all(buf))
         .and_then(|_| w.flush())
         .map_err(|_| Error::Io)
 }
@@ -459,6 +483,14 @@ pub fn write<T: Serialize>(w: &mut impl Write, message: &T) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn start_must_identify_the_profile_even_when_zero_is_a_valid_id() {
+        assert!(serde_json::from_str::<Command>(r#"{"op":"start","start":{}}"#).is_err());
+        assert!(
+            serde_json::from_str::<Command>(r#"{"op":"start","start":{"profile_id":0}}"#).is_ok()
+        );
+    }
 
     #[test]
     fn greeting_and_replay() {

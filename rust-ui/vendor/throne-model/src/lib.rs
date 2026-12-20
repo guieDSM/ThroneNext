@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use std::fmt;
 
 /// Only stable, non-sensitive codes cross the boundary. The UI localizes them.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Error {
@@ -59,6 +60,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 pub type Id = i64;
 
 /// Sensitive fields are serialized only on explicit edit/export or input paths.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct Secret(pub String);
