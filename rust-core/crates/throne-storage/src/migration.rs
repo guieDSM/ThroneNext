@@ -179,6 +179,18 @@ impl Store {
                     }else{unhandled.insert(k.into(),json!(v));}
                     Ok(())
                 })?;
+                if let Some(flag) = unhandled.remove("inbound_auth") {
+                    match flag.as_str() {
+                        Some("1" | "true") => {
+                            let mut credential=|name:&str|unhandled.remove(name)
+                                .and_then(|v|v.as_str().map(|s|Secret(s.to_string()))).ok_or(BAD);
+                            s.mixed_auth=Some(MixedAuth{username:credential("inbound_user")?,password:credential("inbound_pass")?});
+                            report.settings+=3;
+                        }
+                        Some("0" | "false")=>report.settings+=1,
+                        _=>return Err(BAD),
+                    }
+                }
                 self.put_settings(&s)?;
                 if !unhandled.is_empty(){self.archive("settings",0,&Value::Object(unhandled))?;}
             }

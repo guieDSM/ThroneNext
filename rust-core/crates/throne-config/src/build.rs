@@ -67,6 +67,12 @@ pub fn compile(
     let mut inbounds = vec![
         json!({"type":"mixed","tag":"mixed-in","listen":"127.0.0.1","listen_port":mixed_port}),
     ];
+    if let Some(auth) = &s.mixed_auth {
+        if start.system_proxy {
+            return Err(Error::InvalidConfig);
+        }
+        inbounds[0]["users"] = json!([auth]);
+    }
     if let Some(port) = s.dns.listen_port {
         ports.reserve(port)?;
         inbounds

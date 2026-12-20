@@ -401,10 +401,18 @@ impl Default for Tun {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct MixedAuth {
+    pub username: Secret,
+    pub password: Secret,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
     /// 0 selects an ephemeral port at start.
     pub mixed_port: u16,
+    pub mixed_auth: Option<MixedAuth>,
     pub dns: Dns,
     pub tun: Tun,
     pub stats: bool,
@@ -421,6 +429,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             mixed_port: 2080,
+            mixed_auth: None,
             dns: Dns::default(),
             tun: Tun::default(),
             stats: true,

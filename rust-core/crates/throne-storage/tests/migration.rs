@@ -108,6 +108,31 @@ fn import_preserves_ids_order_counters_and_sources() {
 }
 
 #[test]
+fn authentication_must_migrate_as_a_unit() {
+    let tmp = tempfile::tempdir().unwrap();
+    let source = tmp.path().join("throne.db");
+    fixture(&source, &tmp.path().join("stats.db"));
+    let store = Store::memory().unwrap();
+    let add = |key: &str, value: &str| {
+        Connection::open(&source)
+            .unwrap()
+            .execute("INSERT INTO settings VALUES(?,?)", [key, value])
+            .unwrap();
+    };
+    add("inbound_auth", "1");
+    add("inbound_user", "owner");
+    assert_eq!(store.migrate(&source, None), Err(Error::InvalidInput));
+    assert!(store.groups().unwrap().is_empty());
+    add("inbound_pass", "fixture-only");
+    assert_eq!(store.migrate(&source, None).unwrap().settings, 5);
+    let settings = store.settings().unwrap();
+    assert!(!format!("{settings:?}").contains("fixture-only"));
+    let auth = settings.mixed_auth.unwrap();
+    assert_eq!(auth.username.0, "owner");
+    assert_eq!(auth.password.0, "fixture-only");
+}
+
+#[test]
 fn late_error_rolls_back_everything_and_views_rejected() {
     let tmp = tempfile::tempdir().unwrap();
     let source = tmp.path().join("throne.db");

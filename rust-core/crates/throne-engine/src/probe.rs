@@ -1,9 +1,13 @@
-use crate::{Engines, Prepared};
+use crate::{Engines, Prepared, Reservations};
 use std::{
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        mpsc,
+    },
     time::{Duration, Instant},
 };
-use throne_config::{Catalog, endpoint};
+use throne_config::{Catalog, PortAllocator, endpoint};
 use throne_model::*;
 
 pub struct ProbePlan {
@@ -14,7 +18,7 @@ pub struct ProbePlan {
 }
 enum Target {
     Tcp(String, u16),
-    ThroughProxy(Box<Prepared>, Secret),
+    ThroughProxy(Box<Prepared>, Secret, MixedAuth),
 }
 
 /// Run tests in isolated, ephemeral listeners. Never change OS settings, use
@@ -37,8 +41,13 @@ pub fn prepare_probe(
             _ => return Err(Error::InvalidUrl),
         };
         remote_url(&url.0)?;
+        let auth = MixedAuth {
+            username: Secret("throne".into()),
+            password: Reservations::default().secret()?,
+        };
         let mut s = Settings {
             mixed_port: 0,
+            mixed_auth: Some(auth.clone()),
             stats: false,
             dns: settings.dns.clone(),
             ..Settings::default()
@@ -54,7 +63,7 @@ pub fn prepare_probe(
             ..Route::default()
         };
         let config = Prepared::new(db, &s, &start, &route)?;
-        Target::ThroughProxy(Box::new(config), url)
+        Target::ThroughProxy(Box::new(config), url, auth)
     };
     Ok(ProbePlan {
         target,
@@ -72,7 +81,9 @@ impl ProbePlan {
             }
             match self.target {
                 Target::Tcp(host, port) => {
-                    let ms = throne_net::tcp_latency(&host, port, self.timeout)?;
+                    let ms = interruptible(cancel, self.timeout, move |flag| {
+                        throne_net::tcp_latency(&host, port, self.timeout, flag)
+                    })?;
                     Ok(TestResult {
                         profile_id: self.id,
                         latency_ms: Some(ms),
@@ -80,16 +91,20 @@ impl ProbePlan {
                         ..TestResult::default()
                     })
                 }
-                Target::ThroughProxy(p, url) => {
+                Target::ThroughProxy(p, url, auth) => {
                     let proxy = engines.start(*p, cancel)?;
-                    throne_net::probe(
-                        proxy.port(),
-                        self.id,
-                        self.kind,
-                        &url.0,
-                        self.timeout,
-                        cancel,
-                    )
+                    let port = proxy.port();
+                    interruptible(cancel, self.timeout, move |flag| {
+                        throne_net::probe(
+                            port,
+                            &auth,
+                            self.id,
+                            self.kind,
+                            &url.0,
+                            self.timeout,
+                            flag,
+                        )
+                    })
                 }
             }
         })();
@@ -108,5 +123,82 @@ impl ProbePlan {
             elapsed_ms: t.elapsed().as_millis() as u64,
             ..TestResult::default()
         }
+    }
+}
+
+// The OS resolver and a blocking TLS read may outlive cancellation. Keep the
+// engine on the supervising thread so it is always killed and reaped promptly.
+// Every outstanding blocking call, including a cancelled one, holds a slot.
+fn interruptible<T: Send + 'static>(
+    cancel: &AtomicBool,
+    timeout: Duration,
+    operation: impl FnOnce(&AtomicBool) -> Result<T> + Send + 'static,
+) -> Result<T> {
+    static PENDING: AtomicUsize = AtomicUsize::new(0);
+    struct Slot;
+    impl Drop for Slot {
+        fn drop(&mut self) {
+            PENDING.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+    if cancel.load(Ordering::Acquire) {
+        return Err(Error::Cancelled);
+    }
+    let pending = PENDING.fetch_add(1, Ordering::AcqRel);
+    let slot = Slot;
+    if pending >= 20 {
+        return Err(Error::Busy);
+    }
+    let (tx, rx) = mpsc::sync_channel(1);
+    let stop = Arc::new(AtomicBool::new(false));
+    let flag = stop.clone();
+    let start = Instant::now();
+    std::thread::Builder::new()
+        .name("probe-io".into())
+        .spawn(move || {
+            let _slot = slot;
+            if !flag.load(Ordering::Acquire) {
+                let _ = tx.send(operation(&flag));
+            }
+        })
+        .map_err(|_| Error::Unavailable)?;
+    loop {
+        if cancel.load(Ordering::Acquire) || start.elapsed() >= timeout {
+            stop.store(true, Ordering::Release);
+            return Err(if cancel.load(Ordering::Acquire) {
+                Error::Cancelled
+            } else {
+                Error::Timeout
+            });
+        }
+        let wait = timeout
+            .saturating_sub(start.elapsed())
+            .min(Duration::from_millis(25));
+        match rx.recv_timeout(wait) {
+            Ok(result) => return result,
+            Err(mpsc::RecvTimeoutError::Disconnected) => return Err(Error::Internal),
+            Err(mpsc::RecvTimeoutError::Timeout) => (),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn blocking_operation_cannot_hold_shutdown_open() {
+        let stop = Arc::new(AtomicBool::new(false));
+        let signal = stop.clone();
+        let (release, rx) = mpsc::channel();
+        let (done, wait) = mpsc::channel();
+        let result = interruptible(&stop, Duration::from_secs(3), move |flag| {
+            signal.store(true, Ordering::Release);
+            rx.recv_timeout(Duration::from_secs(3)).unwrap();
+            done.send(flag.load(Ordering::Acquire)).unwrap();
+            Ok(())
+        });
+        assert_eq!(result, Err(Error::Cancelled));
+        release.send(()).unwrap();
+        assert!(wait.recv_timeout(Duration::from_secs(1)).unwrap());
     }
 }

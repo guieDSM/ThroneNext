@@ -70,6 +70,12 @@ pub fn validate_settings(s: &Settings) -> Result<()> {
         return Err(bad);
     }
     remote_url(&s.test_url)?;
+    if let Some(auth) = &s.mixed_auth {
+        if text(&auth.username.0, 255)?.contains(':') {
+            return Err(bad);
+        }
+        text(&auth.password.0, 255)?;
+    }
     for b in &s.bypass {
         text(b, 253)?;
         if b != "<local>"

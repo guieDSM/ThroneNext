@@ -173,7 +173,7 @@ fn selector_tag(tag: &str) -> Result<&str> {
     }
 }
 
-pub fn tcp_latency(server: &str, port: u16, timeout: Duration) -> Result<u32> {
+pub fn tcp_latency(server: &str, port: u16, timeout: Duration, cancel: &AtomicBool) -> Result<u32> {
     let addr = host(server)?;
     if port == 0 {
         return Err(Error::InvalidInput);
@@ -183,7 +183,13 @@ pub fn tcp_latency(server: &str, port: u16, timeout: Duration) -> Result<u32> {
         .to_socket_addrs()
         .map_err(|_| Error::Network)?;
     for address in addresses.take(8) {
-        let remaining = timeout.checked_sub(start.elapsed()).ok_or(Error::Timeout)?;
+        if cancel.load(Ordering::Acquire) {
+            return Err(Error::Cancelled);
+        }
+        let remaining = timeout
+            .checked_sub(start.elapsed())
+            .filter(|v| !v.is_zero())
+            .ok_or(Error::Timeout)?;
         if TcpStream::connect_timeout(&address, remaining).is_ok() {
             return Ok(millis(start).max(1));
         }
@@ -203,6 +209,7 @@ fn millis(start: Instant) -> u32 {
 /// fails the job instead of falling back to a direct request.
 pub fn probe(
     port: u16,
+    auth: &MixedAuth,
     id: Id,
     kind: TestKind,
     url: &str,
@@ -216,7 +223,13 @@ pub fn probe(
         return Err(Error::InvalidInput);
     }
     let url = remote_url(url)?;
-    let proxy = Proxy::new(&format!("http://127.0.0.1:{port}")).map_err(map_error)?;
+    let proxy = Proxy::builder(ureq::ProxyProtocol::Http)
+        .host("127.0.0.1")
+        .port(port)
+        .username(&auth.username.0)
+        .password(&auth.password.0)
+        .build()
+        .map_err(map_error)?;
     let agent = config(timeout)
         .proxy(Some(proxy))
         .https_only(true)
