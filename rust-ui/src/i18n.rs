@@ -247,6 +247,18 @@ impl Lang {
                 "Проверьте формат профиля маршрутизации и условия правил.",
                 "Check the routing profile format and rule conditions.",
             ),
+            Issue::Chain => self.t(
+                "Выберите от 1 до 16 разных серверов. Цепочка не может включать саму себя.",
+                "Choose 1 to 16 distinct servers. A chain cannot include itself.",
+            ),
+            Issue::Pattern => self.t(
+                "Проверьте регулярное выражение. Предел длины — 512 байт.",
+                "Check the regular expression. The limit is 512 bytes.",
+            ),
+            Issue::Selector => self.t(
+                "Проверьте ограничения автовыбора и двухбуквенные коды стран через запятую.",
+                "Check selector limits and use comma-separated two-letter country codes.",
+            ),
             Issue::InvalidProfile => self.t(
                 "Профиль не прошёл проверку. Проверьте поля и формат.",
                 "Profile validation failed. Check the fields and format.",

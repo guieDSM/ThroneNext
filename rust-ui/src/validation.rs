@@ -24,6 +24,9 @@ pub enum Issue {
     EmptySelection,
     InvalidRoute,
     InvalidProfile,
+    Chain,
+    Selector,
+    Pattern,
     Password,
     Uuid,
     Json,
@@ -315,6 +318,21 @@ pub fn settings(value: &crate::core_client::dto::Settings) -> Checked<()> {
         return Err(Issue::Endpoint);
     }
     Ok(())
+}
+
+pub fn name_filter(input: &str) -> Checked<Option<regex::Regex>> {
+    if input.is_empty() {
+        return Ok(None);
+    }
+    crate::core_client::dto::text(input, 512).map_err(|_| Issue::Pattern)?;
+    regex::RegexBuilder::new(input)
+        .case_insensitive(true)
+        .size_limit(128 * 1024)
+        .dfa_size_limit(128 * 1024)
+        .nest_limit(32)
+        .build()
+        .map(Some)
+        .map_err(|_| Issue::Pattern)
 }
 
 #[cfg(test)]

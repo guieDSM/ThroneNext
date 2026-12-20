@@ -11,6 +11,8 @@ const SCENES: &[&str] = &[
     "groups",
     "edit-profile",
     "invalid-profile",
+    "chain",
+    "selector",
     "import",
     "import-preview",
     "edit-group",
@@ -129,6 +131,29 @@ impl Preview {
                     app.fetch(Op::Backups {}, Purpose::Backups);
                 }
                 "profiles" => app.go(Page::Profiles),
+                "chain" | "selector" => {
+                    use crate::forms::{Composite, ProfileForm};
+                    app.go(Page::Profiles);
+                    let mut form = ProfileForm::new(
+                        1,
+                        if scene == "chain" {
+                            dto::Protocol::Chain
+                        } else {
+                            dto::Protocol::Autoselector
+                        },
+                    );
+                    if scene == "chain" {
+                        form.name = "London → Helsinki".into();
+                        form.composite = Some(Composite::Chain(vec![7, 1]));
+                    } else {
+                        form.name = "Северная Европа".into();
+                        if let Some(Composite::Selector(s)) = &mut form.composite {
+                            s.gid = 2;
+                            s.country_filter = "FI, SE, DK".into();
+                        }
+                    }
+                    app.show(Dialog::Profile(Box::new(form)));
+                }
                 "general" | "network" | "dns" | "tun" | "security" | "core" | "shortcuts"
                 | "otp" => {
                     use settings::Section::*;

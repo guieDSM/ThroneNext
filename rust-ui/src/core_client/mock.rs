@@ -12,6 +12,7 @@ use crate::{
 use std::{collections::BTreeMap, thread};
 
 mod otp;
+mod selector;
 
 pub(super) fn spawn(worker: Worker, empty: bool) -> crate::validation::Checked<()> {
     thread::Builder::new()
@@ -39,6 +40,7 @@ struct Peer {
     data: Records,
     settings: Settings,
     runtime: Runtime,
+    history: BTreeMap<(Id, Id), SelectorUsage>,
     stats: Stats,
     topics: Vec<Topic>,
     sequence: u64,
@@ -57,6 +59,7 @@ impl Peer {
             data: Records::new(empty),
             settings: Settings::default(),
             runtime: Runtime::default(),
+            history: BTreeMap::new(),
             topics: vec![],
             sequence: 0,
             events: vec![],
@@ -161,6 +164,11 @@ impl Peer {
         }
         if self.runtime.profile_id.is_some() {
             return Err(Error::Busy);
+        }
+        if self.data.profiles[&start.profile_id].1.kind == Protocol::Autoselector
+            && self.plan(start.profile_id)?.built.is_empty()
+        {
+            return Err(Error::Unavailable);
         }
         Ok(())
     }
@@ -372,6 +380,7 @@ impl Peer {
             }
             Start { start } => {
                 self.validate_start(&start)?;
+                self.record_build(start.profile_id)?;
                 self.runtime = Runtime {
                     profile_id: Some(start.profile_id),
                     route_id: start.route_id,
@@ -823,14 +832,14 @@ impl Peer {
                 Reply::Ok
             }
             Cancel { .. } | Shutdown {} => Reply::Ok,
-            Selector {} => Reply::Selection(Selection {
-                selected: "Helsinki".into(),
-                members: vec!["Helsinki".into(), "Riga".into()],
-                history: vec![31, 28, 26],
-                active_id: Some(1),
-                pinned_id: None,
-                measurements: vec![],
-            }),
+            SelectorPlan { profile_id } => Reply::SelectorPlan(self.plan(profile_id)?),
+            SelectorHistory { profile_id } => Reply::SelectorHistory(self.usage(profile_id)?),
+            Selector {} => Reply::Selection(self.selection()?),
+            Select { member } => self.select(member)?,
+            Recheck {} => {
+                self.selection()?;
+                self.finish(None)
+            }
             _ => return Err(Error::Unsupported),
         })
     }

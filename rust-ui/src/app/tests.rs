@@ -75,6 +75,7 @@ impl WindowTest {
         self.frame(vec![key_event(false)]);
     }
 
+    #[track_caller]
     fn text(&mut self, label: &str) -> Pos2 {
         self.frame(vec![]);
         let output = self.frame(vec![]);
@@ -98,8 +99,13 @@ impl WindowTest {
             .unwrap_or_else(|| panic!("missing visible label {label} at {:?}", self.size))
     }
 
+    #[track_caller]
     fn click(&mut self, label: &str) {
         let pos = self.text(label);
+        self.click_at(pos);
+    }
+
+    fn click_at(&mut self, pos: Pos2) {
         let mouse = |pressed| Input::PointerButton {
             pos,
             button: egui::PointerButton::Primary,
@@ -218,4 +224,74 @@ fn selecting_all_after_catalog_shrinks_does_not_reuse_indexes() {
     w.app.store.profiles = Default::default();
     w.key(Key::A, Modifiers::COMMAND);
     assert!(w.app.catalog.selection.is_empty());
+}
+
+#[test]
+fn group_menu_uses_the_selected_id() {
+    let mut w = WindowTest::new("--mock");
+    w.app.go(Page::Profiles);
+    let group_menu = w.text("All groups");
+    w.click_at(group_menu);
+    w.click("Baltic");
+    assert_eq!(w.app.catalog.filter.group, Some(3));
+    assert_eq!(w.app.catalog.index.rows.len(), 3);
+    w.click_at(group_menu);
+    w.click("All groups");
+    assert_eq!(w.app.catalog.index.rows.len(), 12);
+}
+
+#[test]
+fn automatic_choice_and_pinned_server_round_trip() {
+    let mut w = WindowTest::new("--mock");
+    let mut profile = crate::forms::ProfileForm::new(2, dto::Protocol::Autoselector);
+    profile.name = "Automatic north".into();
+    w.app.fetch(
+        Op::SaveProfile {
+            id: None,
+            group_id: 1,
+            profile: profile.build().unwrap(),
+        },
+        Purpose::SaveProfile,
+    );
+    w.until(|a| a.dialog.is_none() && a.store.profiles.len() == 13);
+    let id = w
+        .app
+        .store
+        .profiles
+        .iter()
+        .find(|p| p.protocol == "autoselector")
+        .unwrap()
+        .id;
+    w.app.store.link.selected = Some(id);
+    w.click("Server selection");
+    w.until(|a| a.waiting.is_none());
+    w.text("Helsinki");
+    w.text("No reply");
+    w.key(Key::Escape, Modifiers::NONE);
+    w.click("Connect");
+    w.until(|a| a.store.link.phase == Phase::Online);
+    w.click("Server selection");
+    w.until(|a| a.waiting.is_none());
+    let pin_menu = w.text("Automatic");
+    w.click_at(pin_menu);
+    w.click("Stockholm");
+    w.click("Apply");
+    w.until(|a| a.waiting.is_none());
+    assert!(w.app.dialog_issue.is_none());
+    w.key(Key::Escape, Modifiers::NONE);
+    w.click("Server selection");
+    w.until(|a| a.waiting.is_none());
+    w.text("38 ms   ·   Active");
+    w.click("History");
+    w.until(|a| a.waiting.is_none());
+    w.text("Helsinki");
+    w.click("Live");
+    w.until(|a| a.waiting.is_none());
+    w.frame(vec![]);
+    w.frame(vec![]);
+    w.click_at(pin_menu);
+    w.click("Automatic");
+    w.click("Apply");
+    w.until(|a| a.waiting.is_none());
+    w.text("26 ms   ·   Active");
 }

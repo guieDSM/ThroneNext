@@ -35,14 +35,26 @@ impl App {
         c::line(ui, 38., |ui| {
             ui.label(l.t("Протокол", "Protocol"));
             ui.add_enabled_ui(form.id.is_none(), |ui| {
-                if c::combo(ui, "protocol", &mut form.kind, PROTOCOLS, 158.) && old != form.kind {
+                const N: usize = PROTOCOLS.len();
+                let choices: [_; N] = std::array::from_fn(|i| {
+                    let (kind, name) = PROTOCOLS[i];
+                    (
+                        kind,
+                        match kind {
+                            dto::Protocol::Chain => l.t("Цепочка", name),
+                            dto::Protocol::Autoselector => l.t("Автовыбор", name),
+                            _ => name,
+                        },
+                    )
+                });
+                if c::combo(ui, "protocol", &mut form.kind, &choices, 158.) && old != form.kind {
                     let mut fresh = ProfileForm::new(form.group, form.kind);
                     fresh.name = std::mem::take(&mut form.name);
                     fresh.server = std::mem::take(&mut form.server);
                     *form = fresh;
                 }
             });
-            if form.basic() {
+            if form.has_fields() {
                 c::trailing(ui, |ui| {
                     if c::quiet(
                         ui,
@@ -75,6 +87,13 @@ impl App {
                     &mut form.raw.0,
                     11,
                 );
+            }
+        } else if let Some(composite) = &mut form.composite {
+            match composite {
+                crate::forms::Composite::Chain(ids) => self.chain_editor(ui, form.id, ids),
+                crate::forms::Composite::Selector(options) => {
+                    self.selector_editor(ui, options, &mut form.reveal)
+                }
             }
         } else {
             ui.columns(2, |cols| {

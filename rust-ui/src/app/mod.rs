@@ -14,6 +14,7 @@ mod preview;
 mod route_import;
 mod routing;
 mod rule_editor;
+mod selector;
 mod settings;
 #[cfg(test)]
 mod tests;
@@ -474,6 +475,7 @@ impl App {
         }
         self.waiting = None;
         match (purpose, reply) {
+            (Purpose::Selection, reply) => self.selector_result(reply),
             (Purpose::Backups, Reply::Backups(list)) => self.show(Dialog::Backups(list)),
             (Purpose::Backup, Reply::Backup(copy)) => {
                 if let Some(Dialog::Backups(list)) = &mut self.dialog {

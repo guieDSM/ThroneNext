@@ -70,7 +70,7 @@ fn header(ui: &mut Ui, title: &str) {
     ui.add_space(2.);
 }
 
-fn number<N: egui::emath::Numeric>(
+pub(super) fn number<N: egui::emath::Numeric>(
     ui: &mut Ui,
     label: &str,
     value: &mut N,

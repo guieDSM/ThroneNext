@@ -9,7 +9,7 @@ pub(super) struct Restore {
     parts: Vec<BackupPart>,
 }
 
-fn date(at: i64) -> String {
+pub(super) fn date(at: i64) -> String {
     time::OffsetDateTime::from_unix_timestamp(at)
         .map(|t| {
             format!(

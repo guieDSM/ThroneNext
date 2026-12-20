@@ -17,6 +17,7 @@ ipnet = { version = "2", features = ["serde"] }
 percent-encoding = "2"
 psl = "2"
 qrcode = { version = "0.14", default-features = false }
+regex = "1"
 rfd = "0.15"
 rqrr = { version = "0.10", default-features = false }
 serde = { version = "1", features = ["derive", "rc"] }

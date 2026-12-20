@@ -17,6 +17,7 @@ pub(super) struct Catalog {
 
 #[derive(Clone, Copy)]
 enum ItemAction {
+    Inspect,
     Choose,
     Connect,
     Edit,
@@ -390,7 +391,13 @@ impl App {
                                     .select(id, n, &source, ui.input(|i| i.modifiers));
                             }
                             r.context_menu(|ui| {
-                                if let Some(a) = item_menu(ui, l, current, active) {
+                                if let Some(a) = item_menu(
+                                    ui,
+                                    l,
+                                    current,
+                                    active,
+                                    row.protocol == "autoselector",
+                                ) {
                                     action = Some((a, vec![id]));
                                 }
                             });
@@ -425,7 +432,13 @@ impl App {
                             }
                             let more = c::tool(ui, icon::DOTS_THREE, l.t("Действия", "Actions"));
                             egui::Popup::menu(&more).show(|ui| {
-                                if let Some(a) = item_menu(ui, l, current, active) {
+                                if let Some(a) = item_menu(
+                                    ui,
+                                    l,
+                                    current,
+                                    active,
+                                    row.protocol == "autoselector",
+                                ) {
                                     action = Some((a, vec![id]));
                                 }
                             });
@@ -546,6 +559,7 @@ impl App {
                     Purpose::EditProfile(id, matches!(action, ItemAction::Duplicate)),
                 );
             }
+            ItemAction::Inspect => self.show_selector(id),
             ItemAction::Favorite => {
                 let favorite = if self.store.favorites.remove(&id) {
                     false
@@ -621,9 +635,23 @@ fn columns(r: Rect) -> [Rect; 4] {
     ]
 }
 
-fn item_menu(ui: &mut Ui, l: Lang, current: bool, active: bool) -> Option<ItemAction> {
+fn item_menu(
+    ui: &mut Ui,
+    l: Lang,
+    current: bool,
+    active: bool,
+    selector: bool,
+) -> Option<ItemAction> {
     ui.set_min_width(182.);
     let mut action = None;
+    if selector
+        && ui
+            .button(l.t("Автовыбор сервера", "Server selection"))
+            .clicked()
+    {
+        ui.close();
+        return Some(ItemAction::Inspect);
+    }
     for (item, text, enabled) in [
         (
             ItemAction::Connect,

@@ -36,6 +36,27 @@ pub const PROTOCOLS: &[(Protocol, &str)] = {
     ]
 };
 
+pub enum Composite {
+    Chain(Vec<Id>),
+    Selector(Box<dto::Selector>),
+}
+
+impl Composite {
+    fn parse(kind: Protocol, value: &Value) -> Option<Self> {
+        match kind {
+            Protocol::Chain if value["type"] == "chain" => {
+                serde_json::from_value(value["list"].clone())
+                    .ok()
+                    .map(Self::Chain)
+            }
+            Protocol::Autoselector => serde_json::from_value(value.clone())
+                .ok()
+                .map(Self::Selector),
+            _ => None,
+        }
+    }
+}
+
 pub struct ProfileForm {
     pub id: Option<Id>,
     pub group: Id,
@@ -51,6 +72,7 @@ pub struct ProfileForm {
     pub sni: String,
     pub raw: Secret,
     pub detailed: bool,
+    pub composite: Option<Composite>,
     pub reveal: bool,
 }
 
@@ -117,11 +139,15 @@ impl ProfileForm {
                 .unwrap_or_default()
                 .into(),
             raw: Secret(format!("{value:#}")),
+            composite: Composite::parse(profile.kind, value),
             detailed: false,
             reveal: false,
         };
-        form.detailed = !form.basic() || value.get("server_ports").is_some();
+        form.detailed = !form.has_fields() || value.get("server_ports").is_some();
         form
+    }
+    pub fn has_fields(&self) -> bool {
+        self.basic() || self.composite.is_some()
     }
     pub fn basic(&self) -> bool {
         use Protocol::*;
@@ -172,6 +198,13 @@ impl ProfileForm {
         if self.detailed {
             return Ok(value);
         }
+        if let Some(composite) = &self.composite {
+            match composite {
+                Composite::Chain(ids) => value["list"] = json!(ids),
+                Composite::Selector(options) => value = json!(options),
+            }
+            return Ok(value);
+        }
         value["type"] = json!(self.kind.as_str());
         let server = if validate {
             validation::host(&self.server)?
@@ -219,7 +252,9 @@ impl ProfileForm {
     pub fn switch_view(&mut self) -> Checked<()> {
         let value = self.settings(false)?;
         if self.detailed {
-            if !self.basic() || value.get("server_ports").is_some() {
+            if !self.basic() && Composite::parse(self.kind, &value).is_none()
+                || value.get("server_ports").is_some()
+            {
                 return Err(Issue::Unsupported);
             }
             *self = Self::from_profile(
@@ -241,6 +276,59 @@ impl ProfileForm {
     pub fn build(&self) -> Checked<dto::Profile> {
         let name = validation::name(&self.name)?;
         let settings = self.settings(true)?;
+        if self.kind == Protocol::Chain {
+            let Some(Composite::Chain(ids)) = Composite::parse(self.kind, &settings) else {
+                return Err(Issue::InvalidProfile);
+            };
+            if ids.is_empty()
+                || ids.len() > 16
+                || ids
+                    .iter()
+                    .enumerate()
+                    .any(|(n, id)| *id < 0 || Some(*id) == self.id || ids[..n].contains(id))
+            {
+                return Err(Issue::Chain);
+            }
+        }
+        if self.kind == Protocol::Autoselector {
+            let Some(Composite::Selector(options)) = Composite::parse(self.kind, &settings) else {
+                return Err(Issue::InvalidProfile);
+            };
+            if options.gid < 0
+                || !(1..=3000).contains(&options.pool_cap)
+                || !(1..=512).contains(&options.build_limit)
+                || options.build_limit > options.pool_cap
+                || !(10..=86400).contains(&options.interval_sec)
+                || !(10..=86400).contains(&options.bench_interval_sec)
+                || !(3..=86400).contains(&options.watch_interval_sec)
+                || !(5..=86400).contains(&options.balance_interval_sec)
+                || !(1..=512).contains(&options.active_size)
+                || !(1..=512).contains(&options.expected)
+                || !(1..=100).contains(&options.sampling)
+                || options.dial_retries > 16
+                || options.max_rtt_ms > 60000
+                || options.result_validity_mins > 525600
+                || (options.mode == dto::SelectorMode::Urltest
+                    && (options.balance
+                        || !options.connectivity_url.is_empty()
+                        || options.max_rtt_ms != 0))
+                || options.pinned_id.is_some_and(|id| id < 0)
+                || (!options.country_filter.is_empty()
+                    && options
+                        .country_filter
+                        .split(',')
+                        .map(str::trim)
+                        .any(|s| s.len() != 2 || !s.bytes().all(|b| b.is_ascii_alphabetic())))
+            {
+                return Err(Issue::Selector);
+            }
+            validation::name_filter(&options.name_filter)?;
+            for url in [&options.test_url, &options.connectivity_url] {
+                if !url.is_empty() && dto::remote_url(url).is_err() {
+                    return Err(Issue::Url);
+                }
+            }
+        }
         if settings.as_object().is_none_or(|v| v.is_empty())
             || self.basic() && settings["type"] != self.kind.as_str()
         {
@@ -324,6 +412,41 @@ mod tests {
         t.name = "Riga".into();
         t.server = "example.org".into();
         assert_eq!(t.build().unwrap_err(), Issue::Password);
+    }
+    #[test]
+    fn composite_fields_preserve_order_and_reject_unsafe_references() {
+        let mut p = ProfileForm::new(1, Protocol::Chain);
+        p.name = "Chain".into();
+        p.id = Some(8);
+        for bad in [vec![], vec![4, 4], vec![1, 8], vec![-1], (1..=17).collect()] {
+            p.composite = Some(Composite::Chain(bad));
+            assert_eq!(p.build().unwrap_err(), Issue::Chain);
+        }
+        p.composite = Some(Composite::Chain(vec![4, 0, 2]));
+        p.switch_view().unwrap();
+        p.switch_view().unwrap();
+        assert_eq!(p.build().unwrap().settings["list"], json!([4, 0, 2]));
+        let mut s = ProfileForm::new(2, Protocol::Autoselector);
+        s.name = "Auto".into();
+        let Some(Composite::Selector(o)) = &mut s.composite else {
+            panic!()
+        };
+        o.country_filter = "DE, fi".into();
+        o.name_filter = "^(Stockholm|Berlin)$".into();
+        s.switch_view().unwrap();
+        s.switch_view().unwrap();
+        assert_eq!(s.build().unwrap().settings["gid"], 2);
+        let Some(Composite::Selector(o)) = &mut s.composite else {
+            panic!()
+        };
+        o.name_filter = "(invalid".into();
+        assert_eq!(s.build().unwrap_err(), Issue::Pattern);
+        let Some(Composite::Selector(o)) = &mut s.composite else {
+            panic!()
+        };
+        o.name_filter.clear();
+        o.country_filter = "France".into();
+        assert_eq!(s.build().unwrap_err(), Issue::Selector);
     }
     #[test]
     fn separate_local_group_and_subscription() {

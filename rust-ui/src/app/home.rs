@@ -15,6 +15,9 @@ impl App {
         let ready = link.ready() && !link.runtime.recovery_pending;
         let has_profile = link.current().is_some();
         let current = self.store.current();
+        let selector = current
+            .filter(|p| p.protocol == "autoselector")
+            .map(|p| p.id);
         let server = current
             .map(|p| {
                 let protocol = p.protocol.to_uppercase();
@@ -280,6 +283,15 @@ impl App {
                     c::line(ui, 34., |ui| {
                         if c::button(ui, l.exception(), icon::PLUS, c::Kind::Quiet).clicked() {
                             self.action(ui.ctx(), Action::Exception);
+                        }
+                        if let Some(id) = selector {
+                            c::trailing(ui, |ui| {
+                                if c::quiet(ui, l.t("Автовыбор сервера", "Server selection"))
+                                    .clicked()
+                                {
+                                    self.show_selector(id);
+                                }
+                            });
                         }
                     });
                 });
