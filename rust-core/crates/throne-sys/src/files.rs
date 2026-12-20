@@ -157,12 +157,19 @@ struct Data {
 #[derive(Clone)]
 pub struct StateDir(Arc<Data>);
 
-/// Only endpoint state is written here. A session gets a new, empty directory
-/// even when a previous engine died before its state could be removed.
-pub struct RunDir(tempfile::TempDir);
+const SESSION_PREFIX: &str = "session-";
+const SESSION_MARKER: &str = ".throne-session";
+const SESSION_RAND: usize = 24;
+
+/// Session state is private to one engine instance. Its directory holds
+/// the owner lock alive until the temporary files have been removed.
+pub struct RunDir {
+    dir: tempfile::TempDir,
+    _owner: StateDir,
+}
 impl RunDir {
     pub fn path(&self) -> &Path {
-        self.0.path()
+        self.dir.path()
     }
 }
 
@@ -265,12 +272,14 @@ impl StateDir {
             persist(&root, KEY, &encoded)?;
             key
         };
-        Ok(Self(Arc::new(Data {
+        let state = Self(Arc::new(Data {
             base: base.into(),
             root,
             key,
             _lock: lock,
-        })))
+        }));
+        state.reap_sessions();
+        Ok(state)
     }
 
     pub fn vault(&self) -> Vault {
@@ -297,6 +306,87 @@ impl StateDir {
         os::check_private(&dir, true)?;
         Ok(dir)
     }
+    /// A forced exit skips TempDir::drop. Reclaim only sessions bearing a
+    /// valid marker for this database key and exact random directory name.
+    /// Recovery of OS settings must still run when a stale folder is locked.
+    fn reap_sessions(&self) {
+        let Ok(entries) = fs::read_dir(&self.0.root) else {
+            return;
+        };
+        for entry in entries.take(2048).flatten() {
+            let file = entry.file_name();
+            let Some(name) = file.to_str() else { continue };
+            if name.strip_prefix(SESSION_PREFIX).is_some_and(|suffix| {
+                suffix.len() == SESSION_RAND && suffix.bytes().all(|b| b.is_ascii_alphanumeric())
+            }) {
+                let _ = self.reap_session(name);
+            }
+        }
+    }
+
+    fn reap_session(&self, name: &str) -> Result<()> {
+        let dir = self.0.root.join(name);
+        if dir.parent() != Some(self.0.root.as_path()) {
+            return Err(DENY);
+        }
+        check_dir(&dir)?;
+        os::check_private(&dir, true)?;
+        let marker = dir.join(SESSION_MARKER);
+        let proof = read_file(&marker, 1024)?;
+        let expected: String = self.vault().open("session", 0, &proof)?;
+        if expected != name {
+            return Err(DENY);
+        }
+
+        // Validate the entire tree first. Remove the proof last so a sharing
+        // violation while an engine exits can be retried at the next open.
+        let mut dirs = vec![dir];
+        let mut files = Vec::new();
+        let mut index = 0;
+        while index < dirs.len() {
+            for entry in fs::read_dir(&dirs[index]).map_err(|_| DENY)? {
+                if dirs.len() + files.len() >= 1024 {
+                    return Err(Error::LimitExceeded);
+                }
+                let path = entry.map_err(|_| DENY)?.path();
+                if path == marker {
+                    continue;
+                }
+                parts(&path)?;
+                let meta = path.symlink_metadata().map_err(|_| DENY)?;
+                if is_link(&meta) {
+                    return Err(DENY);
+                }
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::MetadataExt;
+                    if meta.dev() != self.0.root.symlink_metadata().map_err(|_| DENY)?.dev() {
+                        return Err(DENY);
+                    }
+                }
+                if meta.is_dir() {
+                    dirs.push(path);
+                } else if meta.is_file() {
+                    files.push(path);
+                } else {
+                    return Err(DENY);
+                }
+            }
+            index += 1;
+        }
+        for file in files {
+            checked_file(&file)?;
+            fs::remove_file(file).map_err(|_| Error::Io)?;
+        }
+        for d in dirs.iter().skip(1).rev() {
+            check_dir(d)?;
+            fs::remove_dir(d).map_err(|_| Error::Io)?;
+        }
+        checked_file(&marker)?;
+        fs::remove_file(marker).map_err(|_| Error::Io)?;
+        fs::remove_dir(&dirs[0]).map_err(|_| Error::Io)
+    }
+
     pub fn session(&self) -> Result<RunDir> {
         check_dir(&self.0.root)?;
         os::check_private(&self.0.root, true)?;
@@ -305,7 +395,7 @@ impl StateDir {
             return Err(DENY);
         }
         let mut builder = tempfile::Builder::new();
-        builder.prefix("session-").rand_bytes(24);
+        builder.prefix(SESSION_PREFIX).rand_bytes(SESSION_RAND);
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -314,7 +404,17 @@ impl StateDir {
         let dir = builder.tempdir_in(&self.0.root).map_err(|_| Error::Io)?;
         check_dir(dir.path())?;
         os::check_private(dir.path(), true)?;
-        Ok(RunDir(dir))
+        let name = dir
+            .path()
+            .file_name()
+            .and_then(|s| s.to_str())
+            .ok_or(DENY)?;
+        let proof = self.vault().seal("session", 0, name)?;
+        persist(dir.path(), SESSION_MARKER, &proof)?;
+        Ok(RunDir {
+            dir,
+            _owner: self.clone(),
+        })
     }
     pub fn backup(&self, at: i64) -> Result<PathBuf> {
         if at < 0 {
@@ -441,6 +541,35 @@ mod tests {
         assert!(b.path().exists());
         let state = StateDir::open(&temp.path().join("$HOME")).unwrap();
         assert!(state.session().is_err());
+    }
+
+    #[test]
+    fn stale_sessions_require_a_matching_proof_and_no_links() {
+        let temp = tempfile::tempdir().unwrap();
+        let state = StateDir::open(temp.path()).unwrap();
+        let stale = state.session().unwrap().dir.keep();
+        let second = state.session().unwrap().dir.keep();
+        let foreign = state.session().unwrap().dir.keep();
+        let backup = state.0.root.join("session-foreign");
+        fs::create_dir(&backup).unwrap();
+        fs::create_dir(stale.join("nested")).unwrap();
+        fs::write(stale.join("nested/state"), "test").unwrap();
+        fs::copy(stale.join(SESSION_MARKER), foreign.join(SESSION_MARKER)).unwrap();
+        fs::remove_file(second.join(SESSION_MARKER)).unwrap();
+        #[cfg(unix)]
+        let linked = {
+            let path = state.session().unwrap().dir.keep();
+            std::os::unix::fs::symlink(&backup, path.join("link")).unwrap();
+            path
+        };
+        drop(state);
+        let _reopened = StateDir::open(temp.path()).unwrap();
+        assert!(!stale.exists());
+        for dir in [second, foreign, backup] {
+            assert!(dir.exists());
+        }
+        #[cfg(unix)]
+        assert!(linked.exists());
     }
 
     #[test]
