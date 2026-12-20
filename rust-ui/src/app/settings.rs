@@ -2,6 +2,9 @@
 //! checked snapshot across tabs and are never applied while typing.
 use super::*;
 use crate::model::Settings;
+mod answers;
+pub(super) use answers::Answer;
+use answers::list as answers;
 
 #[derive(Default, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Section {
@@ -19,6 +22,7 @@ pub(super) struct Draft {
     value: Settings,
     bypass: String,
     original_bypass: String,
+    reveal: bool,
 }
 
 impl Draft {
@@ -29,6 +33,7 @@ impl Draft {
             value: settings.clone(),
             original_bypass: bypass.clone(),
             bypass,
+            reveal: false,
         }
     }
     pub(super) fn changed(&self) -> bool {
@@ -193,15 +198,22 @@ impl App {
                             );
                             return;
                         };
+                        let mut answer = None;
                         ui.add_enabled_ui(
                             self.store.ready_settings && self.store.link.ready(),
                             |ui| match other {
                                 Network => network(ui, draft, l, &self.store),
-                                Dns => dns(ui, &mut draft.value.dns, l),
+                                Dns => {
+                                    dns(ui, &mut draft.value.dns, l);
+                                    answer = answers(ui, &mut draft.value.dns, l);
+                                }
                                 Tun => tun(ui, &mut draft.value.tun, l),
                                 _ => {}
                             },
                         );
+                        if let Some(form) = answer {
+                            self.show(Dialog::Answer(form));
+                        }
                     }
                 }
             });
@@ -220,6 +232,13 @@ impl App {
         }
         match draft.build(self.store.link.desired.system_dns) {
             Ok(value) => {
+                if self.store.link.running()
+                    && let Err(e) = validation::listener(&value, &self.current_plan())
+                {
+                    self.settings.tab = Section::Network;
+                    self.report(e);
+                    return;
+                }
                 self.store.issue = None;
                 self.show(Dialog::Progress);
                 self.submit(
@@ -231,9 +250,9 @@ impl App {
             }
             Err(e) => {
                 self.settings.tab = match e {
-                    Issue::Dns | Issue::SystemDns => Section::Dns,
+                    Issue::Dns | Issue::SystemDns | Issue::DnsAnswer => Section::Dns,
                     Issue::Address => Section::Tun,
-                    Issue::Bypass => Section::Network,
+                    Issue::Bypass | Issue::ProxyAuth | Issue::NoListener => Section::Network,
                     _ => Section::Core,
                 };
                 self.report(e);
@@ -387,11 +406,14 @@ fn network(ui: &mut Ui, draft: &mut Draft, l: Lang, store: &Store) {
     header(ui, l.t("Локальный прокси", "Local proxy"));
     c::surface(ui, |ui| {
         let s = &mut draft.value;
-        status(
-            ui,
-            l.t("Адрес HTTP и SOCKS", "HTTP and SOCKS address"),
-            "127.0.0.1",
-        );
+        c::switch_line(ui, "HTTP / SOCKS    127.0.0.1", &mut s.mixed_enabled);
+        if !s.mixed_enabled {
+            c::caption(ui,l.t(
+                "Для подключения потребуется TUN или локальный DNS. Системный прокси будет недоступен.",
+                "Connections will require TUN or local DNS. System proxy will be unavailable.",
+            ));
+            return;
+        }
         c::rule(ui);
         let mut auto = s.mixed_port == 0;
         if c::switch_line(
@@ -405,6 +427,44 @@ fn network(ui: &mut Ui, draft: &mut Draft, l: Lang, store: &Store) {
             number(ui, l.t("Порт", "Port"), &mut s.mixed_port, 1, 65535, "");
         }
         c::rule(ui);
+        let mut auth = s.mixed_auth.is_some();
+        if c::switch_line(
+            ui,
+            l.t("Запрашивать логин и пароль", "Require authentication"),
+            &mut auth,
+        ) {
+            s.mixed_auth = auth.then(|| dto::MixedAuth {
+                username: Default::default(),
+                password: Default::default(),
+            });
+            draft.reveal = false;
+        }
+        if let Some(auth) = &mut s.mixed_auth {
+            ui.columns(2, |cols| {
+                c::field(
+                    &mut cols[0],
+                    l.t("Логин", "Username"),
+                    &mut auth.username.0,
+                    "",
+                    !draft.reveal,
+                );
+                c::field(
+                    &mut cols[1],
+                    l.t("Пароль", "Password"),
+                    &mut auth.password.0,
+                    "",
+                    !draft.reveal,
+                );
+            });
+            ui.checkbox(
+                &mut draft.reveal,
+                l.t("Показать данные доступа", "Show credentials"),
+            );
+        }
+    });
+    ui.add_space(6.);
+    c::surface(ui, |ui| {
+        let s = &mut draft.value;
         let mut choices = vec![(None, l.t("Не выбран", "None"))];
         choices.extend(store.profiles.iter().map(|p| (Some(p.id), p.name.as_str())));
         select(
@@ -452,11 +512,26 @@ fn dns(ui: &mut Ui, dns: &mut dto::Dns, l: Lang) {
             l.t("Стратегия запросов", "Query strategy"),
             &mut dns.strategy,
             &[
+                (Auto, l.t("Автоматически", "Automatic")),
                 (PreferIpv4, l.t("Сначала IPv4", "Prefer IPv4")),
                 (PreferIpv6, l.t("Сначала IPv6", "Prefer IPv6")),
                 (Ipv4Only, l.t("Только IPv4", "IPv4 only")),
                 (Ipv6Only, l.t("Только IPv6", "IPv6 only")),
             ],
+        );
+        select(
+            ui,
+            l.t("Сервер по умолчанию", "Default resolver"),
+            &mut dns.final_server,
+            &[
+                (dto::DnsFinal::Direct, l.t("Прямой", "Direct")),
+                (dto::DnsFinal::Remote, l.t("Через прокси", "Proxied")),
+            ],
+        );
+        c::switch_line(
+            ui,
+            l.t("Учитывать правила маршрутизации", "Follow routing rules"),
+            &mut dns.route_rules,
         );
         number(
             ui,
@@ -465,6 +540,14 @@ fn dns(ui: &mut Ui, dns: &mut dto::Dns, l: Lang) {
             0,
             1_048_576,
             "",
+        );
+        c::switch_line(
+            ui,
+            l.t(
+                "Сохранять записи после истечения TTL",
+                "Keep cached records past TTL",
+            ),
+            &mut dns.disable_expire,
         );
     });
     header(ui, l.t("Обработка запросов", "Query handling"));
@@ -567,10 +650,22 @@ fn tun(ui: &mut Ui, tun: &mut dto::Tun, l: Lang) {
 }
 
 impl App {
+    pub(super) fn mask_network_credentials(&mut self) {
+        if let Some(draft) = &mut self.settings.draft {
+            draft.reveal = false;
+        }
+    }
     fn security(&mut self, ui: &mut Ui) {
         let l = self.prefs.lang;
         let caps = &self.store.capabilities;
-        header(ui, l.t("Доступ к системе", "System access"));
+        header(
+            ui,
+            if self.backend.demo() {
+                l.t("Доступ в деморежиме", "Simulated access")
+            } else {
+                l.t("Доступ к системе", "System access")
+            },
+        );
         c::surface(ui, |ui| {
             let unknown = l.t("Нет связи", "Unavailable");
             let available = self.store.link.ready();
@@ -607,6 +702,18 @@ impl App {
                 );
             }
         });
+        if let Some(draft) = &mut self.settings.draft {
+            header(ui, l.t("Сертификаты", "Certificates"));
+            ui.add_enabled_ui(self.store.link.ready() && self.store.ready_settings, |ui| {
+                c::surface(ui, |ui| {
+                    c::switch_line(
+                        ui,
+                        l.t("Корневые сертификаты Mozilla", "Mozilla root certificates"),
+                        &mut draft.value.mozilla_certs,
+                    );
+                });
+            });
+        }
         header(ui, l.t("Ключи и буфер обмена", "Keys and clipboard"));
         c::surface(ui, |ui| {
             c::switch_line(
@@ -747,6 +854,24 @@ impl App {
                         l.t(" мин", " min"),
                     );
                 }
+                let mut routes = s.route_refresh_minutes != 0;
+                if c::switch_line(
+                    ui,
+                    l.t("Обновлять удалённые маршруты", "Refresh remote routes"),
+                    &mut routes,
+                ) {
+                    s.route_refresh_minutes = if routes { 360 } else { 0 };
+                }
+                if routes {
+                    number(
+                        ui,
+                        l.t("Интервал для маршрутов", "Route refresh interval"),
+                        &mut s.route_refresh_minutes,
+                        30,
+                        43200,
+                        l.t(" мин", " min"),
+                    );
+                }
                 c::input(
                     ui,
                     l.t("URL для проверки", "Test URL"),
@@ -769,6 +894,36 @@ impl App {
                     16,
                     "",
                 );
+            });
+            header(ui, l.t("Синхронизация времени", "Time synchronization"));
+            c::surface(ui, |ui| {
+                let mut enabled = s.ntp.is_some();
+                if c::switch_line(ui, "NTP", &mut enabled) {
+                    s.ntp = enabled.then(|| dto::Ntp {
+                        server: String::new(),
+                        port: 123,
+                        interval_secs: 1800,
+                        via_proxy: false,
+                    });
+                }
+                if let Some(ntp) = &mut s.ntp {
+                    c::input(
+                        ui,
+                        l.t("Сервер времени", "Time server"),
+                        &mut ntp.server,
+                        "time.example.org",
+                    );
+                    number(ui, l.t("Порт", "Port"), &mut ntp.port, 1, 65535, "");
+                    number(
+                        ui,
+                        l.t("Интервал", "Interval"),
+                        &mut ntp.interval_secs,
+                        60,
+                        86400,
+                        l.t(" с", " s"),
+                    );
+                    c::switch_line(ui, l.t("Через прокси", "Via proxy"), &mut ntp.via_proxy);
+                }
             });
             header(ui, l.t("Статистика и журнал", "Statistics and log"));
             c::surface(ui, |ui| {

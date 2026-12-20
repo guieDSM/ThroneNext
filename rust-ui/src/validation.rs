@@ -9,6 +9,10 @@ pub enum Issue {
     Host,
     Port,
     Endpoint,
+    NoListener,
+    ProxyAuth,
+    TimeServer,
+    DnsAnswer,
     Dns,
     SystemDns,
     Bypass,
@@ -221,7 +225,42 @@ pub fn system_dns(dns: &crate::core_client::dto::Dns) -> Checked<()> {
     Ok(())
 }
 
+pub fn listener(
+    value: &crate::core_client::dto::Settings,
+    plan: &crate::model::Start,
+) -> Checked<()> {
+    if !value.mixed_enabled && (plan.system_proxy || !plan.tun && value.dns.listen_port.is_none()) {
+        return Err(Issue::NoListener);
+    }
+    Ok(())
+}
+
 pub fn settings(value: &crate::core_client::dto::Settings) -> Checked<()> {
+    if let Some(auth) = &value.mixed_auth {
+        use crate::core_client::dto::text;
+        if text(&auth.username.0, 255).is_err()
+            || auth.username.0.contains(':')
+            || text(&auth.password.0, 255).is_err()
+        {
+            return Err(Issue::ProxyAuth);
+        }
+    }
+    if let Some(ntp) = &value.ntp
+        && (crate::core_client::dto::host(&ntp.server).is_err()
+            || ntp.port == 0
+            || !(60..=86400).contains(&ntp.interval_secs))
+    {
+        return Err(Issue::TimeServer);
+    }
+    if value.dns.answers.len() > 128
+        || value
+            .dns
+            .answers
+            .iter()
+            .any(|a| a.selectors.is_empty() || (a.ipv4.is_none() && a.ipv6.is_none()))
+    {
+        return Err(Issue::DnsAnswer);
+    }
     if value.bypass.len() > 128
         || value.bypass.iter().any(|s| {
             s.is_empty()
@@ -242,7 +281,7 @@ pub fn settings(value: &crate::core_client::dto::Settings) -> Checked<()> {
     if matches!(value.dns.remote.as_str(), "local" | "localhost")
         || value.dns.cache_capacity > 1_048_576
         || value.dns.listen_port == Some(0)
-        || value.dns.listen_port == Some(value.mixed_port)
+        || value.mixed_enabled && value.dns.listen_port == Some(value.mixed_port)
     {
         return Err(Issue::Dns);
     }
@@ -263,8 +302,10 @@ pub fn settings(value: &crate::core_client::dto::Settings) -> Checked<()> {
     {
         return Err(Issue::Address);
     }
-    if value.refresh_minutes != 0 {
-        interval(&value.refresh_minutes.to_string())?;
+    for minutes in [value.refresh_minutes, value.route_refresh_minutes] {
+        if minutes != 0 {
+            interval(&minutes.to_string())?;
+        }
     }
     crate::core_client::dto::remote_url(&value.test_url).map_err(|_| Issue::Url)?;
     if !(1..=16).contains(&value.test_concurrency)
@@ -279,6 +320,34 @@ pub fn settings(value: &crate::core_client::dto::Settings) -> Checked<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn credentials_and_listener_are_checked_before_switching() {
+        use crate::core_client::dto::*;
+        let mut value = Settings {
+            mixed_enabled: false,
+            ..Default::default()
+        };
+        let mut plan = Start::default();
+        assert_eq!(listener(&value, &plan), Err(Issue::NoListener));
+        plan.tun = true;
+        assert!(listener(&value, &plan).is_ok());
+        plan.system_proxy = true;
+        assert_eq!(listener(&value, &plan), Err(Issue::NoListener));
+        value.mixed_auth = Some(MixedAuth {
+            username: Secret("bad:name".into()),
+            password: Secret("demo".into()),
+        });
+        assert_eq!(settings(&value), Err(Issue::ProxyAuth));
+        value.mixed_auth = None;
+        value.ntp = Some(Ntp {
+            server: "time.example.org".into(),
+            port: 123,
+            interval_secs: 59,
+            via_proxy: false,
+        });
+        assert_eq!(settings(&value), Err(Issue::TimeServer));
+    }
 
     #[test]
     fn system_resolver_must_not_depend_on_system_dns() {

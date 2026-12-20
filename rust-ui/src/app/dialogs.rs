@@ -7,6 +7,7 @@ pub(super) enum Dialog {
     Fetch,
     Progress,
     Shortcuts,
+    Answer(settings::Answer),
     Backups(Vec<dto::BackupInfo>),
     Restore(backups::Restore),
     OtpList(Vec<dto::OtpInfo>),
@@ -206,6 +207,7 @@ impl App {
         let l = self.prefs.lang;
         match dialog {
             Dialog::Shortcuts => self.shortcut_guide(ui),
+            Dialog::Answer(form) => self.edit_answer(ui, form),
             Dialog::Backups(list) => self.backups(ui, list),
             Dialog::Restore(restore) => self.restore(ui, restore),
             Dialog::OtpList(entries) => self.otp_entries(ui, entries),

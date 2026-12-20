@@ -153,6 +153,44 @@ pub struct Migration {
     pub settings: u32,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum LegacyCategory {
+    Group,
+    GroupLinks,
+    Profile,
+    Route,
+    Otp,
+    Selector,
+    Settings,
+    ConfigMeta,
+    AppMeta,
+}
+
+impl LegacyCategory {
+    pub fn quarantined(self) -> bool {
+        matches!(
+            self,
+            Self::Group | Self::GroupLinks | Self::Profile | Self::Route | Self::Otp
+        )
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct LegacyItem {
+    pub category: LegacyCategory,
+    pub source_id: Id,
+}
+
+/// A UTF-8 fragment of authenticated JSON. Offsets are in bytes.
+#[derive(Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct LegacyChunk {
+    pub data: Secret,
+    pub next: Option<u32>,
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, PartialEq, Hash)]
 #[serde(rename_all = "snake_case")]
 pub enum BackupPart {
@@ -342,6 +380,7 @@ pub enum Stack {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DnsStrategy {
+    Auto,
     #[default]
     PreferIpv4,
     PreferIpv6,
@@ -349,13 +388,34 @@ pub enum DnsStrategy {
     Ipv6Only,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DnsFinal {
+    Direct,
+    #[default]
+    Remote,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct DnsAnswer {
+    /// Domain selectors use the same syntax as routing exceptions.
+    pub selectors: Vec<String>,
+    pub ipv4: Option<std::net::Ipv4Addr>,
+    pub ipv6: Option<std::net::Ipv6Addr>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Dns {
     pub direct: String,
     pub remote: String,
+    pub final_server: DnsFinal,
+    pub route_rules: bool,
+    pub answers: Vec<DnsAnswer>,
     pub strategy: DnsStrategy,
     pub cache_capacity: u32,
+    pub disable_expire: bool,
     pub reverse_mapping: bool,
     pub fake_ip: bool,
     pub listen_port: Option<u16>,
@@ -365,8 +425,12 @@ impl Default for Dns {
         Self {
             direct: "local".into(),
             remote: "https://8.8.8.8/dns-query".into(),
+            final_server: DnsFinal::default(),
+            route_rules: true,
+            answers: Vec::new(),
             strategy: DnsStrategy::default(),
             cache_capacity: 65536,
+            disable_expire: false,
             reverse_mapping: false,
             fake_ip: false,
             listen_port: None,
@@ -401,15 +465,36 @@ impl Default for Tun {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct MixedAuth {
+    pub username: Secret,
+    pub password: Secret,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Ntp {
+    pub server: String,
+    pub port: u16,
+    pub interval_secs: u32,
+    pub via_proxy: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
+    pub mixed_enabled: bool,
     /// 0 selects an ephemeral port at start.
     pub mixed_port: u16,
+    pub mixed_auth: Option<MixedAuth>,
     pub dns: Dns,
+    pub ntp: Option<Ntp>,
+    pub mozilla_certs: bool,
     pub tun: Tun,
     pub stats: bool,
     pub retention_days: u16,
     pub refresh_minutes: u32,
+    pub route_refresh_minutes: u32,
     pub test_timeout_ms: u32,
     pub test_concurrency: u8,
     pub test_url: String,
@@ -420,12 +505,17 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            mixed_enabled: true,
             mixed_port: 2080,
+            mixed_auth: None,
             dns: Dns::default(),
+            ntp: None,
+            mozilla_certs: false,
             tun: Tun::default(),
             stats: true,
             retention_days: 90,
             refresh_minutes: 360,
+            route_refresh_minutes: 0,
             test_timeout_ms: 7000,
             test_concurrency: 8,
             test_url: "https://www.gstatic.com/generate_204".into(),

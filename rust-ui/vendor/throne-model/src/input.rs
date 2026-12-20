@@ -9,6 +9,7 @@ use std::{
 use url::{Host, Url};
 
 pub const MAX_DOCUMENT: usize = 8 * 1024 * 1024;
+pub const MAX_ASSET: usize = 32 * 1024 * 1024;
 pub const MAX_FRAME: usize = 16 * 1024 * 1024;
 pub const MAX_PROFILES: usize = 10_000;
 pub const MAX_RULES: usize = 4096;

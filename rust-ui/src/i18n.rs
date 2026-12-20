@@ -165,6 +165,7 @@ impl Lang {
                 "Restoring network settings",
             ),
             Log::Refresh => self.t("Обновление подписки", "Subscription refresh"),
+            Log::RuleSet => self.t("Обновление набора правил", "Rule set update"),
             Log::Probe => self.t("Проверка серверов", "Server test"),
             Log::Storage => self.t("Хранилище профилей", "Profile storage"),
             Log::Monitoring => self.t("Мониторинг соединений", "Connection monitoring"),
@@ -185,6 +186,22 @@ impl Lang {
             Issue::Port => self.t(
                 "Укажите порт от 1 до 65535.",
                 "Enter a port from 1 to 65535.",
+            ),
+            Issue::ProxyAuth => self.t(
+                "Введите имя и пароль прокси до 255 байт. В имени нельзя использовать двоеточие.",
+                "Enter a proxy username and password of up to 255 bytes each. Omit colons from the username.",
+            ),
+            Issue::NoListener => self.t(
+                "Включите локальный прокси или выберите TUN либо локальный DNS без системного прокси.",
+                "Enable the local proxy or use TUN or local DNS with system proxy off.",
+            ),
+            Issue::TimeServer => self.t(
+                "Проверьте адрес, порт и интервал NTP.",
+                "Check the NTP host, port and interval.",
+            ),
+            Issue::DnsAnswer => self.t(
+                "Задайте домены и хотя бы один корректный адрес IPv4 или IPv6.",
+                "Enter domains and at least one valid IPv4 or IPv6 address.",
             ),
             Issue::Endpoint => self.t(
                 "Проверьте лимиты тестов и срок хранения статистики.",

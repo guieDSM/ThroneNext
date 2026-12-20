@@ -122,6 +122,45 @@ pub struct RuleSet {
     pub file: String,
 }
 
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    content = "data",
+    rename_all = "snake_case",
+    deny_unknown_fields
+)]
+pub enum RuleSetSource {
+    Https(Secret),
+    Base64(Secret),
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct RuleSetInfo {
+    pub file: String,
+    pub bytes: u64,
+    pub managed: bool,
+}
+
+impl RuleSet {
+    pub fn managed_file(sha256: &str) -> crate::Result<String> {
+        if sha256.len() != 64
+            || !sha256
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        {
+            return Err(crate::Error::InvalidInput);
+        }
+        Ok(format!("managed-{sha256}.srs"))
+    }
+
+    pub fn digest(file: &str) -> Option<&str> {
+        let sha256 = file.strip_prefix("managed-")?.strip_suffix(".srs")?;
+        Self::managed_file(sha256).ok()?;
+        Some(sha256)
+    }
+}
+
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct Route {

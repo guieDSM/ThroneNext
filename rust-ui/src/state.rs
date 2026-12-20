@@ -251,6 +251,10 @@ impl Store {
     }
 
     pub fn connect(&mut self, mut plan: Start) -> Checked<()> {
+        if !self.ready_settings {
+            return Err(Issue::Busy);
+        }
+        crate::validation::listener(&self.settings, &plan)?;
         if self.profile(plan.profile_id).is_none() {
             return Err(Issue::Missing);
         }
@@ -675,6 +679,9 @@ impl Store {
             }
             (Purpose::Settings, Reply::Settings(data)) => {
                 self.settings = *data;
+                if !self.link.running() && !self.settings.mixed_enabled {
+                    self.link.desired.system_proxy = false;
+                }
                 self.ready_settings = true;
             }
             (Purpose::Stats, Reply::Stats(stats)) => {

@@ -61,6 +61,9 @@ impl App {
                     "Add a profile to connect",
                 )
                 .into(),
+            Phase::Idle if !self.store.settings.mixed_enabled => l
+                .t("Локальный прокси выключен", "Local proxy disabled")
+                .into(),
             Phase::Idle => {
                 let port = self.store.settings.mixed_port;
                 if port == 0 {
@@ -200,7 +203,7 @@ impl App {
                             Action::Proxy,
                             icon::DESKTOP,
                             modes.system_proxy,
-                            caps.system_proxy,
+                            caps.system_proxy && self.store.settings.mixed_enabled,
                             l.t(
                                 "Прокси для приложений, которые используют системные настройки",
                                 "Proxy for apps that follow system settings",
@@ -257,6 +260,13 @@ impl App {
                                                 l.t(
                                                     "Нужны права администратора",
                                                     "Requires administrator access",
+                                                )
+                                            } else if action == Action::Proxy
+                                                && !self.store.settings.mixed_enabled
+                                            {
+                                                l.t(
+                                                    "Включите локальный прокси",
+                                                    "Enable local proxy",
                                                 )
                                             } else {
                                                 l.t("Недоступно", "Unavailable")

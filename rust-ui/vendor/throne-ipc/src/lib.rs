@@ -37,6 +37,14 @@ pub enum Command {
     },
     Status {},
     Migration {},
+    LegacyItems {
+        offset: u32,
+        limit: u16,
+    },
+    ReadLegacy {
+        item: LegacyItem,
+        offset: u32,
+    },
     Backups {},
     Backup {},
     Restore {
@@ -114,6 +122,14 @@ pub enum Command {
         group_id: Id,
     },
     Routes {},
+    RuleSets {},
+    InstallRuleSet {
+        source: RuleSetSource,
+        sha256: String,
+    },
+    RemoveRuleSet {
+        sha256: String,
+    },
     GetRoute {
         id: Id,
     },
@@ -274,6 +290,8 @@ pub enum Reply {
     Job(u64),
     Status(Runtime),
     Migration(Option<Migration>),
+    LegacyItems(Vec<LegacyItem>),
+    LegacyChunk(LegacyChunk),
     Backups(Vec<BackupInfo>),
     Backup(BackupInfo),
     Settings(Box<Settings>),
@@ -286,6 +304,7 @@ pub enum Reply {
     Sources(Vec<Source>),
     Export(Secret),
     Routes(Vec<RouteInfo>),
+    RuleSets(Vec<RuleSetInfo>),
     Route(Box<Route>),
     Decision(Decision),
     Stats(Stats),
@@ -372,6 +391,7 @@ pub enum Log {
     EngineFailure,
     Recovery,
     Refresh,
+    RuleSet,
     Probe,
     Storage,
     Monitoring,

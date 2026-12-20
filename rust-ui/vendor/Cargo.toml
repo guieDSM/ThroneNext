@@ -1,4 +1,4 @@
-# Standalone build of the two protocol crates from ThroneNext d68638a.
+# Standalone build of the two protocol crates from ThroneNext df8b33a.
 [workspace]
 resolver = "3"
 members = ["throne-ipc", "throne-model"]

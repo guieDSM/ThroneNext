@@ -226,6 +226,27 @@ async fn exercise(backend: Backend) {
         panic!("settings");
     };
     settings.retention_days = 60;
+    settings.route_refresh_minutes = 120;
+    settings.mixed_auth = Some(MixedAuth {
+        username: Secret("test-user".into()),
+        password: Secret("fixture-only".into()),
+    });
+    settings.dns.strategy = DnsStrategy::Auto;
+    settings.dns.answers.push(DnsAnswer {
+        selectors: vec![
+            "domain:cdn.example.org".into(),
+            "domain_suffix:example.net".into(),
+        ],
+        ipv4: Some("192.0.2.4".parse().unwrap()),
+        ipv6: None,
+    });
+    settings.ntp = Some(Ntp {
+        server: "clock.example.net".into(),
+        port: 123,
+        interval_secs: 600,
+        via_proxy: false,
+    });
+    throne_ui::validation::settings(&settings).unwrap();
     assert!(matches!(
         peer.rpc(Op::SetSettings { settings }).await,
         Reply::Ok
@@ -368,6 +389,10 @@ async fn exercise(backend: Backend) {
         panic!("settings after re-open");
     };
     assert_eq!(settings.retention_days, 60);
+    assert_eq!(settings.route_refresh_minutes, 120);
+    assert_eq!(settings.dns.answers.len(), 1);
+    assert_eq!(settings.ntp.unwrap().interval_secs, 600);
+    assert!(settings.mixed_auth.is_some());
     restored.shutdown().await;
 }
 

@@ -234,6 +234,7 @@ impl App {
     }
 
     fn mask_secrets(&mut self) {
+        self.mask_network_credentials();
         match self.dialog.as_mut() {
             Some(Dialog::Keys(..) | Dialog::OtpCode(_) | Dialog::Export(_)) => self.dismiss(),
             Some(Dialog::Group(form)) => form.reveal = false,
@@ -386,7 +387,7 @@ impl App {
             proxy: link.desired.system_proxy,
             tun: link.desired.tun,
             dns: link.desired.system_dns,
-            can_proxy: cap.system_proxy,
+            can_proxy: cap.system_proxy && self.store.settings.mixed_enabled,
             can_tun: cap.privileged,
             can_dns: cap.system_dns,
         });

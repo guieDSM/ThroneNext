@@ -151,6 +151,7 @@ impl Peer {
     }
 
     fn validate_start(&self, start: &Start) -> Result<()> {
+        crate::validation::listener(&self.settings, start).map_err(|_| Error::InvalidConfig)?;
         if !self.data.profiles.contains_key(&start.profile_id)
             || start
                 .route_id
@@ -374,11 +375,13 @@ impl Peer {
                 self.runtime = Runtime {
                     profile_id: Some(start.profile_id),
                     route_id: start.route_id,
-                    mixed_port: Some(if self.settings.mixed_port == 0 {
-                        51248
-                    } else {
-                        self.settings.mixed_port
-                    }),
+                    mixed_port: self.settings.mixed_enabled.then_some(
+                        if self.settings.mixed_port == 0 {
+                            51248
+                        } else {
+                            self.settings.mixed_port
+                        },
+                    ),
                     tun: start.tun,
                     system_proxy: start.system_proxy,
                     system_dns: start.system_dns,
