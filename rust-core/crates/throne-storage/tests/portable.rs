@@ -4,6 +4,37 @@ use throne_model::*;
 use throne_storage::Store;
 
 #[test]
+fn remote_refresh_cannot_replace_a_local_pin_or_add_a_new_source() {
+    let db = Store::memory().unwrap();
+    let mut r = db
+        .importable_route(r#"[{"action":"reject","rule_set":["geoip-us"]}]"#)
+        .unwrap();
+    r.remote_url = Some(Secret("https://example.org/route".into()));
+    r.name = "Private".into();
+    let pin = RuleSet::managed_file(&"a".repeat(64)).unwrap();
+    r.rule_set[0].file.clone_from(&pin);
+    let id = db.save_route(None, &r).unwrap();
+    let mut doc = db
+        .importable_route(r#"[{"outbound":"direct","rule_set":["geoip-us"]}]"#)
+        .unwrap();
+    db.update_remote_route(id, doc.clone()).unwrap();
+    let updated = db.get_route(id).unwrap();
+    assert_eq!(updated.rule_set[0].file, pin);
+    assert_eq!(updated.name, "Private");
+    assert_eq!(updated.rules[0].outbound, Some(Target::DIRECT));
+    doc.rule_set[0].origin = Some(Secret("https://example.org/other.srs".into()));
+    assert_eq!(db.update_remote_route(id, doc), Err(Error::InvalidRoute));
+    let foreign = db
+        .importable_route(r#"[{"outbound":"direct","rule_set":["geosite-other"]}]"#)
+        .unwrap();
+    assert_eq!(
+        db.update_remote_route(id, foreign),
+        Err(Error::InvalidRoute)
+    );
+    assert_eq!(db.get_route(id).unwrap(), updated);
+}
+
+#[test]
 fn portable_routes_resolve_by_unique_name_in_the_receiving_catalog() {
     let a = Store::memory().unwrap();
     let b = Store::memory().unwrap();

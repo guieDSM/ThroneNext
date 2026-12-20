@@ -95,6 +95,50 @@ fn plan(db: &TestStore, id: Id) -> Plan {
 }
 
 #[test]
+fn adblock_is_inserted_before_routing_but_never_injected_into_raw_routes() {
+    let s = Settings {
+        adblock: Some("ads.srs".into()),
+        ..Default::default()
+    };
+    let start = Start {
+        profile_id: 1,
+        ..Default::default()
+    };
+    let mut route = Route {
+        name: "fixture".into(),
+        rules: vec![
+            Rule {
+                action: Action::Sniff,
+                ..Default::default()
+            },
+            Rule {
+                outbound: Some(Target::DIRECT),
+                domain: vec!["test.example".into()],
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+    let build = |route: &Route| {
+        compile(&chain(), &mut Ports(15000), &s, &start, route)
+            .unwrap()
+            .sing["route"]
+            .clone()
+    };
+    let native = build(&route);
+    let rules = native["rules"].as_array().unwrap();
+    let index = rules
+        .iter()
+        .position(|rule| rule["action"] == "route")
+        .unwrap();
+    assert_eq!(rules[index - 1]["rule_set"][0], "throne-adblocksingbox");
+    assert_eq!(rules[index - 1]["action"], "reject");
+    assert_eq!(native["rule_set"][0]["path"], "rules/ads.srs");
+    route.raw = true;
+    assert!(build(&route).get("rule_set").is_none());
+}
+
+#[test]
 fn scoped_dns_answers_never_degenerate_into_unconditional_rules() {
     let mut entry = DnsAnswer {
         selectors: vec![
@@ -109,6 +153,7 @@ fn scoped_dns_answers_never_degenerate_into_unconditional_rules() {
         rule_set: vec![RuleSet {
             tag: "local".into(),
             file: "local.srs".into(),
+            origin: None,
         }],
         ..Route::default()
     };

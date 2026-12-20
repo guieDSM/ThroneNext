@@ -67,6 +67,9 @@ pub fn compile(route: &Route, tun: bool, stats: bool, dns_in: bool) -> Result<Va
     };
     let mut out = json!({"rules":rules,"final":final_tag});
     if !route.rule_set.is_empty() {
+        if route.rule_set.iter().any(|s| s.file.is_empty()) {
+            return Err(Error::NotFound);
+        }
         out["rule_set"]=Value::Array(route.rule_set.iter().map(|s|json!({
             "type":"local","tag":s.tag,"format":"binary","path":format!("rules/{}",s.file)
         })).collect());

@@ -108,6 +108,34 @@ fn import_preserves_ids_order_counters_and_sources() {
 }
 
 #[test]
+fn old_geo_tags_link_to_packaged_assets_and_remote_urls_wait_for_approval() {
+    let tmp = tempfile::tempdir().unwrap();
+    let source = tmp.path().join("throne.db");
+    fixture(&source, &tmp.path().join("stats.db"));
+    Connection::open(&source).unwrap().execute_batch(r#"
+        ALTER TABLE route_rules ADD COLUMN rule_set_json TEXT DEFAULT '[]';
+        UPDATE route_rules SET rule_set_json='["geosite-cn","geoip-us","https://example.org/ads.srs?key=fixture"]' WHERE rule_order=1;
+        INSERT INTO settings VALUES('adblock_enable','1');
+    "#).unwrap();
+    let store = Store::memory().unwrap();
+    store.migrate(&source, None).unwrap();
+    let r = store.get_route(0).unwrap();
+    assert_eq!(
+        r.rules[0].rule_set,
+        ["geosite-cn", "geoip-us", "legacy-https-1"]
+    );
+    assert_eq!(r.rule_set[0].file, "geosite-cn.srs");
+    assert_eq!(r.rule_set[1].file, "geoip-us.srs");
+    assert!(r.rule_set[2].file.is_empty());
+    assert!(!format!("{r:?}").contains("key=fixture"));
+    assert_eq!(store.export_route(0, false), Err(Error::NotFound));
+    assert_eq!(
+        store.settings().unwrap().adblock.as_deref(),
+        Some("throne-adblocksingbox.srs")
+    );
+}
+
+#[test]
 fn archive_lists_without_decrypting_and_returns_utf8_chunks_on_request() {
     let tmp = tempfile::tempdir().unwrap();
     let input = tmp.path().join("throne.db");

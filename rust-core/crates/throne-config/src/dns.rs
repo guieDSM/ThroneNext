@@ -72,6 +72,9 @@ pub fn validate_settings(s: &Settings) -> Result<()> {
         return Err(bad);
     }
     remote_url(&s.test_url)?;
+    if let Some(file) = &s.adblock {
+        throne_routing::asset_name(file)?;
+    }
     if let Some(ntp) = &s.ntp {
         host(&ntp.server)?;
         if ntp.port == 0 || !(60..=86400).contains(&ntp.interval_secs) {

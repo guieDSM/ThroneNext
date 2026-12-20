@@ -286,6 +286,9 @@ impl Service {
                     return Err(Error::Busy);
                 }
                 let file = RuleSet::managed_file(&sha256)?;
+                if self.settings.adblock.as_ref() == Some(&file) {
+                    return Err(Error::Conflict);
+                }
                 for route in self.db.routes()? {
                     if self
                         .db

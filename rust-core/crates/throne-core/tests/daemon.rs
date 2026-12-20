@@ -201,6 +201,7 @@ fn install_check_tamper_and_remove_rule_set() {
         rule_set: vec![RuleSet {
             tag: "block".into(),
             file: file.clone(),
+            origin: None,
         }],
         rules: vec![Rule {
             rule_set: vec!["block".into()],

@@ -528,6 +528,8 @@ pub struct Settings {
     pub dns: Dns,
     pub ntp: Option<Ntp>,
     pub mozilla_certs: bool,
+    /// Optional SRS file for the built-in advertising filter.
+    pub adblock: Option<String>,
     pub tun: Tun,
     pub stats: bool,
     pub retention_days: u16,
@@ -549,6 +551,7 @@ impl Default for Settings {
             dns: Dns::default(),
             ntp: None,
             mozilla_certs: false,
+            adblock: None,
             tun: Tun::default(),
             stats: true,
             retention_days: 90,

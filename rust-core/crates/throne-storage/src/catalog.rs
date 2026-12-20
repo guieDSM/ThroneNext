@@ -681,14 +681,26 @@ impl Store {
     }
 
     pub fn update_remote_route(&self, id: Id, mut fetched: Route) -> Result<()> {
-        if fetched.raw || !fetched.rule_set.is_empty() || !routing::references(&fetched).is_empty()
-        {
+        if fetched.raw || !routing::references(&fetched).is_empty() {
             return Err(Error::InvalidRoute);
         }
         self.atomic(|| {
             let old = self.get_route(id)?;
             if old.remote_url.is_none() {
                 return Err(Error::Conflict);
+            }
+            // A remote document can refer to locally approved tags but
+            // cannot change a file binding or introduce a download source.
+            for set in &mut fetched.rule_set {
+                let local = old
+                    .rule_set
+                    .iter()
+                    .find(|other| other.tag == set.tag)
+                    .ok_or(Error::InvalidRoute)?;
+                if local.file.is_empty() || (set.origin.is_some() && set.origin != local.origin) {
+                    return Err(Error::InvalidRoute);
+                }
+                set.clone_from(local);
             }
             fetched.name = old.name;
             fetched.remote_url = old.remote_url;

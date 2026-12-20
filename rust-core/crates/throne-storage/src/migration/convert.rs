@@ -189,6 +189,7 @@ pub(super) fn route(row: &Value, rules: &[Value]) -> Result<Route> {
     if r.name.trim().is_empty() {
         r.name = format!("Route {}", id(row, "id")?);
     }
+    routing::legacy_assets(&mut r)?;
     routing::normalize(&mut r)?;
     Ok(r)
 }
@@ -406,6 +407,7 @@ fn setting(s: &mut Settings, k: &str, v: &str) -> Result<()> {
         }
         "dns_disable_expire" => s.dns.disable_expire = flag()?,
         "enable_dns_routing" => s.dns.route_rules = flag()?,
+        "adblock_enable" => s.adblock = flag()?.then(|| "throne-adblocksingbox.srs".into()),
         "use_mozilla_certs" => s.mozilla_certs = flag()?,
         _ => return Err(Error::Unsupported),
     }

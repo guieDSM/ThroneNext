@@ -127,17 +127,105 @@ fn sets(items: Option<Value>) -> Result<Vec<RuleSet>> {
             if item.get("file").is_some() {
                 return serde_json::from_value(item.clone()).map_err(|_| Error::InvalidRoute);
             }
-            if item["type"] != "local" || item["format"] != "binary" {
+            let object = item.as_object().ok_or(Error::InvalidRoute)?;
+            let tag = item["tag"].as_str().ok_or(Error::InvalidRoute)?.to_owned();
+            if item["format"] != "binary" {
+                return Err(Error::Unsupported);
+            }
+            if item["type"] == "remote" {
+                if object
+                    .keys()
+                    .any(|k| !matches!(k.as_str(), "type" | "tag" | "format" | "url"))
+                {
+                    return Err(Error::Unsupported);
+                }
+                let url = item["url"].as_str().ok_or(Error::InvalidRoute)?;
+                remote_url(url)?;
+                return Ok(RuleSet {
+                    tag,
+                    file: String::new(),
+                    origin: Some(Secret(url.into())),
+                });
+            }
+            if item["type"] != "local"
+                || object
+                    .keys()
+                    .any(|k| !matches!(k.as_str(), "type" | "tag" | "format" | "path"))
+            {
                 return Err(Error::Unsupported);
             }
             let file = item["path"].as_str().ok_or(Error::InvalidRoute)?;
             let file = file.strip_prefix("rules/").unwrap_or(file);
             Ok(RuleSet {
-                tag: item["tag"].as_str().ok_or(Error::InvalidRoute)?.into(),
+                tag,
                 file: file.into(),
+                origin: None,
             })
         })
         .collect()
+}
+
+/// The legacy catalogue supplies geo tags without an explicit rule_set
+/// declaration. Only known families can resolve to package-local basenames.
+/// URL literals stay in the encrypted editor data until explicitly installed.
+pub fn legacy_assets(route: &mut Route) -> Result<()> {
+    let mut declared: std::collections::HashSet<_> =
+        route.rule_set.iter().map(|s| s.tag.clone()).collect();
+    let mut urls: std::collections::HashMap<_, _> = route
+        .rule_set
+        .iter()
+        .filter_map(|s| {
+            s.origin
+                .as_ref()
+                .map(|origin| (origin.0.clone(), s.tag.clone()))
+        })
+        .collect();
+    let mut pending: Vec<_> = route.rules.iter_mut().collect();
+    while let Some(rule) = pending.pop() {
+        pending.extend(&mut rule.rules);
+        for tag in &mut rule.rule_set {
+            if declared.contains(tag) {
+                continue;
+            }
+            if tag.starts_with("https://") {
+                if let Some(existing) = urls.get(tag) {
+                    tag.clone_from(existing);
+                    continue;
+                }
+                let url = remote_url(tag)?;
+                if !url.path().ends_with(".srs") {
+                    return Err(Error::InvalidRoute);
+                }
+                let key = format!("legacy-https-{}", urls.len() + 1);
+                if !declared.insert(key.clone()) {
+                    return Err(Error::Conflict);
+                }
+                urls.insert(tag.clone(), key.clone());
+                let origin = std::mem::replace(tag, key.clone());
+                route.rule_set.push(RuleSet {
+                    tag: key,
+                    file: String::new(),
+                    origin: Some(Secret(origin)),
+                });
+            } else if tag.starts_with("geosite-")
+                || tag.starts_with("geoip-")
+                || tag == "throne-adblocksingbox"
+            {
+                let file = format!("{tag}.srs");
+                crate::asset_name(&file)?;
+                declared.insert(tag.clone());
+                route.rule_set.push(RuleSet {
+                    tag: tag.clone(),
+                    file,
+                    origin: None,
+                });
+            }
+            if route.rule_set.len() > 256 {
+                return Err(Error::LimitExceeded);
+            }
+        }
+    }
+    Ok(())
 }
 
 fn optional_bool(m: &mut Map<String, Value>, key: &str) -> Result<Option<bool>> {
@@ -242,6 +330,7 @@ fn parse_root(root: Value) -> Result<Route> {
         .into_iter()
         .map(legacy_rule)
         .collect::<Result<Vec<_>>>()?;
+    legacy_assets(&mut out)?;
     normalize(&mut out)?;
     Ok(out)
 }
@@ -257,6 +346,13 @@ fn share_object(route: &Route) -> Result<Value> {
     let mut fields =
         json!({"rules":r.rules.iter().map(|v|rule_json(v,true,false)).collect::<Vec<_>>()});
     if !r.rule_set.is_empty() {
+        for set in &mut r.rule_set {
+            if set.file.is_empty() {
+                return Err(Error::NotFound);
+            }
+            // A URL may contain an access token. Share only the local binding.
+            set.origin = None;
+        }
         fields["rule_set"] = json!(r.rule_set);
     }
     if let Some(v) = r.find_process {

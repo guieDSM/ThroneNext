@@ -8,7 +8,9 @@ mod simple;
 
 pub use compile::{answer_rules, compile, dns_rules, tun_exclusions};
 pub use matcher::explain;
-pub use share::{from_share, from_share_named, legacy_rule, to_share, to_share_named};
+pub use share::{
+    from_share, from_share_named, legacy_assets, legacy_rule, to_share, to_share_named,
+};
 pub use simple::{apply_exceptions, parse_line, validate_capture};
 
 use regex::{Regex, RegexBuilder};
@@ -96,7 +98,12 @@ pub fn normalize(route: &mut Route) -> Result<()> {
     }
     let mut tags = HashSet::new();
     for set in &route.rule_set {
-        asset_name(&set.file)?;
+        if let Some(origin) = &set.origin {
+            remote_url(&origin.0)?;
+        }
+        if set.origin.is_none() || !set.file.is_empty() {
+            asset_name(&set.file)?;
+        }
         if !token(&set.tag) || !tags.insert(set.tag.as_str()) {
             return Err(Error::InvalidRoute);
         }

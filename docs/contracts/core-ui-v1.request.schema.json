@@ -2250,8 +2250,19 @@
       "type": "object",
       "properties": {
         "file": {
-          "description": "Name relative to the managed asset directory. Never an arbitrary path.",
+          "description": "Packaged or content-addressed file. Empty for a pending legacy download.",
           "type": "string"
+        },
+        "origin": {
+          "description": "Untrusted import hint for the editor, never an instruction to download.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Secret"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "tag": {
           "type": "string"
@@ -2308,6 +2319,14 @@
     "Settings": {
       "type": "object",
       "properties": {
+        "adblock": {
+          "description": "Optional SRS file for the built-in advertising filter.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "default": null
+        },
         "bypass": {
           "type": "array",
           "default": [

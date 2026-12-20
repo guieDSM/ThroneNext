@@ -137,6 +137,49 @@ fn prevent_unintended_tun_bypass() {
 }
 
 #[test]
+fn legacy_srs_tags_are_local_and_remote_urls_are_dormant() {
+    let mut route = from_share(
+        r#"{
+        "final":"proxy",
+        "rule_set":[{"tag":"local","format":"binary","type":"local","path":"local.srs"}],
+        "rules":[{"rule_set":["geosite-ru","local"],"outbound":-2},
+            {"rule_set":["geoip-ru"],"outbound":-2},
+            {"rule_set":["https://lists.example/ads.srs?token=fixture"],"action":"reject"}]
+    }"#,
+    )
+    .unwrap();
+    assert_eq!(route.rule_set.len(), 4);
+    assert_eq!(compile(&route, false, true, false), Err(Error::NotFound));
+    assert_eq!(to_share(&route, false), Err(Error::NotFound));
+    let file = RuleSet::managed_file(&"a".repeat(64)).unwrap();
+    let entry = route
+        .rule_set
+        .iter_mut()
+        .find(|s| s.origin.is_some())
+        .unwrap();
+    entry.file = file.clone();
+    let share = to_share(&route, false).unwrap();
+    assert!(!share.contains("fixture"));
+    let cfg = compile(&from_share(&share).unwrap(), false, true, false).unwrap();
+    let sets = cfg["rule_set"].as_array().unwrap();
+    assert!(sets.iter().all(|s| s["type"] == "local"));
+    for expected in ["geosite-ru.srs", "geoip-ru.srs", "local.srs", &file] {
+        assert!(
+            sets.iter()
+                .any(|s| s["path"] == format!("rules/{expected}"))
+        );
+    }
+    for doc in [
+        r#"{"rule_set":[{"tag":"custom","format":"binary","type":"local","path":"data.srs","url":"bad"}]}"#,
+        r#"{"rule_set":[{"tag":"custom","format":"binary","type":"remote","url":"http://example.org/data.srs"}]}"#,
+        r#"[{"action":"reject","rule_set":["geoip-../path"]}]"#,
+        r#"[{"action":"reject","rule_set":["https://127.0.0.1/private.srs"]}]"#,
+    ] {
+        assert!(from_share(doc).is_err());
+    }
+}
+
+#[test]
 fn invalid_fields_cannot_broaden_a_route() {
     for data in [
         r#"[{"domainz":"bad","outbound":"direct"}]"#,

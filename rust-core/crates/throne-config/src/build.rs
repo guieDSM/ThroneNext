@@ -54,6 +54,37 @@ pub fn compile(
 ) -> Result<Plan> {
     validate_settings(s)?;
     let mut route = route.clone();
+    if let Some(file) = &s.adblock {
+        const TAG: &str = "throne-adblocksingbox";
+        if let Some(set) = route.rule_set.iter_mut().find(|r| r.tag == TAG) {
+            if set.file == "throne-adblocksingbox.srs" {
+                set.file.clone_from(file);
+            } else if !route.raw && set.file != *file {
+                return Err(Error::Conflict);
+            }
+        } else if !route.raw {
+            route.rule_set.push(RuleSet {
+                tag: TAG.into(),
+                file: file.clone(),
+                origin: None,
+            });
+        }
+        if !route.raw {
+            let pos = route
+                .rules
+                .iter()
+                .position(|r| r.action == Action::Route)
+                .unwrap_or(route.rules.len());
+            route.rules.insert(
+                pos,
+                Rule {
+                    action: Action::Reject,
+                    rule_set: vec![TAG.into()],
+                    ..Default::default()
+                },
+            );
+        }
+    }
     routing::normalize(&mut route)?;
     if start.system_dns && (s.dns.listen_port != Some(53) || route.prevent_modifications) {
         return Err(Error::InvalidConfig);

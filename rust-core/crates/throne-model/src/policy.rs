@@ -126,8 +126,11 @@ pub struct Rule {
 #[serde(deny_unknown_fields)]
 pub struct RuleSet {
     pub tag: String,
-    /// Name relative to the managed asset directory. Never an arbitrary path.
+    /// Packaged or content-addressed file. Empty for a pending legacy download.
     pub file: String,
+    /// Untrusted import hint for the editor, never an instruction to download.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<Secret>,
 }
 
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
