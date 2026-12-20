@@ -103,10 +103,15 @@ impl App {
             Dialog::Confirm(_) => 394.,
             _ => 492.,
         };
-        let limits = ctx.content_rect().size() - vec2(104., 100.);
+        let compact = ctx.content_rect().height() < 600.;
+        let limits = ctx.content_rect().size() - vec2(104., if compact { 62. } else { 100. });
         let style = ctx.style();
         let frame = egui::Frame::window(&style)
-            .inner_margin(22)
+            .inner_margin(if compact {
+                egui::Margin::symmetric(22, 15)
+            } else {
+                egui::Margin::same(22)
+            })
             .corner_radius(layout::DIALOG_RADIUS);
         let id = egui::Id::new(("dialog", key));
         let area = egui::Modal::default_area(id).default_size(vec2(width + 44., limits.y + 44.));
@@ -122,6 +127,9 @@ impl App {
                 let width = width.min(limits.x);
                 ui.set_width(width);
                 ui.set_max_height(limits.y);
+                if compact {
+                    ui.spacing_mut().item_spacing.y = 4.;
+                }
                 let mut close = false;
                 let busy = self.waiting.is_some();
                 let pending = busy && !matches!(dialog, Dialog::Fetch);

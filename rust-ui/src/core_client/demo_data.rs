@@ -15,6 +15,27 @@ pub struct Records {
 }
 
 impl Records {
+    pub fn history(&self, subject: &Subject, from: i64, until: i64) -> Vec<Bucket> {
+        let weight = match subject {
+            Subject::Profile(id) => self.traffic.get(id).copied().unwrap_or(0) / 10_000_000,
+            Subject::App(name) => 15 + name.len() as u64 * 6,
+        };
+        if weight == 0 || until <= from {
+            return vec![];
+        }
+        let step = (until - from) / 24;
+        (0..24)
+            .map(|i| Bucket {
+                start: from + i * step,
+                seconds: step as u32,
+                bytes: Bytes {
+                    down: ((i + 2) * 3746935 % 17534083) as u64 * weight / 100,
+                    up: ((i + 3) * 134583 % 927010) as u64 * weight / 100,
+                },
+            })
+            .collect()
+    }
+
     pub fn new(empty: bool) -> Self {
         let mut data = Self {
             groups: BTreeMap::from([(
@@ -263,7 +284,7 @@ pub fn connections() -> Vec<Connection> {
     .into_iter()
     .enumerate()
     .map(|(i, (process, dest, out, net))| Connection {
-        closed_at: None,
+        closed_at: (i == 3).then(|| now() - 15),
         id: i.to_string(),
         network: net.into(),
         destination: format!("192.0.2.{}:443", i + 1),

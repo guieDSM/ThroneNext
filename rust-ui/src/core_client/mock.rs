@@ -755,21 +755,59 @@ impl Peer {
                     vec![]
                 })
             }
-            History { from, until, .. } => {
-                let seconds = ((until - from) / 24).clamp(1, 86400) as u32;
-                Reply::History(
-                    (0..24)
-                        .map(|i| Bucket {
-                            start: from + i * seconds as i64,
-                            seconds,
-                            bytes: Bytes {
-                                down: ((i + 2) * 3746935 % 17534083) as u64,
-                                up: ((i + 3) * 134583 % 927010) as u64,
-                            },
-                        })
-                        .collect(),
-                )
+            Traffic {
+                scope,
+                from,
+                until,
+                offset,
+                limit,
+            } => {
+                let mut rows = vec![];
+                let mut add = |subject| {
+                    let mut bytes = Bytes::default();
+                    for bucket in self.data.history(&subject, from, until) {
+                        bytes.add_bytes(bucket.bytes);
+                    }
+                    if bytes != Bytes::default() {
+                        rows.push(TrafficRow {
+                            subject,
+                            bytes,
+                            last_bucket: until - 1,
+                        });
+                    }
+                };
+                match scope {
+                    TrafficScope::Profiles => self
+                        .data
+                        .profiles
+                        .keys()
+                        .for_each(|&id| add(Subject::Profile(id))),
+                    TrafficScope::Apps => {
+                        let apps: std::collections::BTreeSet<_> = demo_data::connections()
+                            .into_iter()
+                            .map(|c| c.process)
+                            .collect();
+                        if !self.data.profiles.is_empty() {
+                            for app in apps {
+                                add(Subject::App(app));
+                            }
+                        }
+                    }
+                }
+                rows.sort_by_key(|r| std::cmp::Reverse(r.bytes.down.saturating_add(r.bytes.up)));
+                let has_more = rows.len() > offset as usize + limit as usize;
+                let rows = rows
+                    .into_iter()
+                    .skip(offset as usize)
+                    .take(limit as usize)
+                    .collect();
+                Reply::Traffic(TrafficPage { rows, has_more })
             }
+            History {
+                subject,
+                from,
+                until,
+            } => Reply::History(self.data.history(&subject, from, until)),
             Test { ids, kind, .. } => {
                 for id in ids {
                     let ms = 18 + (id as u32 * 13) % 97;

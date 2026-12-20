@@ -467,17 +467,27 @@ pub fn action_row(ui: &mut Ui, symbol: &str, label: &str, value: &str) -> Respon
         icon_font(19.),
         p.subtle,
     );
-    let name = ui.painter().text(
-        pos2(rect.left() + 34., y),
-        Align2::LEFT_CENTER,
+    let width = (rect.width() - 74.).max(0.);
+    let details = ui
+        .painter()
+        .layout_no_wrap(value.to_owned(), medium(size::LABEL), p.text);
+    let value_width = (details.size().x.ceil() + 1.).min(width * 0.60);
+    let label_cut = clipped(
+        ui,
+        column(rect, 34., width - value_width),
         label,
         body(size::LABEL),
         p.text,
+        Align::LEFT,
     );
-    let mut space = rect;
-    space.min.x = name.right() + 12.;
-    space.max.x -= 28.;
-    let cut = clipped(ui, space, value, medium(size::LABEL), p.text, Align::RIGHT);
+    let cut = clipped(
+        ui,
+        column(rect, rect.width() - 28. - value_width, value_width),
+        value,
+        medium(size::LABEL),
+        p.text,
+        Align::RIGHT,
+    );
     ui.painter().text(
         pos2(rect.right() - 9., y),
         Align2::CENTER_CENTER,
@@ -486,7 +496,11 @@ pub fn action_row(ui: &mut Ui, symbol: &str, label: &str, value: &str) -> Respon
         p.subtle,
     );
     let r = r.on_hover_cursor(CursorIcon::PointingHand);
-    if cut { r.on_hover_text(value) } else { r }
+    if cut || label_cut {
+        r.on_hover_text(format!("{label}\n{value}"))
+    } else {
+        r
+    }
 }
 
 pub fn empty(ui: &mut Ui, symbol: &str, headline: &str, message: &str) {

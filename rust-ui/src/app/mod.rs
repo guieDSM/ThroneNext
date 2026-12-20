@@ -15,6 +15,7 @@ mod route_import;
 mod routing;
 mod rule_editor;
 mod settings;
+mod traffic;
 mod transfer;
 
 use crate::{
@@ -402,6 +403,9 @@ impl App {
                     ctx.send_viewport_cmd(Window::Close);
                 }
                 Effect::Failed(id, purpose, issue) => {
+                    if self.activity.traffic.request == Some(id) {
+                        self.activity.traffic.request = None;
+                    }
                     if self.routing.request.is_some_and(|(token, _)| token == id) {
                         self.routing.failed = true;
                         self.routing.request = None;
@@ -425,6 +429,7 @@ impl App {
         }
         if self.store.link.phase == Phase::Offline {
             self.client = None;
+            self.activity.traffic.request = None;
             self.waiting = None;
             self.pause_question = None;
             if self.hidden.get() {
@@ -449,10 +454,10 @@ impl App {
             self.settings.migration = status;
             return;
         }
-        if purpose == Purpose::History
-            && let Reply::History(rows) = reply
-        {
-            self.activity.history = rows;
+        if purpose == Purpose::History {
+            if let Err(issue) = self.activity.traffic.accept(id, reply) {
+                self.report(issue);
+            }
             return;
         }
         if let Purpose::Coverage(route_id) = purpose

@@ -10,12 +10,16 @@ const SCENES: &[&str] = &[
     "profiles",
     "groups",
     "edit-profile",
+    "invalid-profile",
     "import",
+    "import-preview",
     "edit-group",
     "exception",
+    "restart",
     "logs",
     "connections",
     "history",
+    "by-profile",
     "routes",
     "route-inspect",
     "route-form",
@@ -29,7 +33,16 @@ const SCENES: &[&str] = &[
     "core",
     "shortcuts",
     "otp",
+    "backups",
     "compact-dark",
+    "compact-profiles",
+    "compact-routes",
+    "compact-exception",
+    "compact-settings",
+    "compact-connection",
+    "empty",
+    "recovery",
+    "offline",
 ];
 
 pub(super) struct Preview {
@@ -80,12 +93,16 @@ impl Preview {
             }
             return;
         }
-        if !app.store.link.ready() || app.store.loading() || app.store.catalog_version == 0 {
+        if !(app.store.link.ready() || scene == "offline" && self.frames > 0)
+            || app.store.loading()
+            || app.store.catalog_version == 0
+        {
             return;
         }
         if self.frames == 0 {
             app.dismiss();
             app.notice = None;
+            app.store.issue = None;
             app.go(Page::Home);
             app.prefs.theme = Appearance::Light;
             app.prefs.lang = Lang::Ru;
@@ -95,6 +112,22 @@ impl Preview {
                     app.toggle(ctx);
                 }
                 "servers" => app.show(Dialog::Server(Box::default())),
+                "restart" => {
+                    app.go(Page::Settings);
+                    app.settings.tab = settings::Section::Network;
+                    app.show(Dialog::Progress);
+                    app.submit(
+                        Op::SetSettings {
+                            settings: Box::new(app.store.settings.clone()),
+                        },
+                        Purpose::SaveSettings,
+                    );
+                }
+                "backups" => {
+                    app.go(Page::Settings);
+                    app.settings.tab = settings::Section::Core;
+                    app.fetch(Op::Backups {}, Purpose::Backups);
+                }
                 "profiles" => app.go(Page::Profiles),
                 "general" | "network" | "dns" | "tun" | "security" | "core" | "shortcuts"
                 | "otp" => {
@@ -147,9 +180,26 @@ impl Preview {
                     app.import_route(None);
                 }
                 "groups" => app.go(Page::Groups),
-                "edit-profile" => {
+                "edit-profile" | "invalid-profile" => {
                     app.go(Page::Profiles);
                     app.new_profile();
+                    if scene == "invalid-profile"
+                        && let Some(Dialog::Profile(form)) = &mut app.dialog
+                    {
+                        form.name = "Paris".into();
+                        form.server = "fr.example.org".into();
+                        form.port = "70000".into();
+                        app.dialog_issue = form.build().err();
+                    }
+                }
+                "import-preview" => {
+                    app.go(Page::Profiles);
+                    let data = dto::Secret(
+                        "socks5://fr.example.org:1080#Paris\nsocks5://es.example.org:1080#Madrid"
+                            .into(),
+                    );
+                    app.import_profiles(Some(data.clone()));
+                    app.submit(Op::PreviewImport { data }, Purpose::Preview);
                 }
                 "import" => {
                     app.go(Page::Profiles);
@@ -169,11 +219,51 @@ impl Preview {
                     app.go(Page::Activity);
                     app.preview_history();
                 }
+                "by-profile" => {
+                    app.go(Page::Activity);
+                    app.activity.tab = activity::Tab::History;
+                    app.start_traffic(None);
+                }
                 "compact-dark" => {
                     app.prefs.lang = Lang::En;
                     app.prefs.theme = Appearance::Dark;
                     ctx.send_viewport_cmd(Window::InnerSize(vec2(786., 662.)));
                 }
+                "compact-profiles" | "compact-routes" | "compact-exception"
+                | "compact-settings" | "compact-connection" => {
+                    ctx.send_viewport_cmd(Window::InnerSize(layout::MIN.into()));
+                    app.prefs.theme = Appearance::Dark;
+                    match scene {
+                        "compact-profiles" => {
+                            app.go(Page::Profiles);
+                            if let Some(id) = app.store.link.current() {
+                                app.catalog.selection.insert(id);
+                            }
+                        }
+                        "compact-routes" => app.go(Page::Routes),
+                        "compact-exception" => {
+                            app.exception(None, Some("music.example.net".into()))
+                        }
+                        "compact-settings" => {
+                            app.go(Page::Settings);
+                            app.settings.tab = settings::Section::Dns;
+                        }
+                        _ => {}
+                    }
+                }
+                "empty" => {
+                    ctx.send_viewport_cmd(Window::InnerSize(layout::INITIAL.into()));
+                    app.store.link.apply(dto::Runtime::default());
+                    app.store.link.selected = None;
+                    app.store.link.desired = Start::default();
+                    app.store.profiles = Default::default();
+                    app.store.rates.clear();
+                    app.store.stats = Default::default();
+                }
+                "recovery" => {
+                    app.store.link.runtime.recovery_pending = true;
+                }
+                "offline" => app.store.offline(Issue::Offline),
                 _ => {}
             }
         }
@@ -181,7 +271,11 @@ impl Preview {
             sample_minute(app);
         }
         self.frames += 1;
-        if self.frames >= 6 && app.waiting.is_none() && app.routing.request.is_none() {
+        if self.frames >= 6
+            && app.waiting.is_none()
+            && app.routing.request.is_none()
+            && app.activity.traffic.request.is_none()
+        {
             self.requested = true;
             ctx.send_viewport_cmd(Window::Screenshot(egui::UserData::default()));
         }

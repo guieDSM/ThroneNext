@@ -289,6 +289,9 @@ impl App {
     pub(super) fn exception_editor(&mut self, ui: &mut Ui, form: &mut Exceptions) -> bool {
         let l = self.prefs.lang;
         let p = Palette::get(ui);
+        if ui.ctx().content_rect().height() < 600. {
+            ui.spacing_mut().item_spacing.y = 3.;
+        }
         if dialog_header(ui, l, l.exception()) {
             return true;
         }

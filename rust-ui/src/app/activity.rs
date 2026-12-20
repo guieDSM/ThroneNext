@@ -20,10 +20,7 @@ pub(super) struct Activity {
     version: u64,
     matches: Vec<usize>,
     paused: bool,
-    pub history: Vec<dto::Bucket>,
-    history_profile: Option<Id>,
-    app_name: String,
-    days: u8,
+    pub traffic: traffic::Traffic,
     results: Vec<Id>,
 }
 
@@ -35,9 +32,7 @@ impl Activity {
 impl App {
     pub(super) fn preview_history(&mut self) {
         self.activity.tab = Tab::History;
-        self.activity.history_profile = self.store.link.current();
-        self.activity.days = 1;
-        self.load_history();
+        self.start_traffic(self.store.link.current().map(dto::Subject::Profile));
     }
     pub(super) fn open_tests(&mut self) {
         self.go(Page::Activity);
@@ -74,9 +69,7 @@ impl App {
         if before != self.activity.tab {
             self.next_tick = Instant::now();
             if self.activity.tab == Tab::History {
-                self.activity.days = 1;
-                self.activity.history_profile = self.store.link.current();
-                self.load_history();
+                self.start_traffic(None);
             }
         }
         ui.add_space(8.);
@@ -84,7 +77,7 @@ impl App {
             Tab::Logs => self.logs(ui),
             Tab::Connections => self.connections(ui),
             Tab::Tests => self.tests(ui),
-            Tab::History => self.history(ui),
+            Tab::History => self.traffic_view(ui),
         }
     }
     fn logs(&mut self, ui: &mut Ui) {
@@ -450,8 +443,16 @@ impl App {
                         &conn.domain
                     };
                     let process = conn.process.rsplit(['\\', '/']).next().unwrap_or_default();
-                    let description =
-                        format!("{}   ·   {}", conn.network.to_uppercase(), conn.destination);
+                    let description = if let Some(end) = conn.closed_at {
+                        format!(
+                            "{}   ·   {} {} UTC",
+                            conn.network.to_uppercase(),
+                            l.t("Завершено", "Closed"),
+                            i18n::timestamp(end)
+                        )
+                    } else {
+                        format!("{}   ·   {}", conn.network.to_uppercase(), conn.destination)
+                    };
                     let chain = conn.chain.join(" → ");
                     let stats = format!(
                         "↓ {}   ↑ {}",
@@ -526,10 +527,8 @@ impl App {
                 }
             });
         if let Some(name) = app {
-            a.app_name = name;
             a.tab = Tab::History;
-            a.days = 1;
-            self.load_history();
+            self.start_traffic(Some(dto::Subject::App(name)));
         }
         if let Some(target) = exception {
             self.exception(None, Some(target));
@@ -537,164 +536,5 @@ impl App {
         if let Some(text) = copy {
             self.copy(&text, false);
         }
-    }
-
-    fn load_history(&mut self) {
-        if self.store.pending(Purpose::History) || !self.store.link.ready() {
-            return;
-        }
-        let a = &mut self.activity;
-        a.history.clear();
-        let subject = if !a.app_name.trim().is_empty() {
-            dto::Subject::App(a.app_name.trim().into())
-        } else if let Some(id) = a.history_profile {
-            dto::Subject::Profile(id)
-        } else {
-            return;
-        };
-        let until = dto::now();
-        let from = until - i64::from(a.days.max(1)) * 86400;
-        self.store.queue(
-            Op::History {
-                subject,
-                from,
-                until,
-            },
-            Purpose::History,
-        );
-    }
-
-    fn history(&mut self, ui: &mut Ui) {
-        let l = self.prefs.lang;
-        let p = Palette::get(ui);
-        let pending = self.store.pending(Purpose::History);
-        let a = &mut self.activity;
-        let mut load = false;
-        ui.add_enabled_ui(!pending, |ui| {
-            c::line(ui, 36., |ui| {
-                if a.app_name.is_empty() {
-                    let items = self
-                        .store
-                        .profiles
-                        .iter()
-                        .map(|p| (Some(p.id), p.name.as_str()))
-                        .collect::<Vec<_>>();
-                    load |= c::combo(
-                        ui,
-                        "subject",
-                        &mut a.history_profile,
-                        &items,
-                        (ui.available_width() - 286.).max(144.),
-                    );
-                } else {
-                    let width = ui.available_width() - 300.;
-                    ui.add_sized([width, 32.], egui::Label::new(&a.app_name).truncate());
-                    if c::tool(ui, icon::X, l.t("Выбрать профиль", "Choose profile")).clicked()
-                    {
-                        a.app_name.clear();
-                        a.history_profile = self.store.link.current();
-                        load = true;
-                    }
-                }
-                c::trailing(ui, |ui| {
-                    load |= c::tool(ui, icon::ARROWS_CLOCKWISE, l.refresh()).clicked();
-                    for (n, label) in [
-                        (30, l.t("30 дн.", "30d")),
-                        (7, l.t("7 дн.", "7d")),
-                        (1, l.t("24 ч", "24h")),
-                    ] {
-                        load |= c::choice(ui, &mut a.days, n, label);
-                    }
-                });
-            });
-        });
-        if load {
-            self.load_history();
-            return;
-        }
-        if pending {
-            c::secondary(ui, l.t("Загрузка статистики…", "Loading traffic…"));
-            return;
-        }
-        if a.history.is_empty() {
-            c::empty(
-                ui,
-                icon::CHART_BAR,
-                l.t("Нет данных за период", "No data for this period"),
-                l.t(
-                    "Попробуйте другой профиль или период.",
-                    "Try a different profile or time range.",
-                ),
-            );
-            return;
-        }
-        let mut totals = dto::Bytes::default();
-        let mut max = 1;
-        for bucket in &a.history {
-            totals.add_bytes(bucket.bytes);
-            max = max.max(bucket.bytes.up.saturating_add(bucket.bytes.down));
-        }
-        c::line(ui, 48., |ui| {
-            c::section(
-                ui,
-                &format!("↓ {}    ↑ {}", l.bytes(totals.down), l.bytes(totals.up)),
-            );
-            c::trailing(ui, |ui| {
-                c::caption(ui, "UTC");
-            });
-        });
-        c::rule(ui);
-        ScrollArea::vertical()
-            .id_salt("history")
-            .auto_shrink([false, false])
-            .show_rows(ui, 27., a.history.len(), |ui, range| {
-                for n in range {
-                    let b = &a.history[a.history.len() - 1 - n];
-                    let (rect, r) = ui
-                        .allocate_exact_size(vec2(ui.available_width() - 5., 27.), Sense::hover());
-                    let time = time::OffsetDateTime::from_unix_timestamp(b.start)
-                        .map(|v| {
-                            format!(
-                                "{:02}.{:02}   {:02}:{:02}",
-                                v.day(),
-                                u8::from(v.month()),
-                                v.hour(),
-                                v.minute()
-                            )
-                        })
-                        .unwrap_or_default();
-                    c::clipped(
-                        ui,
-                        c::column(rect, 0., 110.),
-                        &time,
-                        FontId::monospace(13.),
-                        p.subtle,
-                        Align::LEFT,
-                    );
-                    let chart = c::column(rect, 119., rect.width() - 329.);
-                    let mut x = chart.left();
-                    for (count, color) in [(b.bytes.down, p.down), (b.bytes.up, p.up)] {
-                        let w = chart.width() * count as f32 / max as f32;
-                        if w > 0. {
-                            ui.painter().rect_filled(
-                                Rect::from_min_size(pos2(x, rect.center().y - 4.), vec2(w, 8.)),
-                                2,
-                                color,
-                            );
-                        }
-                        x += w;
-                    }
-                    let value = format!("↓ {}    ↑ {}", l.bytes(b.bytes.down), l.bytes(b.bytes.up));
-                    c::clipped(
-                        ui,
-                        c::column(rect, rect.width() - 201., 199.),
-                        &value,
-                        body(size::BODY),
-                        p.text,
-                        Align::RIGHT,
-                    );
-                    r.on_hover_text(format!("{time} UTC   ·   {value}"));
-                }
-            });
     }
 }

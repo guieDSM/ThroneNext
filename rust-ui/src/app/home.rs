@@ -9,6 +9,9 @@ impl App {
         let link = &self.store.link;
         let running = link.running();
         let phase = link.phase;
+        let recovery = link.runtime.recovery_pending;
+        let unavailable = recovery || phase == Phase::Offline;
+        let short = height < 577.;
         let ready = link.ready() && !link.runtime.recovery_pending;
         let has_profile = link.current().is_some();
         let current = self.store.current();
@@ -33,6 +36,12 @@ impl App {
             .map(|r| r.name.clone())
             .unwrap_or_else(|| l.t("По умолчанию", "Default").into());
         let subtitle = match phase {
+            _ if recovery => l
+                .t(
+                    "Восстановите параметры сети перед подключением",
+                    "Restore network settings before connecting",
+                )
+                .into(),
             Phase::Online => {
                 let elapsed = link
                     .runtime
@@ -77,9 +86,14 @@ impl App {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                c::line(ui, 64., |ui| {
+                let bottom = ui.cursor().top() + height;
+                if short {
+                    ui.spacing_mut().item_spacing.y = 3.;
+                }
+                c::line(ui, if short { 54. } else { 64. }, |ui| {
                     let (rect, _) = ui.allocate_exact_size(vec2(46., 52.), Sense::hover());
                     let (fg, bg, symbol) = match phase {
+                        _ if recovery => (p.warning, p.panel, icon::WARNING_CIRCLE),
                         Phase::Online => (p.positive, p.positive_bg, icon::CHECK_CIRCLE),
                         Phase::Offline => (p.error, p.panel, icon::WARNING_CIRCLE),
                         Phase::Idle => (p.subtle, p.panel, icon::POWER),
@@ -96,22 +110,44 @@ impl App {
                     ui.add_space(6.);
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.y = 1.;
-                        c::title(ui, l.phase(phase));
+                        c::title(
+                            ui,
+                            if recovery && phase != Phase::Recovering {
+                                l.t("Сеть не восстановлена", "Network recovery pending")
+                            } else {
+                                l.phase(phase)
+                            },
+                        );
                         if !subtitle.is_empty() {
                             c::secondary(ui, &subtitle);
                         }
                     });
                     c::trailing(ui, |ui| {
-                        if phase != Phase::Offline {
+                        if phase == Phase::Offline {
+                            if c::primary(ui, l.t("Повторить", "Retry"), icon::ARROWS_CLOCKWISE)
+                                .clicked()
+                            {
+                                self.reconnect(ui.ctx());
+                            }
+                        } else if recovery {
+                            ui.add_enabled_ui(phase != Phase::Recovering, |ui| {
+                                if c::primary(
+                                    ui,
+                                    l.t("Восстановить", "Restore"),
+                                    icon::ARROWS_CLOCKWISE,
+                                )
+                                .clicked()
+                                {
+                                    self.store.recover();
+                                    self.store.issue = None;
+                                }
+                            });
+                        } else {
                             ui.add_enabled_ui(ready, |ui| {
                                 let r = if running {
                                     c::plain(ui, l.disconnect(), icon::POWER)
                                 } else if !has_profile && phase == Phase::Idle {
-                                    c::primary(
-                                        ui,
-                                        l.t("Добавить профиль", "Add profile"),
-                                        icon::PLUS,
-                                    )
+                                    c::primary(ui, l.t("Импорт", "Import"), icon::PLUS)
                                 } else {
                                     c::primary(ui, l.connect(), icon::POWER)
                                 };
@@ -122,7 +158,25 @@ impl App {
                         }
                     });
                 });
-                ui.add_space(12.);
+                ui.add_space(if short { 5. } else { 12. });
+                if unavailable {
+                    if let Some(issue) = self.store.issue
+                        && !matches!(issue, Issue::Recovery | Issue::Offline)
+                    {
+                        c::secondary(ui, l.error(issue));
+                    }
+                    c::rule(ui);
+                    if c::plain(ui, l.t("Открыть журнал", "Open log"), icon::SCROLL).clicked()
+                    {
+                        self.activity.tab = activity::Tab::Logs;
+                        self.go(Page::Activity);
+                    }
+                    return;
+                }
+                if !has_profile && phase == Phase::Idle && self.store.catalog_version > 0 {
+                    self.first_profile(ui);
+                    return;
+                }
                 ui.add_enabled_ui(ready, |ui| {
                     c::surface(ui, |ui| {
                         ui.spacing_mut().item_spacing.y = 2.;
@@ -138,7 +192,7 @@ impl App {
                             self.show(Dialog::Route(Picker::default()));
                         }
                     });
-                    ui.add_space(9.);
+                    ui.add_space(if short { 4. } else { 9. });
                     let modes = self.current_plan();
                     let caps = &self.store.capabilities;
                     let rows = [
@@ -181,7 +235,7 @@ impl App {
                             if i > 0 {
                                 c::rule(ui);
                             }
-                            c::line(ui, 40., |ui| {
+                            c::line(ui, if short { 33. } else { 40. }, |ui| {
                                 ui.add_space(4.);
                                 c::glyph(ui, symbol, 19., p.subtle);
                                 ui.add_space(2.);
@@ -219,13 +273,71 @@ impl App {
                         }
                     });
                 });
-                ui.add_space(8.);
-                let chart_height = (height - 491.).clamp(96., 240.);
-                self.traffic(ui, chart_height);
+                if !short {
+                    ui.add_space(8.);
+                }
+                self.traffic(ui, bottom);
             });
     }
 
-    fn traffic(&self, ui: &mut Ui, height: f32) {
+    fn first_profile(&mut self, ui: &mut Ui) {
+        let l = self.prefs.lang;
+        c::surface(ui, |ui| {
+            if c::action_row(
+                ui,
+                icon::CLIPBOARD_TEXT,
+                l.t("Вставить из буфера", "Paste from clipboard"),
+                l.t("Ссылка или конфигурация", "Link or configuration"),
+            )
+            .clicked()
+            {
+                self.paste(Destination::Auto);
+            }
+            c::rule(ui);
+            if c::action_row(
+                ui,
+                icon::FOLDER_OPEN,
+                l.t("Открыть файл", "Open file"),
+                l.t("Профили или QR-код", "Profiles or QR code"),
+            )
+            .clicked()
+            {
+                self.file(ui.ctx(), FileJob::Read(None, Destination::Auto));
+            }
+            c::rule(ui);
+            if c::action_row(
+                ui,
+                icon::RSS,
+                l.t("Добавить подписку", "Add subscription"),
+                "HTTPS",
+            )
+            .clicked()
+            {
+                self.new_group(Some(dto::Secret::default()));
+            }
+            c::rule(ui);
+            if c::action_row(
+                ui,
+                icon::PENCIL_SIMPLE,
+                l.t("Создать вручную", "Create manually"),
+                l.t("Адрес и протокол", "Host and protocol"),
+            )
+            .clicked()
+            {
+                self.new_profile();
+            }
+        });
+        ui.add_space(6.);
+        c::secondary(
+            ui,
+            l.t(
+                "Файл можно перетащить в окно. Перед добавлением вы увидите список профилей.",
+                "You can also drop a file here. Review the list of profiles before adding them.",
+            ),
+        );
+    }
+
+    fn traffic(&self, ui: &mut Ui, bottom: f32) {
         let l = self.prefs.lang;
         let p = Palette::get(ui);
         let show = self.store.settings.stats;
@@ -283,6 +395,7 @@ impl App {
             }
         });
         let points: Vec<_> = self.store.rates.iter().copied().collect();
+        let height = (bottom - ui.cursor().top() - 5.).clamp(70., 240.);
         graph(ui, &points, l, height, running);
     }
 }

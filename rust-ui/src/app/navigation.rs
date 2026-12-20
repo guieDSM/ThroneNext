@@ -323,6 +323,9 @@ impl App {
     fn banner(&mut self, ui: &mut Ui) {
         let l = self.prefs.lang;
         let recovery = self.store.link.runtime.recovery_pending;
+        if self.page == Page::Home && (recovery || self.store.link.phase == Phase::Offline) {
+            return;
+        }
         let Some(issue) = (if recovery {
             Some(Issue::Recovery)
         } else {
