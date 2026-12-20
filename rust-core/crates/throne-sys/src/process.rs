@@ -2,6 +2,41 @@ use crate::os;
 use std::process::{Child, Command};
 use throne_model::Result;
 
+/// CLI entry points carrying credentials only accept inherited pipe handles.
+/// The parent must keep their other ends private.
+pub fn require_pipes() -> Result<()> {
+    #[cfg(windows)]
+    let valid = {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::{FILE_TYPE_PIPE, GetFileType};
+        [
+            std::io::stdin().as_raw_handle(),
+            std::io::stdout().as_raw_handle(),
+        ]
+        .into_iter()
+        .all(|handle| {
+            // SAFETY: Process standard handles remain borrowed for this query.
+            unsafe { GetFileType(handle) == FILE_TYPE_PIPE }
+        })
+    };
+    #[cfg(unix)]
+    let valid = {
+        use std::os::{fd::AsFd, unix::fs::FileTypeExt};
+        let input = std::io::stdin();
+        let output = std::io::stdout();
+        [input.as_fd(), output.as_fd()].into_iter().all(|fd| {
+            fd.try_clone_to_owned()
+                .and_then(|owned| std::fs::File::from(owned).metadata())
+                .is_ok_and(|meta| meta.file_type().is_fifo())
+        })
+    };
+    if valid {
+        Ok(())
+    } else {
+        Err(throne_model::Error::PermissionDenied)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Usage {
     pub rss: u64,

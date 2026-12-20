@@ -105,13 +105,15 @@ fn run() -> Result<()> {
             return Ok(());
         }
         "watch" if opts.base.is_some() => {
+            throne_sys::require_pipes()?;
             return observe(
                 &opts.base.ok_or(Error::InvalidInput)?,
                 &mut std::io::stdin(),
                 &mut std::io::stdout(),
             );
         }
-        "serve" | "migrate" | "backup" | "backups" | "restore" | "recover" => (),
+        "serve" => throne_sys::require_pipes()?,
+        "migrate" | "backup" | "backups" | "restore" | "recover" => (),
         _ => return Err(Error::InvalidInput),
     }
     let base = opts.base.map_or_else(default_base, Ok)?;

@@ -1,6 +1,9 @@
 //! Versioned UI wire types and framed transport.
 #![forbid(unsafe_code)]
 
+mod client;
+pub use client::Client;
+
 use model::*;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use std::io::{Read, Write};
@@ -446,12 +449,20 @@ pub fn read<T: DeserializeOwned>(r: &mut impl Read) -> Result<Option<T>> {
 }
 
 pub fn write<T: Serialize>(w: &mut impl Write, message: &T) -> Result<()> {
+    write_bytes(w, &encode(message)?)
+}
+
+fn encode<T: Serialize>(message: &T) -> Result<Zeroizing<Vec<u8>>> {
     let buf = Zeroizing::new(serde_json::to_vec(message).map_err(|_| Error::InvalidFrame)?);
     if buf.len() > MAX_FRAME {
         return Err(Error::LimitExceeded);
     }
+    Ok(buf)
+}
+
+fn write_bytes(w: &mut impl Write, buf: &[u8]) -> Result<()> {
     w.write_all(&(buf.len() as u32).to_le_bytes())
-        .and_then(|_| w.write_all(&buf))
+        .and_then(|_| w.write_all(buf))
         .and_then(|_| w.flush())
         .map_err(|_| Error::Io)
 }
