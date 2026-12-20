@@ -251,6 +251,8 @@ impl Lang {
                 "Выберите от 1 до 16 разных серверов. Цепочка не может включать саму себя.",
                 "Choose 1 to 16 distinct servers. A chain cannot include itself.",
             ),
+            Issue::Checksum=>self.t("Сверьте SHA-256 с источником файла. Нужны 64 шестнадцатеричных знака.", "Verify the SHA-256 with the file provider. Enter 64 hexadecimal characters."),
+            Issue::RuleTag=>self.t("Для метки используйте до 96 латинских букв, цифр и знаков . _ -", "Use up to 96 letters (A–Z), digits or . _ - for a tag."),
             Issue::Pattern => self.t(
                 "Проверьте регулярное выражение. Предел длины — 512 байт.",
                 "Check the regular expression. The limit is 512 bytes.",

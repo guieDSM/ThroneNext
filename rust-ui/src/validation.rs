@@ -27,6 +27,8 @@ pub enum Issue {
     Chain,
     Selector,
     Pattern,
+    RuleTag,
+    Checksum,
     Password,
     Uuid,
     Json,

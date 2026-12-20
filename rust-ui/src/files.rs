@@ -20,6 +20,7 @@ pub enum Destination {
     Profiles,
     Route,
     Application,
+    RuleSet,
     Har,
     Otp,
 }
@@ -136,7 +137,16 @@ fn read(path: &Path, mut dest: Destination) -> Checked<FileResult> {
         .unwrap_or_default()
         .to_string_lossy()
         .to_lowercase();
-    let text = if dest == Destination::Har {
+    let text = if dest == Destination::RuleSet {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        if !name.ends_with(".srs") || data.is_empty() {
+            return Err(Issue::File);
+        }
+        if data.len() > MAX_DOCUMENT / 4 * 3 {
+            return Err(Issue::TooLarge);
+        }
+        Secret(STANDARD.encode(&data))
+    } else if dest == Destination::Har {
         har_hosts(&data)?
     } else if name.ends_with(".png") || name.ends_with(".jpg") || name.ends_with(".jpeg") {
         qr_text(&data)?
@@ -153,15 +163,34 @@ fn read(path: &Path, mut dest: Destination) -> Checked<FileResult> {
 impl FileJob {
     fn run(self) -> Checked<FileResult> {
         match self {
+            Self::Read(None, Destination::Application) => {
+                let mut picker = rfd::FileDialog::new();
+                if cfg!(windows) {
+                    picker = picker.add_filter("Windows", &["exe"]);
+                }
+                let paths = picker.pick_files().ok_or(Issue::Cancelled)?;
+                if paths.len() > 256 {
+                    return Err(Issue::TooLarge);
+                }
+                let paths = paths
+                    .iter()
+                    .map(|p| {
+                        p.to_str()
+                            .filter(|s| !s.contains(['\n', '\r']))
+                            .ok_or(Issue::Encoding)
+                    })
+                    .collect::<Checked<Vec<_>>>()?;
+                Ok(FileResult::Read(
+                    Secret(paths.join("\n")),
+                    Destination::Application,
+                ))
+            }
             Self::Read(path, dest) => {
                 let path = path
                     .or_else(|| {
                         let picker = rfd::FileDialog::new();
                         let picker = match dest {
-                            Destination::Application if cfg!(windows) => {
-                                picker.add_filter("Windows", &["exe"])
-                            }
-                            Destination::Application => picker,
+                            Destination::RuleSet => picker.add_filter("sing-box", &["srs"]),
                             Destination::Route => picker
                                 .add_filter("ThroneNext", &["json", "txt", "png", "jpg", "jpeg"]),
                             Destination::Har => picker.add_filter("HAR", &["har", "json"]),

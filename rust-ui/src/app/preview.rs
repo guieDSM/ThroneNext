@@ -36,6 +36,8 @@ const SCENES: &[&str] = &[
     "shortcuts",
     "otp",
     "backups",
+    "archive",
+    "assets",
     "compact-dark",
     "compact-profiles",
     "compact-routes",
@@ -124,6 +126,16 @@ impl Preview {
                         },
                         Purpose::SaveSettings,
                     );
+                }
+                "assets" => {
+                    app.go(Page::Settings);
+                    app.settings.tab = settings::Section::Core;
+                    app.show_assets();
+                }
+                "archive" => {
+                    app.go(Page::Settings);
+                    app.settings.tab = settings::Section::Core;
+                    app.show_archive(0);
                 }
                 "backups" => {
                     app.go(Page::Settings);

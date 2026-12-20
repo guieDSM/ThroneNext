@@ -1,6 +1,7 @@
 //! Single-window application. Views describe intent. Only the store dispatches
 //! requests and only the core can confirm network state.
 mod activity;
+mod archive;
 mod backups;
 mod catalog;
 mod credentials;
@@ -14,6 +15,7 @@ mod preview;
 mod route_import;
 mod routing;
 mod rule_editor;
+mod rule_sets;
 mod selector;
 mod settings;
 #[cfg(test)]
@@ -237,11 +239,14 @@ impl App {
     fn mask_secrets(&mut self) {
         self.mask_network_credentials();
         match self.dialog.as_mut() {
-            Some(Dialog::Keys(..) | Dialog::OtpCode(_) | Dialog::Export(_)) => self.dismiss(),
+            Some(
+                Dialog::Keys(..) | Dialog::OtpCode(_) | Dialog::Export(_) | Dialog::Archive(_),
+            ) => self.dismiss(),
             Some(Dialog::Group(form)) => form.reveal = false,
             Some(Dialog::Profile(form)) => form.reveal = false,
             Some(Dialog::Import(form)) => form.reveal = false,
             Some(Dialog::RouteImport(form)) => form.reveal = false,
+            Some(Dialog::RuleSets(form)) => form.reveal = false,
             Some(Dialog::OtpNew(form)) => form.reveal = false,
             _ => {}
         }
@@ -476,6 +481,8 @@ impl App {
         self.waiting = None;
         match (purpose, reply) {
             (Purpose::Selection, reply) => self.selector_result(reply),
+            (Purpose::Archive, reply) => self.archive_result(ctx, reply),
+            (Purpose::RuleSets, reply) => self.assets_result(reply),
             (Purpose::Backups, Reply::Backups(list)) => self.show(Dialog::Backups(list)),
             (Purpose::Backup, Reply::Backup(copy)) => {
                 if let Some(Dialog::Backups(list)) = &mut self.dialog {
@@ -603,7 +610,27 @@ impl App {
                     message,
                 });
             }
-            Event::Finished { error: None, .. } => self.flash(l.t("Готово", "Done")),
+            Event::Finished {
+                job_id,
+                error,
+                changes,
+                ..
+            } => {
+                self.asset_finished(job_id, error);
+                if error.is_none() {
+                    if let Some(changes) = changes
+                        && !changes.removed.is_empty()
+                    {
+                        self.flash(format!(
+                            "{} {}",
+                            l.t("Удалено профилей", "Profiles removed"),
+                            changes.removed.len()
+                        ));
+                    } else {
+                        self.flash(l.t("Готово", "Done"));
+                    }
+                }
+            }
             _ => {}
         }
     }

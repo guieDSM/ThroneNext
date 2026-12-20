@@ -295,7 +295,35 @@ impl Peer {
                 Reply::Ok
             }
             Status {} => Reply::Status(self.runtime.clone()),
-            Migration {} => Reply::Migration(None),
+            Migration {} => {
+                Reply::Migration(
+                    (!self.data.profiles.is_empty()).then(|| super::dto::Migration {
+                        profiles: 2,
+                        quarantined: 1,
+                        ..Default::default()
+                    }),
+                )
+            }
+            LegacyItems { offset, limit } => Reply::LegacyItems(
+                [
+                    LegacyItem {
+                        category: LegacyCategory::Profile,
+                        source_id: 14,
+                    },
+                    LegacyItem {
+                        category: LegacyCategory::Settings,
+                        source_id: 0,
+                    },
+                ]
+                .into_iter()
+                .skip(offset as usize)
+                .take(limit as usize)
+                .collect(),
+            ),
+            ReadLegacy { item, offset: 0 } => Reply::LegacyChunk(LegacyChunk {
+                data: Secret(serde_json::json!({"example":true,"original":item}).to_string()),
+                next: None,
+            }),
             Backups {} => Reply::Backups(
                 self.snapshots
                     .keys()
@@ -832,6 +860,18 @@ impl Peer {
                 Reply::Ok
             }
             Cancel { .. } | Shutdown {} => Reply::Ok,
+            RuleSets {} => Reply::RuleSets(vec![
+                RuleSetInfo {
+                    file: "media.srs".into(),
+                    bytes: 324_780,
+                    managed: false,
+                },
+                RuleSetInfo {
+                    file: "intranet.srs".into(),
+                    bytes: 56_320,
+                    managed: false,
+                },
+            ]),
             SelectorPlan { profile_id } => Reply::SelectorPlan(self.plan(profile_id)?),
             SelectorHistory { profile_id } => Reply::SelectorHistory(self.usage(profile_id)?),
             Selector {} => Reply::Selection(self.selection()?),

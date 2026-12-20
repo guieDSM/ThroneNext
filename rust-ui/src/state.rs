@@ -155,6 +155,8 @@ pub enum Purpose {
     OtpMutation,
     Keys,
     Migration,
+    Archive,
+    RuleSets,
     Backups,
     Backup,
     Restore,
@@ -724,6 +726,9 @@ impl Store {
                 _,
             ) => return Err(Issue::Protocol),
             (_, reply) => {
+                if let (Purpose::RuleSets, Reply::Job(job)) = (p, &reply) {
+                    self.jobs.insert(*job);
+                }
                 if matches!(
                     p,
                     Purpose::Mutate

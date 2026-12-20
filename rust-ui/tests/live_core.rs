@@ -151,6 +151,13 @@ async fn check_catalog(peer: &mut Session, group_id: Id, profile_id: Id) {
 }
 
 async fn check_private_storage(peer: &mut Session) {
+    assert!(
+        matches!(peer.rpc(Op::LegacyItems{offset:0,limit:64}).await,Reply::LegacyItems(items) if items.is_empty())
+    );
+    assert!(matches!(
+        peer.rpc(Op::RuleSets {}).await,
+        Reply::RuleSets(_)
+    ));
     let Reply::Id(id) = peer
         .rpc(Op::OtpSave {
             id: None,

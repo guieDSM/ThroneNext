@@ -828,6 +828,27 @@ impl App {
             {
                 self.fetch(Op::Backups {}, Purpose::Backups);
             }
+            if c::action_row(
+                ui,
+                icon::STACK,
+                l.t("Наборы правил", "Rule sets"),
+                l.t("Файлы SRS", "SRS files"),
+            )
+            .clicked()
+            {
+                self.show_assets();
+            }
+            if self.settings.migration.is_some()
+                && c::action_row(
+                    ui,
+                    icon::FILES,
+                    l.t("Архив переноса", "Migration archive"),
+                    l.t("Исходные записи", "Original records"),
+                )
+                .clicked()
+            {
+                self.show_archive(0);
+            }
         });
         let Some(draft) = &mut self.settings.draft else {
             return;

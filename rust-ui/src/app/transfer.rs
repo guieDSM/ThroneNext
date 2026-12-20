@@ -100,6 +100,12 @@ impl App {
         }
     }
     pub(super) fn accept_input(&mut self, data: Secret, dest: Destination) {
+        if dest == Destination::RuleSet {
+            if let Some(Dialog::RuleSets(form)) = &mut self.dialog {
+                form.file = Some(data);
+            }
+            return;
+        }
         let text = data.0.trim();
         if text.len() > MAX_DOCUMENT {
             self.report(Issue::TooLarge);

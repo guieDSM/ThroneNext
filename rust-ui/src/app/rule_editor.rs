@@ -4,6 +4,7 @@ use crate::routes::{self, Target};
 
 #[derive(Default)]
 pub(super) struct RouteForm {
+    pub binding: rule_sets::Binding,
     id: Option<Id>,
     route: dto::Route,
     original: Option<dto::Route>,
@@ -14,6 +15,7 @@ pub(super) struct RouteForm {
 impl RouteForm {
     pub(super) fn new(id: Id, route: &dto::Route, locked: bool) -> Self {
         Self {
+            binding: Default::default(),
             id: Some(id),
             route: route.clone(),
             original: Some(route.clone()),
@@ -61,6 +63,7 @@ enum Field {
     App,
     Process,
     Keyword,
+    Set,
 }
 
 pub(super) struct RuleForm {
@@ -153,6 +156,13 @@ impl RuleForm {
                 }
                 Target::Process(validation::name(text)?).for_rule(self.target, quick)
             }
+            Field::Set => dto::Rule {
+                kind: "custom".into(),
+                outbound: Some(self.target),
+                rule_set: vec![validation::name(text)?],
+                name: text.into(),
+                ..Default::default()
+            },
             Field::Keyword => dto::Rule {
                 kind: "custom".into(),
                 outbound: Some(self.target),
@@ -307,6 +317,7 @@ impl App {
                     });
                 }
             });
+            self.binding(ui, &mut form.binding, &mut form.route, form.locked);
             if c::quiet(ui, l.t("Показать JSON", "Show JSON")).clicked() {
                 let mut json = serde_json::to_value(&form.route).unwrap_or_default();
                 if let Some(m) = json.as_object_mut() {
@@ -462,6 +473,7 @@ impl App {
                     (Field::Network, l.t("IP или подсеть", "IP or network")),
                     (Field::App, l.t("Путь к приложению", "Application path")),
                     (Field::Process, l.t("Имя процесса", "Process name")),
+                    (Field::Set, l.t("Набор правил", "Rule set")),
                 ],
                 ui.available_width(),
             );
@@ -472,7 +484,42 @@ impl App {
                 Field::Keyword => "example",
                 _ => "example.org",
             };
-            c::input(ui, l.t("Значение", "Value"), &mut form.value, hint);
+            if form.field == Field::Set {
+                c::field_label(ui, l.t("Метка в этом маршруте", "Tag in this route"));
+                let mut selected = None;
+                let mut choices = vec![(None, l.t("Выберите набор", "Choose a rule set"))];
+                if let Some((id, route)) = &self.route_view
+                    && *id == form.route_id
+                {
+                    for set in &route.rule_set {
+                        if set.tag == form.value {
+                            selected = Some(set.tag.as_str());
+                        }
+                        choices.push((Some(set.tag.as_str()), set.tag.as_str()));
+                    }
+                }
+                if choices.len() == 1 {
+                    c::caption(
+                        ui,
+                        l.t(
+                            "Сначала добавьте набор в параметрах маршрута.",
+                            "Attach a rule set in the routing profile settings first.",
+                        ),
+                    );
+                    form.value.clear();
+                } else {
+                    c::combo(
+                        ui,
+                        "rule-tag",
+                        &mut selected,
+                        &choices,
+                        ui.available_width(),
+                    );
+                    form.value = selected.unwrap_or_default().to_owned();
+                }
+            } else {
+                c::input(ui, l.t("Значение", "Value"), &mut form.value, hint);
+            }
             self.target_combo(ui, &mut form.target, l.t("Действие", "Action"));
             if c::quiet(ui, l.t("Открыть JSON", "Edit JSON")).clicked() {
                 let rule = if form.value.is_empty() {
