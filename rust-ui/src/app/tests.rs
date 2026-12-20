@@ -157,6 +157,9 @@ fn compact_exception_keeps_confirmation_visible_and_can_cancel_restart() {
     w.app.toggle(&w.ctx);
     w.until(|a| a.store.link.phase == Phase::Online);
     w.app.exception(None, Some("music.example.net".into()));
+    // The first layout queues the coverage check. Waiting before that
+    // frame can click the disabled button while the reply is still in flight.
+    w.frame(vec![]);
     w.until(|a| !a.store.pending(Purpose::Coverage(1)));
     w.click("Добавить");
     assert!(w.app.pause_question.is_some());

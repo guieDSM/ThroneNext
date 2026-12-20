@@ -31,19 +31,21 @@ impl Backend {
     }
 
     pub fn open(&self, wake: impl Fn() + Send + Sync + 'static) -> Checked<Client> {
-        let (client, worker) = channel(wake);
+        let (mut client, worker) = channel(wake);
         match self {
             Self::Mock { empty } => mock::spawn(worker, *empty)?,
             Self::Process {
                 executable,
                 data_dir,
                 engine_dir,
-            } => ipc::spawn(
-                worker,
-                executable,
-                data_dir.as_deref(),
-                engine_dir.as_deref(),
-            )?,
+            } => {
+                client.owner = Some(ipc::spawn(
+                    worker,
+                    executable,
+                    data_dir.as_deref(),
+                    engine_dir.as_deref(),
+                )?);
+            }
         }
         Ok(client)
     }
@@ -58,6 +60,7 @@ pub trait CoreClient {
 }
 
 pub struct Client {
+    owner: Option<ipc::Owner>,
     requests: mpsc::Sender<Request>,
     frames: mpsc::Receiver<Checked<Frame>>,
 }
@@ -113,6 +116,7 @@ fn channel(wake: impl Fn() + Send + Sync + 'static) -> (Client, Worker) {
     };
     (
         Client {
+            owner: None,
             requests: tasks,
             frames: replies,
         },

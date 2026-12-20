@@ -44,6 +44,7 @@ pub enum Issue {
     Unsupported,
     Timeout,
     Offline,
+    CoreExit,
     Protocol,
     Conflict,
     File,

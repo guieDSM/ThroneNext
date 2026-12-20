@@ -209,6 +209,7 @@ pub struct Store {
     staged_connections: Vec<Connection>,
     dirty: bool,
     exited: bool,
+    shutdown_ack: Option<Instant>,
     paused_edit: Option<(Command, Purpose, Start)>,
     resume: Option<(u64, u64, Start)>,
 }
@@ -238,8 +239,13 @@ impl Store {
         if self.link.phase == Phase::Offline || self.exited {
             return false;
         }
-        (!self.queue.is_empty() && self.pending.len() < MAX_PENDING)
+        (!self.queue.is_empty() && self.can_submit())
             || (self.dirty && !self.loading.waiting && self.link.ready())
+    }
+
+    fn can_submit(&self) -> bool {
+        self.pending.len() < MAX_PENDING
+            && (self.link.phase != Phase::Closing || self.pending.is_empty())
     }
 
     pub fn profile(&self, id: Id) -> Option<&Profile> {
@@ -412,7 +418,8 @@ impl Store {
             return;
         }
         if self.link.phase != Phase::Closing {
-            self.queue.clear();
+            // Closing immediately after launch must still respect the v1 handshake.
+            self.queue.retain(|(_, purpose)| *purpose == Purpose::Hello);
             self.link.phase = Phase::Closing;
             self.link.next = None;
             self.queue(Command::Shutdown {}, Purpose::Shutdown);
@@ -420,6 +427,7 @@ impl Store {
     }
 
     pub fn offline(&mut self, issue: Issue) {
+        self.shutdown_ack = None;
         self.paused_edit = None;
         self.resume = None;
         self.link.lost();
@@ -437,6 +445,10 @@ impl Store {
         self.pending
             .values()
             .map(|(_, sent)| TIMEOUT.saturating_sub(sent.elapsed()))
+            .chain(
+                self.shutdown_ack
+                    .map(|t| TIMEOUT.saturating_sub(t.elapsed())),
+            )
             .min()
     }
 
@@ -457,8 +469,12 @@ impl Store {
                     drained += 1;
                 }
                 Err(issue) => {
-                    if self.link.phase == Phase::Closing {
+                    if self.link.phase == Phase::Closing
+                        && self.shutdown_ack.is_some()
+                        && issue == Issue::Offline
+                    {
                         self.exited = true;
+                        self.shutdown_ack = None;
                         self.effects.push_back(Effect::End);
                     } else {
                         self.offline(issue);
@@ -474,7 +490,7 @@ impl Store {
         if self.dirty && !self.loading.waiting && self.link.ready() {
             self.refresh();
         }
-        while self.pending.len() < MAX_PENDING {
+        while self.can_submit() {
             let Some((req, p)) = self.queue.pop_front() else {
                 break;
             };
@@ -600,7 +616,7 @@ impl Store {
                 self.dirty = true;
             }
             (Purpose::Subscribe | Purpose::Cancel, Reply::Ok) => {}
-            (Purpose::Shutdown, Reply::Ok) => { /* Wait for the process to close stdout. */ }
+            (Purpose::Shutdown, Reply::Ok) => self.shutdown_ack = Some(Instant::now()),
             (Purpose::Status, Reply::Status(state)) => {
                 if self.link.ready() || self.link.phase == Phase::Loading {
                     self.apply(state);
@@ -822,6 +838,91 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[derive(Default)]
+    struct Pipe {
+        sent: std::cell::RefCell<Vec<u64>>,
+        frames: VecDeque<Checked<Frame>>,
+    }
+    impl CoreClient for Pipe {
+        fn submit(&self, req: Request) -> Checked<()> {
+            self.sent.borrow_mut().push(req.id);
+            Ok(())
+        }
+        fn poll(&mut self) -> Checked<Option<Frame>> {
+            self.frames.pop_front().transpose()
+        }
+        async fn receive(&mut self) -> Checked<Frame> {
+            self.frames.pop_front().unwrap_or(Err(Issue::Offline))
+        }
+    }
+
+    #[test]
+    fn window_is_bounded_and_quit_drains_only_dispatched_requests() {
+        let mut store = Store::default();
+        let mut pipe = Pipe::default();
+        for _ in 0..10 {
+            store.queue(Command::Status {}, Purpose::Status);
+        }
+        store.pump(&mut pipe);
+        assert_eq!(&*pipe.sent.borrow(), &[1, 2, 3, 4]);
+        assert!(!store.has_outgoing());
+        store.shutdown();
+        for id in 1..=4 {
+            assert!(!store.has_outgoing());
+            pipe.frames.push_back(Ok(Frame::Response {
+                id,
+                result: Reply::Status(Runtime::default()),
+            }));
+            store.pump(&mut pipe);
+        }
+        assert_eq!(&*pipe.sent.borrow(), &[1, 2, 3, 4, 11]);
+        pipe.frames.push_back(Ok(Frame::Response {
+            id: 11,
+            result: Reply::Ok,
+        }));
+        store.pump(&mut pipe);
+        assert!(!store.exited && store.deadline().is_some());
+        pipe.frames.push_back(Err(Issue::Offline));
+        store.pump(&mut pipe);
+        assert!(store.exited && store.deadline().is_none());
+    }
+
+    #[test]
+    fn early_close_keeps_handshake_and_requires_acknowledgment() {
+        let mut store = Store::default();
+        let mut pipe = Pipe::default();
+        store.start();
+        store.shutdown();
+        store.pump(&mut pipe);
+        assert_eq!(&*pipe.sent.borrow(), &[1]);
+        pipe.frames.push_back(Ok(Frame::Response {
+            id: 1,
+            result: Reply::Hello {
+                version: VERSION,
+                max_frame: MAX_FRAME,
+                capabilities: Capabilities::default(),
+            },
+        }));
+        store.pump(&mut pipe);
+        assert_eq!(&*pipe.sent.borrow(), &[1, 2]);
+        pipe.frames.push_back(Err(Issue::Offline));
+        store.pump(&mut pipe);
+        assert!(!store.exited);
+        assert_eq!(store.link.phase, Phase::Offline);
+        assert_eq!(store.issue, Some(Issue::Offline));
+    }
+
+    #[test]
+    fn shutdown_has_a_deadline_even_after_reply() {
+        let mut store = Store::default();
+        store.link.phase = Phase::Closing;
+        store.shutdown_ack = Some(Instant::now() - TIMEOUT);
+        store.pump(&mut Pipe::default());
+        assert_eq!(store.link.phase, Phase::Offline);
+        assert_eq!(store.issue, Some(Issue::Timeout));
+        assert_eq!(store.deadline(), None);
+    }
 
     #[test]
     fn no_optimistic_connection_and_no_duplicate_start() {

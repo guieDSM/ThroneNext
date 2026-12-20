@@ -315,6 +315,7 @@ impl Lang {
                 "Время ожидания истекло. Проверьте состояние ядра.",
                 "Request timed out. Check core status.",
             ),
+            Issue::CoreExit=>self.t("Ядро завершилось с ошибкой. После повторного запуска проверьте состояние сети.","The core exited with an error. Reconnect and check the network state."),
             Issue::Offline => self.t(
                 "Связь с ядром потеряна. Состояние сети неизвестно.",
                 "Core connection lost. Network status is unknown.",

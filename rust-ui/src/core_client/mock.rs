@@ -96,7 +96,11 @@ impl Peer {
                 Ok(result) => Frame::Response { id, result },
                 Err(code) => Frame::Error { id, code },
             };
-            if !worker.output.send(Ok(frame)) || last {
+            if !worker.output.send(Ok(frame)) {
+                break;
+            }
+            if last {
+                worker.output.send(Err(Issue::Offline));
                 break;
             }
             for event in std::mem::take(&mut self.events) {
