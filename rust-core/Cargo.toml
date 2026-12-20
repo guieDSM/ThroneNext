@@ -32,6 +32,7 @@ percent-encoding = "2"
 regex = { version = "1.11", default-features = false, features = ["std", "perf", "unicode"] }
 rusqlite = { version = "0.44", features = ["bundled", "limits", "hooks", "backup", "fallible_uint"] }
 saphyr-parser = "0.4"
+schemars = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha1 = "0.10"
