@@ -45,6 +45,12 @@ impl Vault {
     }
 
     pub fn open<T: DeserializeOwned>(&self, scope: &str, id: i64, data: &[u8]) -> Result<T> {
+        let bytes = self.open_json(scope, id, data)?;
+        serde_json::from_slice(&bytes).map_err(|_| BAD)
+    }
+
+    /// Authenticate before exposing even a short preview of a stored document.
+    pub fn open_json(&self, scope: &str, id: i64, data: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
         if !(NONCE + 16..=NONCE + 16 + MAX_FRAME).contains(&data.len()) {
             return Err(BAD);
         }
@@ -61,7 +67,7 @@ impl Vault {
                 )
                 .map_err(|_| BAD)?,
         );
-        serde_json::from_slice(&bytes).map_err(|_| BAD)
+        Ok(bytes)
     }
 }
 

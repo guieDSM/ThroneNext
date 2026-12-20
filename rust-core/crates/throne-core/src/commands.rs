@@ -136,6 +136,12 @@ impl Service {
             }
             C::Status {} => Ok(Reply::Status(self.status())),
             C::Migration {} => Ok(Reply::Migration(self.db.migration()?)),
+            C::LegacyItems { offset, limit } => {
+                Ok(Reply::LegacyItems(self.db.legacy_items(offset, limit)?))
+            }
+            C::ReadLegacy { item, offset } => {
+                Ok(Reply::LegacyChunk(self.db.read_legacy(item, offset)?))
+            }
             C::Backups {} => Ok(Reply::Backups(self.dir.backups()?)),
             C::Backup {} => {
                 if self.active.is_some() || self.jobs.busy() {

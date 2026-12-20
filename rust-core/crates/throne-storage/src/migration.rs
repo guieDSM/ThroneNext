@@ -224,6 +224,56 @@ impl Store {
             .transpose()
     }
 
+    /// Browsing the archive never reads its encrypted payloads.
+    pub fn legacy_items(&self, offset: u32, limit: u16) -> Result<Vec<LegacyItem>> {
+        if !(1..=500).contains(&limit) {
+            return Err(Error::LimitExceeded);
+        }
+        let mut query = self.db.prepare_cached(
+            "SELECT category,source_id FROM legacy ORDER BY category,source_id LIMIT ? OFFSET ?"
+        ).db()?;
+        let mut rows = query.query(params![limit, offset]).db()?;
+        let mut entries = Vec::new();
+        while let Some(row) = rows.next().db()? {
+            let key: String = row.get(0).db()?;
+            entries.push(LegacyItem {
+                category: serde_json::from_value(Value::String(key)).map_err(|_| Error::Storage)?,
+                source_id: row.get(1).db()?,
+            });
+        }
+        Ok(entries)
+    }
+
+    pub fn read_legacy(&self, item: LegacyItem, offset: u32) -> Result<LegacyChunk> {
+        const CHUNK: usize = 1024 * 1024;
+        let key = serde_json::to_value(item.category).map_err(|_| Error::Internal)?;
+        let key = key.as_str().ok_or(Error::Internal)?;
+        let body: Vec<u8> = self
+            .db
+            .query_row(
+                "SELECT body FROM legacy WHERE category=? AND source_id=?",
+                params![key, item.source_id],
+                |row| row.get(0),
+            )
+            .db()?;
+        let bytes = self
+            .vault
+            .open_json(&format!("legacy/{key}"), item.source_id, &body)?;
+        let json = std::str::from_utf8(&bytes).map_err(|_| Error::Storage)?;
+        let start = offset as usize;
+        if start >= json.len() || !json.is_char_boundary(start) {
+            return Err(BAD);
+        }
+        let mut end = (start + CHUNK).min(json.len());
+        while !json.is_char_boundary(end) {
+            end -= 1;
+        }
+        Ok(LegacyChunk {
+            data: Secret(json[start..end].to_owned()),
+            next: (end < json.len()).then_some(end as u32),
+        })
+    }
+
     fn archive(&self, category: &str, id: Id, row: &Value) -> Result<()> {
         let bytes = self.vault.seal(&format!("legacy/{category}"), id, row)?;
         self.db

@@ -108,6 +108,70 @@ fn import_preserves_ids_order_counters_and_sources() {
 }
 
 #[test]
+fn archive_lists_without_decrypting_and_returns_utf8_chunks_on_request() {
+    let tmp = tempfile::tempdir().unwrap();
+    let input = tmp.path().join("throne.db");
+    fixture(&input, &tmp.path().join("stats.db"));
+    let original = "🔐".repeat(262_145);
+    Connection::open(&input)
+        .unwrap()
+        .execute(
+            "UPDATE settings SET value=? WHERE key='unknown'",
+            [&original],
+        )
+        .unwrap();
+    let target = Store::memory().unwrap();
+    let report = target.migrate(&input, None).unwrap();
+    let list = target.legacy_items(0, 500).unwrap();
+    assert_eq!(
+        list.iter().filter(|i| i.category.quarantined()).count() as u32,
+        report.quarantined
+    );
+    assert_eq!(target.legacy_items(1, 1).unwrap(), list[1..2]);
+    assert_eq!(target.legacy_items(0, 501), Err(Error::LimitExceeded));
+    let profile = LegacyItem {
+        category: LegacyCategory::Profile,
+        source_id: 5,
+    };
+    assert!(list.contains(&profile));
+    assert!(
+        target
+            .read_legacy(profile, 0)
+            .unwrap()
+            .data
+            .0
+            .contains("custom")
+    );
+    let item = LegacyItem {
+        category: LegacyCategory::Settings,
+        source_id: 0,
+    };
+    let first = target.read_legacy(item, 0).unwrap();
+    assert!(!format!("{first:?}").contains('🔐'));
+    let next = first.next.unwrap();
+    assert_eq!(next as usize, first.data.0.len());
+    assert_eq!(target.read_legacy(item, next - 1), Err(Error::InvalidInput));
+    let second = target.read_legacy(item, next).unwrap();
+    assert_eq!(second.next, None);
+    let json = format!("{}{}", first.data.0, second.data.0);
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&json).unwrap()["unknown"],
+        original
+    );
+    assert_eq!(target.read_legacy(item, u32::MAX), Err(Error::InvalidInput));
+    assert_eq!(
+        target.read_legacy(
+            LegacyItem {
+                source_id: 100,
+                ..item
+            },
+            0
+        ),
+        Err(Error::NotFound)
+    );
+}
+
+#[test]
 fn authentication_must_migrate_as_a_unit() {
     let tmp = tempfile::tempdir().unwrap();
     let source = tmp.path().join("throne.db");

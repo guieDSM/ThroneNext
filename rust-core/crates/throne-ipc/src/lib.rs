@@ -37,6 +37,14 @@ pub enum Command {
     },
     Status {},
     Migration {},
+    LegacyItems {
+        offset: u32,
+        limit: u16,
+    },
+    ReadLegacy {
+        item: LegacyItem,
+        offset: u32,
+    },
     Backups {},
     Backup {},
     Restore {
@@ -274,6 +282,8 @@ pub enum Reply {
     Job(u64),
     Status(Runtime),
     Migration(Option<Migration>),
+    LegacyItems(Vec<LegacyItem>),
+    LegacyChunk(LegacyChunk),
     Backups(Vec<BackupInfo>),
     Backup(BackupInfo),
     Settings(Box<Settings>),

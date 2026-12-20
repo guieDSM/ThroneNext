@@ -153,6 +153,44 @@ pub struct Migration {
     pub settings: u32,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum LegacyCategory {
+    Group,
+    GroupLinks,
+    Profile,
+    Route,
+    Otp,
+    Selector,
+    Settings,
+    ConfigMeta,
+    AppMeta,
+}
+
+impl LegacyCategory {
+    pub fn quarantined(self) -> bool {
+        matches!(
+            self,
+            Self::Group | Self::GroupLinks | Self::Profile | Self::Route | Self::Otp
+        )
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct LegacyItem {
+    pub category: LegacyCategory,
+    pub source_id: Id,
+}
+
+/// A UTF-8 fragment of authenticated JSON. Offsets are in bytes.
+#[derive(Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct LegacyChunk {
+    pub data: Secret,
+    pub next: Option<u32>,
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, PartialEq, Hash)]
 #[serde(rename_all = "snake_case")]
 pub enum BackupPart {
