@@ -85,8 +85,34 @@ pub fn combo<T: Copy + PartialEq>(
         .truncate()
         .selected_text(label)
         .show_ui(ui, |ui| {
-            for &(key, label) in entries {
-                ui.selectable_value(value, key, label);
+            ui.style_mut().wrap_mode = Some(TextWrapMode::Truncate);
+            ui.set_width(width.clamp(175., 460.));
+            // ComboBox already owns its scroll area. Reserve the extent of
+            // all choices and lay out only the rows inside that viewport.
+            let stride = layout::CONTROL + ui.spacing().item_spacing.y;
+            let count = entries.len();
+            let start = ui.cursor().top();
+            let first = (((ui.clip_rect().top() - start) / stride).floor() as usize)
+                .saturating_sub(1)
+                .min(count);
+            let end = (((ui.clip_rect().bottom() - start) / stride).ceil() as usize)
+                .saturating_add(1)
+                .min(count);
+            ui.set_min_height((count as f32 * stride - ui.spacing().item_spacing.y).max(0.));
+            ui.add_space(first as f32 * stride);
+            ui.skip_ahead_auto_ids(first);
+            for &(key, name) in &entries[first..end] {
+                let item = ui.add_sized(
+                    [ui.available_width(), layout::CONTROL],
+                    Button::selectable(key == *value, name).truncate(),
+                );
+                if item.clicked() {
+                    *value = key;
+                    ui.close();
+                }
+                if name.chars().count() > 22 {
+                    item.on_hover_text(name);
+                }
             }
         });
     *value != before
@@ -281,6 +307,7 @@ pub fn tool(ui: &mut Ui, symbol: &str, label: &str) -> Response {
 
 pub fn search(
     ui: &mut Ui,
+    lang: crate::i18n::Lang,
     value: &mut String,
     hint: &str,
     width: f32,
@@ -325,7 +352,11 @@ pub fn search(
                         .min_size(vec2(16., 18.)),
                     );
                     clear.widget_info(|| {
-                        WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), "Clear")
+                        WidgetInfo::labeled(
+                            WidgetType::Button,
+                            ui.is_enabled(),
+                            lang.t("Очистить поиск", "Clear search"),
+                        )
                     });
                     if clear.clicked() {
                         value.clear();

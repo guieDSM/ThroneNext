@@ -6,7 +6,7 @@ use crate::{
     validation::{Checked, Issue},
 };
 use std::{
-    collections::{BTreeMap, BTreeSet, VecDeque},
+    collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -182,6 +182,7 @@ pub struct Store {
     pub settings: Settings,
     pub groups: Vec<GroupInfo>,
     pub profiles: Arc<Vec<Profile>>,
+    positions: HashMap<Id, usize>,
     pub favorites: BTreeSet<Id>,
     pub routes: Vec<RouteInfo>,
     pub stats: Stats,
@@ -237,7 +238,7 @@ impl Store {
     }
 
     pub fn profile(&self, id: Id) -> Option<&Profile> {
-        self.profiles.iter().find(|p| p.id == id)
+        self.positions.get(&id).and_then(|&i| self.profiles.get(i))
     }
     pub fn group(&self, id: Id) -> Option<&GroupInfo> {
         self.groups.iter().find(|g| g.id == id)
@@ -752,6 +753,13 @@ impl Store {
             );
         } else {
             self.profiles = Arc::new(std::mem::take(&mut self.loading.profiles));
+            self.positions = self
+                .profiles
+                .iter()
+                .enumerate()
+                .map(|(i, p)| (p.id, i))
+                .collect();
+            self.favorites.retain(|id| self.positions.contains_key(id));
             self.loading.waiting = false;
             self.catalog_version += 1;
             if !self.link.running()

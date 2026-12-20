@@ -287,6 +287,7 @@ impl App {
                 let w = (ui.available_width() - 137.).max(115.);
                 changed |= c::search(
                     ui,
+                    l,
                     &mut a.query,
                     l.t("Поиск правил", "Search rules"),
                     w,

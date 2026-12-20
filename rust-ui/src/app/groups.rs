@@ -109,6 +109,7 @@ impl App {
             let width = ui.available_width();
             c::search(
                 ui,
+                l,
                 &mut self.catalog.group_search,
                 l.t("Поиск по группам", "Search groups"),
                 (width * 0.55).min(380.),

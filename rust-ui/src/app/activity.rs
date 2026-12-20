@@ -94,6 +94,7 @@ impl App {
             let width = ui.available_width();
             changed |= c::search(
                 ui,
+                l,
                 &mut filter.text,
                 l.t("Найти в журнале", "Find in log"),
                 (width - 310.).max(154.),
@@ -360,6 +361,7 @@ impl App {
             let width = ui.available_width();
             changed = c::search(
                 ui,
+                l,
                 &mut a.query,
                 l.t("Домен, процесс или адрес", "Domain, process or address"),
                 width - 185.,

@@ -15,6 +15,8 @@ mod route_import;
 mod routing;
 mod rule_editor;
 mod settings;
+#[cfg(test)]
+mod tests;
 mod traffic;
 mod transfer;
 
@@ -644,8 +646,8 @@ impl App {
     }
 }
 
-impl eframe::App for App {
-    fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+impl App {
+    fn frame(&mut self, ctx: &Context) {
         if self.exiting {
             return;
         }
@@ -688,6 +690,12 @@ impl eframe::App for App {
         if self.store.has_outgoing() {
             ctx.request_repaint();
         }
+    }
+}
+
+impl eframe::App for App {
+    fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+        self.frame(ctx);
     }
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.persist();

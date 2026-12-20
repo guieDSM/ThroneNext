@@ -410,6 +410,7 @@ impl App {
         let width = ui.available_width();
         let search = c::search(
             ui,
+            l,
             &mut picker.filter.text,
             if server {
                 l.t("Название, адрес или протокол", "Name, address or protocol")

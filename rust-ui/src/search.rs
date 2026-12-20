@@ -1,6 +1,6 @@
 //! Rebuild search keys on catalog changes. Scrolling only reads visible indices.
 use crate::model::{Id, Profile};
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub enum Sort {
@@ -21,7 +21,7 @@ pub struct Filter {
 
 #[derive(Default)]
 pub struct ProfileIndex {
-    source: Arc<Vec<Profile>>,
+    source: Weak<Vec<Profile>>,
     keys: Vec<String>,
     by_id: std::collections::HashMap<Id, usize>,
     previous: Option<Filter>,
@@ -66,8 +66,9 @@ impl Term {
 
 impl ProfileIndex {
     pub fn update(&mut self, source: &Arc<Vec<Profile>>, filter: &Filter) -> bool {
-        if !Arc::ptr_eq(&self.source, source) {
-            self.source = source.clone();
+        // Never force a full catalog clone when the user stars a single row.
+        if !self.source.ptr_eq(&Arc::downgrade(source)) {
+            self.source = Arc::downgrade(source);
             self.keys = source
                 .iter()
                 .map(|p| {
@@ -78,7 +79,6 @@ impl ProfileIndex {
                     .to_lowercase()
                 })
                 .collect();
-            self.by_id = source.iter().enumerate().map(|(i, p)| (p.id, i)).collect();
         } else if self.previous.as_ref() == Some(filter) {
             return false;
         }
@@ -101,6 +101,9 @@ impl ProfileIndex {
                 })
                 .map(|(i, _)| i),
         );
+        self.by_id.clear();
+        self.by_id
+            .extend(self.rows.iter().map(|&i| (source[i].id, i)));
         match filter.sort {
             Sort::Original => {}
             Sort::Name => self.rows.sort_by(|a, b| self.keys[*a].cmp(&self.keys[*b])),
@@ -145,6 +148,36 @@ mod tests {
                 })
                 .collect(),
         )
+    }
+
+    #[test]
+    fn large_catalog_stays_cached_until_a_mutation() {
+        let template = &data()[0];
+        let mut source = Arc::new(
+            (0..20_000)
+                .map(|id| Profile {
+                    id,
+                    name: format!("Сервер {id}"),
+                    favorite: false,
+                    ..template.clone()
+                })
+                .collect::<Vec<_>>(),
+        );
+        let mut index = ProfileIndex::default();
+        let filter = Filter {
+            text: "сервер 19999".into(),
+            ..Default::default()
+        };
+        assert!(index.update(&source, &filter));
+        assert_eq!(index.rows, [19999]);
+        assert_eq!(index.position(2), None);
+        assert_eq!(Arc::strong_count(&source), 1);
+        for _ in 0..120 {
+            assert!(!index.update(&source, &filter));
+        }
+        Arc::make_mut(&mut source).truncate(1);
+        assert!(index.update(&source, &filter));
+        assert!(index.rows.is_empty());
     }
 
     #[test]

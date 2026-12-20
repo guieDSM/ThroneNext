@@ -33,6 +33,16 @@ enum ItemAction {
 }
 
 impl Catalog {
+    fn refresh(&mut self, source: &Arc<Vec<crate::model::Profile>>, changed: bool) {
+        if self.index.update(source, &self.filter) {
+            self.anchor = None;
+            if changed {
+                self.selection.clear();
+            }
+            self.selection
+                .retain(|id| self.index.position(*id).is_some());
+        }
+    }
     fn select(
         &mut self,
         id: Id,
@@ -92,6 +102,9 @@ impl App {
     }
     pub(super) fn catalog_keys(&mut self, ctx: &Context) {
         use egui::{Key, Modifiers};
+        // The IPC pump can replace the entire catalog immediately before
+        // shortcuts run. Never apply a row index from the previous snapshot.
+        self.catalog.refresh(&self.store.profiles, false);
         let key = |mods, k| ctx.input_mut(|i| i.consume_key(mods, k));
         if key(Modifiers::COMMAND, Key::F) {
             self.catalog.focus = true;
@@ -120,14 +133,14 @@ impl App {
         if self.catalog.selection.is_empty() {
             return;
         }
-        let ids = self.catalog.selection.iter().copied().collect::<Vec<_>>();
         for (mods, k, action) in [
             (Modifiers::NONE, Key::Delete, ItemAction::Delete),
             (Modifiers::NONE, Key::Enter, ItemAction::Connect),
             (Modifiers::NONE, Key::F2, ItemAction::Edit),
             (Modifiers::COMMAND, Key::D, ItemAction::Duplicate),
         ] {
-            if key(mods, k) && (ids.len() == 1 || k == Key::Delete) {
+            if key(mods, k) && (self.catalog.selection.len() == 1 || k == Key::Delete) {
+                let ids = self.catalog.selection.iter().copied().collect();
                 self.profile_action(ctx, action, ids);
                 return;
             }
@@ -173,6 +186,7 @@ impl App {
             let search_width = (width - group_width - sort_width - 64.).max(152.);
             filter_changed |= c::search(
                 ui,
+                l,
                 &mut filter.text,
                 l.t("Поиск по профилям", "Search profiles"),
                 search_width,
@@ -227,15 +241,7 @@ impl App {
                 filter_changed = true;
             }
         });
-        if self.catalog.index.update(&source, &self.catalog.filter) {
-            self.catalog.anchor = None;
-            if filter_changed {
-                self.catalog.selection.clear();
-            }
-            self.catalog
-                .selection
-                .retain(|id| self.catalog.index.position(*id).is_some());
-        }
+        self.catalog.refresh(&source, filter_changed);
         ui.add_space(4.);
         let count = self.catalog.index.rows.len();
         if count == 0 {
