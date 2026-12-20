@@ -22,7 +22,18 @@ pub(super) fn spawn(worker: Worker, empty: bool) -> crate::validation::Checked<(
     Ok(())
 }
 
+#[derive(Clone)]
+struct Snapshot {
+    data: Records,
+    settings: Settings,
+    group_order: BTreeMap<Id, usize>,
+    profile_order: BTreeMap<Id, usize>,
+    otp: BTreeMap<Id, Otp>,
+    otp_order: BTreeMap<Id, usize>,
+}
+
 struct Peer {
+    snapshots: BTreeMap<i64, Snapshot>,
     data: Records,
     settings: Settings,
     runtime: Runtime,
@@ -40,6 +51,7 @@ struct Peer {
 impl Peer {
     fn new(empty: bool) -> Self {
         Self {
+            snapshots: BTreeMap::new(),
             data: Records::new(empty),
             settings: Settings::default(),
             runtime: Runtime::default(),
@@ -150,6 +162,107 @@ impl Peer {
         Ok(())
     }
 
+    fn snapshot(&mut self) -> Result<BackupInfo> {
+        if self.runtime.profile_id.is_some() {
+            return Err(Error::Busy);
+        }
+        if self.snapshots.len() >= 20 {
+            return Err(Error::LimitExceeded);
+        }
+        let at = self
+            .snapshots
+            .last_key_value()
+            .map_or_else(now, |(&t, _)| now().max(t + 1));
+        self.snapshots.insert(
+            at,
+            Snapshot {
+                data: self.data.clone(),
+                settings: self.settings.clone(),
+                group_order: self.group_order.clone(),
+                profile_order: self.profile_order.clone(),
+                otp: self.otp.clone(),
+                otp_order: self.otp_order.clone(),
+            },
+        );
+        Ok(BackupInfo { at, bytes: 0 })
+    }
+
+    fn restore(&mut self, at: i64, parts: &[BackupPart]) -> Result<BackupInfo> {
+        use BackupPart::*;
+        if parts.is_empty()
+            || parts.len() > BackupPart::ALL.len()
+            || parts
+                .iter()
+                .enumerate()
+                .any(|(i, p)| parts[..i].contains(p))
+        {
+            return Err(Error::InvalidInput);
+        }
+        let source = self.snapshots.get(&at).ok_or(Error::NotFound)?.clone();
+        let undo = self.snapshot()?;
+        if parts.contains(&Profiles) {
+            self.data.groups = source.data.groups;
+            self.data.profiles = source.data.profiles;
+            self.data.updated = source.data.updated;
+            self.data.latency = source.data.latency;
+            self.profile_order = source.profile_order;
+            self.group_order = source.group_order;
+        }
+        if parts.contains(&Routes) {
+            self.data.routes = source.data.routes;
+        }
+        if parts.contains(&Settings) {
+            self.settings = source.settings;
+        }
+        if parts.contains(&Traffic) {
+            self.data.traffic = source.data.traffic;
+        }
+        if parts.contains(&Otp) {
+            self.otp = source.otp;
+            self.otp_order = source.otp_order;
+        }
+        self.events.push(Event::Catalog);
+        Ok(undo)
+    }
+
+    fn forget_profile(&mut self, id: Id) {
+        self.data.profiles.remove(&id);
+        self.data.latency.remove(&id);
+        self.data.traffic.remove(&id);
+        self.profile_order.remove(&id);
+    }
+
+    fn prune(&mut self, group: Id, unavailable: bool) -> Result<Changes> {
+        if !self.data.groups.contains_key(&group) {
+            return Err(Error::NotFound);
+        }
+        let mut members = self
+            .data
+            .profiles
+            .iter()
+            .filter(|(_, (g, _))| *g == group)
+            .collect::<Vec<_>>();
+        members.sort_by_key(|(id, _)| self.profile_order.get(*id).copied().unwrap_or(usize::MAX));
+        let mut seen = std::collections::HashSet::new();
+        let mut changes = Changes::default();
+        for (&id, (_, profile)) in members {
+            let remove = if unavailable {
+                self.data.latency.get(&id).is_some_and(|ms| *ms < 0)
+            } else {
+                !seen.insert((profile.kind.as_str(), &profile.settings))
+            };
+            if remove && self.runtime.profile_id != Some(id) {
+                changes.removed.push(id);
+            } else {
+                changes.unchanged += 1;
+            }
+        }
+        for &id in &changes.removed {
+            self.forget_profile(id);
+        }
+        Ok(changes)
+    }
+
     fn execute(&mut self, command: Command) -> Result<Reply> {
         use Command::*;
         Ok(match command {
@@ -172,6 +285,15 @@ impl Peer {
             }
             Status {} => Reply::Status(self.runtime.clone()),
             Migration {} => Reply::Migration(None),
+            Backups {} => Reply::Backups(
+                self.snapshots
+                    .keys()
+                    .rev()
+                    .map(|&at| BackupInfo { at, bytes: 0 })
+                    .collect(),
+            ),
+            Backup {} => Reply::Backup(self.snapshot()?),
+            Restore { at, parts } => Reply::Backup(self.restore(at, &parts)?),
             OtpList {} => {
                 let mut entries = self
                     .otp
@@ -420,6 +542,24 @@ impl Peer {
                 self.data.profiles.insert(id, (group_id, profile));
                 Reply::Id(id)
             }
+            CopyProfiles { ids, group_id } => {
+                if ids.is_empty()
+                    || !self.data.groups.contains_key(&group_id)
+                    || ids.iter().any(|id| !self.data.profiles.contains_key(id))
+                {
+                    return Err(Error::NotFound);
+                }
+                let mut changes = Changes::default();
+                for id in ids {
+                    let profile = self.data.profiles[&id].1.clone();
+                    let copy = valid_or_next(None, &self.data.profiles)?;
+                    self.data.profiles.insert(copy, (group_id, profile));
+                    changes.added.push(copy);
+                }
+                Reply::Changes(changes)
+            }
+            Deduplicate { group_id } => Reply::Changes(self.prune(group_id, false)?),
+            RemoveUnavailable { group_id } => Reply::Changes(self.prune(group_id, true)?),
             MoveProfiles { ids, group_id } => {
                 if !self.data.groups.contains_key(&group_id)
                     || ids.iter().any(|i| !self.data.profiles.contains_key(i))
@@ -437,8 +577,7 @@ impl Peer {
                     return Err(Error::Conflict);
                 }
                 for id in ids {
-                    self.data.profiles.remove(&id);
-                    self.profile_order.remove(&id);
+                    self.forget_profile(id);
                 }
                 Reply::Ok
             }
@@ -804,6 +943,48 @@ mod tests {
                 })
             ));
         });
+    }
+
+    #[test]
+    fn bulk_copy_and_cleanup_respect_group_and_active_profile() {
+        let mut peer = Peer::new(false);
+        let initial = peer.data.profiles.len();
+        assert!(
+            peer.execute(Command::CopyProfiles {
+                ids: vec![1, -2],
+                group_id: 2
+            })
+            .is_err()
+        );
+        assert_eq!(peer.data.profiles.len(), initial);
+        let Reply::Changes(copies) = peer
+            .execute(Command::CopyProfiles {
+                ids: vec![1, 2],
+                group_id: 2,
+            })
+            .unwrap()
+        else {
+            panic!()
+        };
+        peer.runtime.profile_id = Some(copies.added[1]);
+        assert_eq!(peer.prune(2, false).unwrap().removed, [copies.added[0]]);
+        assert_eq!(peer.prune(2, true).unwrap().removed, [10]);
+        assert!(peer.data.profiles.contains_key(&copies.added[1]));
+    }
+
+    #[test]
+    fn selective_restore_keeps_unselected_changes_and_an_undo_copy() {
+        let mut peer = Peer::new(false);
+        let original = peer.snapshot().unwrap();
+        peer.otp.clear();
+        peer.settings.retention_days = 3;
+        assert_eq!(peer.restore(original.at, &[]), Err(Error::InvalidInput));
+        assert_eq!(peer.snapshots.len(), 1);
+        let undo = peer.restore(original.at, &[BackupPart::Otp]).unwrap();
+        assert_eq!(peer.otp.len(), 1);
+        assert_eq!(peer.settings.retention_days, 3);
+        peer.restore(undo.at, &[BackupPart::Otp]).unwrap();
+        assert!(peer.otp.is_empty());
     }
 
     #[test]

@@ -22,6 +22,7 @@ enum ItemAction {
     Edit,
     Duplicate,
     Move,
+    Copy,
     Export,
     Delete,
     Favorite,
@@ -482,6 +483,11 @@ impl App {
                     if c::tool(ui, icon::FOLDER, l.t("Переместить", "Move")).clicked() {
                         do_action(ItemAction::Move);
                     }
+                    if c::tool(ui, icon::COPY, l.t("Копировать в группу", "Copy to group"))
+                        .clicked()
+                    {
+                        do_action(ItemAction::Copy);
+                    }
                     if c::tool(ui, icon::PULSE, l.t("Проверить", "Test")).clicked() {
                         do_action(ItemAction::Test);
                     }
@@ -553,7 +559,7 @@ impl App {
                 self.show(Dialog::Confirm(Confirm::DeleteProfiles(ids)));
             }
             ItemAction::Reset => self.show(Dialog::Confirm(Confirm::ResetTraffic(id))),
-            ItemAction::Move => {
+            ItemAction::Move | ItemAction::Copy => {
                 let dest = self
                     .store
                     .groups
@@ -561,7 +567,7 @@ impl App {
                     .find(|g| g.id != group)
                     .map(|g| g.id)
                     .unwrap_or(group);
-                self.show(Dialog::Move(ids, dest));
+                self.show(Dialog::Move(ids, dest, matches!(action, ItemAction::Copy)));
             }
             ItemAction::Export => self.export_profiles(ids),
             ItemAction::Test => self.show(Dialog::Test(ids, dto::TestKind::Tcp)),
@@ -624,6 +630,11 @@ fn item_menu(ui: &mut Ui, l: Lang, current: bool, active: bool) -> Option<ItemAc
         (
             ItemAction::Duplicate,
             l.t("Создать копию", "Duplicate"),
+            true,
+        ),
+        (
+            ItemAction::Copy,
+            l.t("Копировать в группу", "Copy to group"),
             true,
         ),
         (

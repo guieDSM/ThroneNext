@@ -1,6 +1,7 @@
 //! Single-window application. Views describe intent. Only the store dispatches
 //! requests and only the core can confirm network state.
 mod activity;
+mod backups;
 mod catalog;
 mod credentials;
 mod dialogs;
@@ -465,6 +466,14 @@ impl App {
         }
         self.waiting = None;
         match (purpose, reply) {
+            (Purpose::Backups, Reply::Backups(list)) => self.show(Dialog::Backups(list)),
+            (Purpose::Backup, Reply::Backup(copy)) => {
+                if let Some(Dialog::Backups(list)) = &mut self.dialog {
+                    list.insert(0, copy);
+                }
+                self.flash(l.t("Копия создана", "Backup created"));
+            }
+            (Purpose::Restore, Reply::Backup(undo)) => self.after_restore(undo),
             (Purpose::OtpList, Reply::OtpList(entries)) => self.show(Dialog::OtpList(entries)),
             (Purpose::OtpCode(_), Reply::Code(code)) => {
                 self.show(Dialog::OtpCode(credentials::Code::new(code)))
@@ -529,6 +538,19 @@ impl App {
             }
             (Purpose::ExportProfile | Purpose::ExportRoute(_), Reply::Export(text)) => {
                 self.export_ready(ctx, text)
+            }
+            (Purpose::SaveSubscription, Reply::Id(group_id)) => {
+                self.store.queue(Op::Refresh { group_id }, Purpose::Refresh);
+                self.dismiss();
+                self.flash(l.t("Подписка сохранена", "Subscription saved"));
+            }
+            (Purpose::Prune, Reply::Changes(changes)) => {
+                self.dismiss();
+                self.flash(format!(
+                    "{}  {}",
+                    l.t("Удалено", "Removed"),
+                    changes.removed.len()
+                ));
             }
             (Purpose::SaveProfile, Reply::Changes(changes)) => {
                 self.dismiss();

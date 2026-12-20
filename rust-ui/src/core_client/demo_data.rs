@@ -4,6 +4,7 @@ use crate::routes::Target as Selector;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
+#[derive(Clone)]
 pub struct Records {
     pub groups: BTreeMap<Id, Group>,
     pub profiles: BTreeMap<Id, (Id, Profile)>,

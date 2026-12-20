@@ -7,6 +7,8 @@ pub(super) enum Dialog {
     Fetch,
     Progress,
     Shortcuts,
+    Backups(Vec<dto::BackupInfo>),
+    Restore(backups::Restore),
     OtpList(Vec<dto::OtpInfo>),
     OtpCode(credentials::Code),
     OtpNew(Box<credentials::NewOtp>),
@@ -18,7 +20,7 @@ pub(super) enum Dialog {
     Group(Box<crate::forms::GroupForm>),
     Import(Box<transfer::Import>),
     Export(Box<transfer::Export>),
-    Move(Vec<Id>, Id),
+    Move(Vec<Id>, Id, bool),
     Test(Vec<Id>, dto::TestKind),
     RouteImport(Box<route_import::RouteImport>),
     Exception(Box<exceptions::Exceptions>),
@@ -29,6 +31,7 @@ pub(super) enum Confirm {
     Restart(Start),
     DeleteProfiles(Vec<Id>),
     DeleteGroup(Id),
+    Prune { id: Id, unavailable: bool },
     ResetTraffic(Id),
     ImportOtp(dto::Secret),
     DeleteRoute(Id),
@@ -129,48 +132,14 @@ impl App {
                 ScrollArea::vertical()
                     .id_salt(("body", key))
                     .auto_shrink([false, true])
-                    .max_height(limits.y)
+                    .max_height((ui.available_height() - if busy { 26. } else { 0. }).max(80.))
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.add_enabled_ui(!pending, |ui| {
-                            if asking{
-                                c::section(ui,l.t("Сохранить и переподключиться?","Save and reconnect?"));
-                                c::secondary(ui,l.t("Ядро остановит соединение, применит изменения и попробует подключиться снова. Если остановить соединение не удастся, данные останутся без изменений.",
-                                    "The core will stop the connection, apply the edit and try to reconnect. If the stop fails, the edit will not be sent."));
-                                match dialog_buttons(ui,l,l.t("Сохранить и переподключиться","Save and reconnect"),true,false){
-                                    Decision::Submit=>if let Some((op,purpose))=self.pause_question.take(){
-                                        match self.store.pause_for_edit(op,purpose){
-                                            Ok(token)=>self.waiting=Some(token),
-                                            Err(issue)=>self.dialog_issue=Some(issue),
-                                        }
-                                    },
-                                    Decision::Cancel=>{self.pause_question=None;close=matches!(dialog,Dialog::Progress);}
-                                    _=>{}
-                                }
-                                return;
-                            }
-                            close = match &mut dialog {
-                                Dialog::Shortcuts=>self.shortcut_guide(ui),
-                                Dialog::OtpList(entries)=>self.otp_entries(ui,entries),
-                                Dialog::OtpCode(code)=>self.otp_code(ui,code),
-                                Dialog::OtpNew(form)=>self.create_otp(ui,form),
-                                Dialog::Keys(keys,reveal)=>self.show_keys(ui,keys,reveal),
-                                Dialog::Progress=>if busy{false}else{c::plain(ui,l.close(),"").clicked()},
-                                Dialog::RouteForm(form)=>self.route_editor(ui,form),
-                                Dialog::Rule(form)=>self.rule_editor(ui,form),
-                                Dialog::Inspect(form)=>self.inspect_editor(ui,form),
-                                Dialog::Confirm(action) => self.confirm(ui, action),
-                                Dialog::Server(picker) => self.picker(ui, picker, true),
-                                Dialog::Route(picker) => self.picker(ui, picker, false),
-                                Dialog::Fetch => dialog_header(ui, l, l.t("Загрузка", "Loading")),
-                                Dialog::Profile(form) => self.profile_editor(ui, form),
-                                Dialog::Group(form) => self.group_editor(ui, form),
-                                Dialog::Import(form) => self.import_editor(ui, form),
-                                Dialog::Export(form) => self.export_editor(ui, form),
-                                Dialog::Move(ids, group) => self.move_editor(ui, ids, group),
-                                Dialog::Test(ids, kind) => self.test_editor(ui, ids, kind),
-                                Dialog::RouteImport(form) => self.route_import_editor(ui, form),
-                                Dialog::Exception(form) => self.exception_editor(ui, form),
+                            close = if asking {
+                                self.confirm_pause(ui, &dialog)
+                            } else {
+                                self.dialog_body(ui, &mut dialog, busy)
                             };
                         });
                     });
@@ -192,6 +161,70 @@ impl App {
             self.dismiss();
         } else {
             self.dialog = Some(dialog);
+        }
+    }
+
+    fn confirm_pause(&mut self, ui: &mut Ui, dialog: &Dialog) -> bool {
+        let l = self.prefs.lang;
+        c::section(
+            ui,
+            l.t("Сохранить и переподключиться?", "Save and reconnect?"),
+        );
+        c::secondary(ui, l.t(
+            "Ядро остановит соединение, применит изменения и попробует подключиться снова. Если остановить соединение не удастся, данные останутся без изменений.",
+            "The core will stop the connection, apply the edit and try to reconnect. If the stop fails, the edit will not be sent.",
+        ));
+        let save = l.t("Сохранить и переподключиться", "Save and reconnect");
+        match dialog_buttons(ui, l, save, true, false) {
+            Decision::Submit => {
+                if let Some((op, purpose)) = self.pause_question.take() {
+                    match self.store.pause_for_edit(op, purpose) {
+                        Ok(token) => self.waiting = Some(token),
+                        Err(issue) => self.dialog_issue = Some(issue),
+                    }
+                }
+            }
+            Decision::Cancel => {
+                self.pause_question = None;
+                return matches!(dialog, Dialog::Progress);
+            }
+            _ => {}
+        }
+        false
+    }
+
+    fn dialog_body(&mut self, ui: &mut Ui, dialog: &mut Dialog, busy: bool) -> bool {
+        let l = self.prefs.lang;
+        match dialog {
+            Dialog::Shortcuts => self.shortcut_guide(ui),
+            Dialog::Backups(list) => self.backups(ui, list),
+            Dialog::Restore(restore) => self.restore(ui, restore),
+            Dialog::OtpList(entries) => self.otp_entries(ui, entries),
+            Dialog::OtpCode(code) => self.otp_code(ui, code),
+            Dialog::OtpNew(form) => self.create_otp(ui, form),
+            Dialog::Keys(keys, reveal) => self.show_keys(ui, keys, reveal),
+            Dialog::Progress => {
+                if busy {
+                    false
+                } else {
+                    c::plain(ui, l.close(), "").clicked()
+                }
+            }
+            Dialog::RouteForm(form) => self.route_editor(ui, form),
+            Dialog::Rule(form) => self.rule_editor(ui, form),
+            Dialog::Inspect(form) => self.inspect_editor(ui, form),
+            Dialog::Confirm(action) => self.confirm(ui, action),
+            Dialog::Server(picker) => self.picker(ui, picker, true),
+            Dialog::Route(picker) => self.picker(ui, picker, false),
+            Dialog::Fetch => dialog_header(ui, l, l.t("Загрузка", "Loading")),
+            Dialog::Profile(form) => self.profile_editor(ui, form),
+            Dialog::Group(form) => self.group_editor(ui, form),
+            Dialog::Import(form) => self.import_editor(ui, form),
+            Dialog::Export(form) => self.export_editor(ui, form),
+            Dialog::Move(ids, group, copy) => self.move_editor(ui, ids, group, *copy),
+            Dialog::Test(ids, kind) => self.test_editor(ui, ids, kind),
+            Dialog::RouteImport(form) => self.route_import_editor(ui, form),
+            Dialog::Exception(form) => self.exception_editor(ui, form),
         }
     }
 
@@ -254,6 +287,33 @@ impl App {
                 ),
                 l.delete(),
             ),
+            Confirm::Prune { id, unavailable } => {
+                let name = self
+                    .store
+                    .group(*id)
+                    .map(|g| g.name.as_str())
+                    .unwrap_or_default();
+                let (title, reason) = if *unavailable {
+                    (l.t("Удалить недоступные профили?", "Delete unavailable profiles?"),
+                     l.t("Будут удалены профили с неудачной последней проверкой. Непроверенные останутся.", "Profiles that failed their latest test will be removed. Untested profiles will remain."))
+                } else {
+                    (
+                        l.t("Удалить дубликаты?", "Delete duplicates?"),
+                        l.t(
+                            "Ядро оставит первый профиль в каждой группе совпадений.",
+                            "The core will keep the first of each set of matching profiles.",
+                        ),
+                    )
+                };
+                (
+                    title,
+                    format!(
+                        "«{name}». {reason} {}",
+                        l.t("Удаление необратимо.", "This cannot be undone.")
+                    ),
+                    l.delete(),
+                )
+            }
             Confirm::DeleteGroup(id) => (
                 l.t("Удалить группу?", "Delete group?"),
                 self.store
@@ -302,6 +362,15 @@ impl App {
                     Confirm::Restart(plan) => self.request_start(plan.clone()),
                     Confirm::DeleteProfiles(ids) => {
                         self.submit(Op::DeleteProfiles { ids: ids.clone() }, Purpose::Mutate)
+                    }
+                    Confirm::Prune { id, unavailable } => {
+                        let group_id = *id;
+                        let op = if *unavailable {
+                            Op::RemoveUnavailable { group_id }
+                        } else {
+                            Op::Deduplicate { group_id }
+                        };
+                        self.submit(op, Purpose::Prune);
                     }
                     Confirm::DeleteGroup(id) => {
                         self.submit(Op::DeleteGroup { id: *id }, Purpose::Mutate)

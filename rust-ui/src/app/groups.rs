@@ -10,6 +10,7 @@ enum GroupAction {
     Edit,
     Archive,
     Refresh,
+    Prune(bool),
     Delete,
     Up,
     Down,
@@ -262,6 +263,14 @@ impl App {
                                     (GroupAction::Up, l.t("Переместить выше", "Move up")),
                                     (GroupAction::Down, l.t("Переместить ниже", "Move down")),
                                     (
+                                        GroupAction::Prune(false),
+                                        l.t("Удалить дубликаты…", "Delete duplicates…"),
+                                    ),
+                                    (
+                                        GroupAction::Prune(true),
+                                        l.t("Удалить недоступные…", "Delete unavailable…"),
+                                    ),
+                                    (
                                         GroupAction::Archive,
                                         if g.archived {
                                             l.t("Извлечь из архива", "Unarchive")
@@ -297,6 +306,9 @@ impl App {
                 }
                 GroupAction::Edit => self.fetch(Op::GetGroup { id }, Purpose::EditGroup(id)),
                 GroupAction::Archive => self.fetch(Op::GetGroup { id }, Purpose::ArchiveGroup(id)),
+                GroupAction::Prune(unavailable) => {
+                    self.show(Dialog::Confirm(Confirm::Prune { id, unavailable }));
+                }
                 GroupAction::Delete => {
                     if self.store.groups.len() <= 1 {
                         self.report(Issue::Conflict);

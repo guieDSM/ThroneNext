@@ -31,7 +31,7 @@ impl Draft {
             bypass,
         }
     }
-    fn changed(&self) -> bool {
+    pub(super) fn changed(&self) -> bool {
         self.bypass != self.original_bypass || self.original != self.value
     }
     fn build(&self, system_dns: bool) -> Checked<Settings> {
@@ -707,6 +707,19 @@ impl App {
             }
             if let Some(mem) = self.store.stats.memory_bytes {
                 status(ui, l.t("Память движка", "Engine memory"), &l.bytes(mem));
+            }
+        });
+        ui.add_space(6.);
+        ui.add_enabled_ui(self.store.link.ready(), |ui| {
+            if c::action_row(
+                ui,
+                icon::ARCHIVE,
+                l.t("Резервные копии", "Backups"),
+                l.t("Создание и восстановление", "Create and restore"),
+            )
+            .clicked()
+            {
+                self.fetch(Op::Backups {}, Purpose::Backups);
             }
         });
         let Some(draft) = &mut self.settings.draft else {

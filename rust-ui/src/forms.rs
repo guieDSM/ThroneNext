@@ -274,6 +274,7 @@ pub struct GroupForm {
     pub group: dto::Group,
     pub reveal: bool,
     pub advanced: bool,
+    pub refresh_after_save: bool,
 }
 
 impl GroupForm {

@@ -80,8 +80,144 @@ impl Session {
     }
 }
 
+async fn check_catalog(peer: &mut Session, group_id: Id, profile_id: Id) {
+    let input = encode64(b"https://sub.example.org/list");
+    let Reply::Sources(sources) = peer
+        .rpc(Op::PreviewSource {
+            data: Secret(format!("throne://addsub/{input}")),
+        })
+        .await
+    else {
+        panic!("subscription preview")
+    };
+    assert_eq!(sources.len(), 1);
+    assert!(!sources[0].route);
+    let Reply::Changes(copies) = peer
+        .rpc(Op::CopyProfiles {
+            ids: vec![profile_id],
+            group_id,
+        })
+        .await
+    else {
+        panic!("copy")
+    };
+    assert_eq!(copies.added.len(), 1);
+    let Reply::Changes(dedup) = peer.rpc(Op::Deduplicate { group_id }).await else {
+        panic!("deduplicate")
+    };
+    assert!(dedup.removed.contains(&copies.added[0]));
+    assert!(!dedup.removed.contains(&profile_id));
+    let Reply::Changes(unavailable) = peer.rpc(Op::RemoveUnavailable { group_id }).await else {
+        panic!("remove unavailable")
+    };
+    assert!(unavailable.removed.is_empty());
+    let mut form = ProfileForm::new(group_id, Protocol::Autoselector);
+    form.name = "For travel".into();
+    let Reply::Id(id) = peer
+        .rpc(Op::SaveProfile {
+            id: None,
+            group_id,
+            profile: form.build().unwrap(),
+        })
+        .await
+    else {
+        panic!("selector")
+    };
+    let Reply::SelectorPlan(plan) = peer.rpc(Op::SelectorPlan { profile_id: id }).await else {
+        panic!("selector plan")
+    };
+    assert!(plan.built.contains(&profile_id));
+    assert!(!plan.built.contains(&id));
+    assert!(matches!(
+        peer.rpc(Op::SelectorHistory { profile_id: id }).await,
+        Reply::SelectorHistory(_)
+    ));
+    for scope in [TrafficScope::Apps, TrafficScope::Profiles] {
+        let until = now();
+        let Reply::Traffic(page) = peer
+            .rpc(Op::Traffic {
+                scope,
+                from: until - 86_400,
+                until,
+                offset: 0,
+                limit: 128,
+            })
+            .await
+        else {
+            panic!("traffic")
+        };
+        assert!(page.rows.is_empty() && !page.has_more);
+    }
+}
+
+async fn check_private_storage(peer: &mut Session) {
+    let Reply::Id(id) = peer
+        .rpc(Op::OtpSave {
+            id: None,
+            entry: Otp {
+                name: "Test".into(),
+                issuer: "example.org".into(),
+                secret: Secret("JBSWY3DPEHPK3PXP".into()),
+                ..Default::default()
+            },
+        })
+        .await
+    else {
+        panic!("OTP")
+    };
+    let Reply::Code(code) = peer.rpc(Op::OtpCode { id }).await else {
+        panic!("code")
+    };
+    assert_eq!(code.code.0.len(), 6);
+    let Reply::Export(data) = peer
+        .rpc(Op::OtpExportBatch {
+            ids: vec![id],
+            format: OtpFormat::Json,
+        })
+        .await
+    else {
+        panic!("OTP export")
+    };
+    assert!(matches!(peer.rpc(Op::OtpDelete { id }).await, Reply::Ok));
+    let Reply::Ids(ids) = peer.rpc(Op::OtpImportBatch { data }).await else {
+        panic!("OTP import")
+    };
+    assert_eq!(ids.len(), 1);
+    let Reply::Backup(snapshot) = peer.rpc(Op::Backup {}).await else {
+        panic!("backup")
+    };
+    assert!(snapshot.bytes > 0);
+    assert!(matches!(
+        peer.rpc(Op::OtpDelete { id: ids[0] }).await,
+        Reply::Ok
+    ));
+    let Reply::Backup(undo) = peer
+        .rpc(Op::Restore {
+            at: snapshot.at,
+            parts: vec![BackupPart::Otp],
+        })
+        .await
+    else {
+        panic!("selective restore")
+    };
+    assert_ne!(undo.at, snapshot.at);
+    let Reply::OtpList(items) = peer.rpc(Op::OtpList {}).await else {
+        panic!("list")
+    };
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].name, "Test");
+    let Reply::Backups(items) = peer.rpc(Op::Backups {}).await else {
+        panic!("backups")
+    };
+    assert!(items.contains(&undo) && items.contains(&snapshot));
+}
+
 async fn exercise(backend: Backend) {
     let mut peer = Session::open(&backend).await;
+    assert!(matches!(
+        peer.rpc(Op::Migration {}).await,
+        Reply::Migration(_)
+    ));
     let Reply::Groups(groups) = peer.rpc(Op::Groups {}).await else {
         panic!("groups");
     };
@@ -148,6 +284,8 @@ async fn exercise(backend: Backend) {
         panic!("import");
     };
     assert!(changes.added.len() + changes.unchanged as usize > 0);
+    check_catalog(&mut peer, group_id, profile_id).await;
+    check_private_storage(&mut peer).await;
     let Reply::Id(route_id) = peer
         .rpc(Op::SaveRoute {
             id: None,

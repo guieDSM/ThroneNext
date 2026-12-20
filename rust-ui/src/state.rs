@@ -142,6 +142,8 @@ pub enum Purpose {
     ExportRoute(bool),
     SaveProfile,
     SaveGroup,
+    SaveSubscription,
+    Prune,
     SaveRoute,
     AddSource,
     Mutate,
@@ -152,6 +154,9 @@ pub enum Purpose {
     OtpMutation,
     Keys,
     Migration,
+    Backups,
+    Backup,
+    Restore,
 }
 
 pub enum Effect {
@@ -713,14 +718,17 @@ impl Store {
                 if matches!(
                     p,
                     Purpose::Mutate
+                        | Purpose::Restore
                         | Purpose::SaveProfile
                         | Purpose::SaveGroup
+                        | Purpose::SaveSubscription
+                        | Purpose::Prune
                         | Purpose::SaveRoute
                         | Purpose::AddSource
                 ) {
                     self.dirty = true;
                 }
-                if p == Purpose::SaveSettings {
+                if matches!(p, Purpose::SaveSettings | Purpose::Restore) {
                     self.ready_settings = false;
                     self.queue(Command::Settings {}, Purpose::Settings);
                 }

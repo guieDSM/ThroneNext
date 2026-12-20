@@ -212,7 +212,15 @@ impl App {
             ) {
                 form.group.skip_auto_update = !periodic;
             }
-            if periodic {
+            if periodic && self.store.settings.refresh_minutes == 0 {
+                c::caption(
+                    ui,
+                    l.t(
+                        "Расписание выключено в настройках ядра.",
+                        "Scheduled refresh is off in Core settings.",
+                    ),
+                );
+            } else if periodic {
                 c::caption(
                     ui,
                     format!(
@@ -225,6 +233,12 @@ impl App {
             }
         }
         c::switch_line(ui, l.t("В архиве", "Archived"), &mut form.group.archived);
+        if subscribed && !form.group.archived {
+            ui.checkbox(
+                &mut form.refresh_after_save,
+                l.t("Обновить подписку после сохранения", "Refresh after saving"),
+            );
+        }
         if c::button(
             ui,
             l.t("Дополнительно", "Advanced"),
@@ -281,7 +295,17 @@ impl App {
             Decision::Submit => {
                 match form.build() {
                     Ok(group) => {
-                        self.submit(Op::SaveGroup { id: form.id, group }, Purpose::SaveGroup)
+                        let refresh = form.refresh_after_save
+                            && group.subscription.is_some()
+                            && !group.archived;
+                        self.submit(
+                            Op::SaveGroup { id: form.id, group },
+                            if refresh {
+                                Purpose::SaveSubscription
+                            } else {
+                                Purpose::SaveGroup
+                            },
+                        )
                     }
                     Err(e) => self.dialog_issue = Some(e),
                 }
@@ -290,18 +314,46 @@ impl App {
             _ => false,
         }
     }
-    pub(super) fn move_editor(&mut self, ui: &mut Ui, ids: &[Id], group: &mut Id) -> bool {
+    pub(super) fn move_editor(
+        &mut self,
+        ui: &mut Ui,
+        ids: &[Id],
+        group: &mut Id,
+        copy: bool,
+    ) -> bool {
         let l = self.prefs.lang;
-        if dialog_header(ui, l, l.t("Переместить профили", "Move profiles")) {
+        let (title, button) = if copy {
+            (
+                l.t("Копировать профили", "Copy profiles"),
+                l.t("Копировать", "Copy"),
+            )
+        } else {
+            (
+                l.t("Переместить профили", "Move profiles"),
+                l.t("Переместить", "Move"),
+            )
+        };
+        if dialog_header(ui, l, title) {
             return true;
         }
         c::secondary(ui, l.profiles(ids.len()));
         self.group_combo(ui, group);
-        let different = ids
-            .iter()
-            .any(|id| self.store.profile(*id).is_some_and(|p| p.group != *group));
-        match dialog_buttons(ui, l, l.t("Переместить", "Move"), different, false) {
+        let different = copy
+            || ids
+                .iter()
+                .any(|id| self.store.profile(*id).is_some_and(|p| p.group != *group));
+        match dialog_buttons(ui, l, button, different, false) {
             Decision::Cancel => true,
+            Decision::Submit if copy => {
+                self.submit(
+                    Op::CopyProfiles {
+                        ids: ids.to_vec(),
+                        group_id: *group,
+                    },
+                    Purpose::SaveProfile,
+                );
+                false
+            }
             Decision::Submit => {
                 self.submit(
                     Op::MoveProfiles {
