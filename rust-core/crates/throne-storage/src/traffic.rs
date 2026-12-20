@@ -165,7 +165,9 @@ impl Store {
     }
 
     pub fn save_test(&self, kind: TestKind, out: &TestResult) -> Result<()> {
-        if out.error == Some(Error::Cancelled) {
+        // Missing engines, permission failures and cancellation say nothing
+        // about the remote peer. Never overwrite a known measurement with them.
+        if !matches!(out.error, None | Some(Error::Network | Error::Timeout)) {
             return Ok(());
         }
         let speed = |n: u64| n.saturating_mul(1000) / out.elapsed_ms.max(1);

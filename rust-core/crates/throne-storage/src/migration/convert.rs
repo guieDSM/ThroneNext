@@ -12,6 +12,7 @@ pub(super) fn group(row: &Value, gid: Id) -> Group {
         archived: yes(row, "archive"),
         subscription: (!url.is_empty()).then(|| Secret(url.into())),
         skip_auto_update: yes(row, "skip_auto_update"),
+        auto_clear_unavailable: yes(row, "auto_clear_unavailable"),
         ..Group::default()
     }
 }

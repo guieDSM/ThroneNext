@@ -327,10 +327,16 @@ impl Store {
             self.put_group(Some(gid), &group, true)?;
             groups.insert(gid);
             let pos = positions.get(&gid).copied().unwrap_or(2048 + groups.len());
+            let usage = subscription_quota(string(&row, "info")).unwrap_or_default();
             self.db
                 .execute(
-                    "UPDATE groups SET position=?,last_update=? WHERE id=?",
-                    params![pos, positive(&row, "sub_last_update"), gid],
+                    "UPDATE groups SET position=?,last_update=?,quota=? WHERE id=?",
+                    params![
+                        pos,
+                        positive(&row, "sub_last_update"),
+                        serde_json::to_string(&usage).map_err(|_| BAD)?,
+                        gid
+                    ],
                 )
                 .db()?;
             let order = string(&row, "profiles_json");

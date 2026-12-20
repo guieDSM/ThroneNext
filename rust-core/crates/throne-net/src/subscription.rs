@@ -12,31 +12,7 @@ pub struct Downloaded {
     pub title: Option<String>,
 }
 
-pub fn quota(header: &str) -> Result<Quota> {
-    text(header, 1024)?;
-    let mut result = Quota::default();
-    for field in header.split(';').map(str::trim).filter(|s| !s.is_empty()) {
-        let (key, value) = field.split_once('=').ok_or(Error::InvalidSubscription)?;
-        let number = value
-            .trim()
-            .parse::<u64>()
-            .map_err(|_| Error::InvalidSubscription)?;
-        let repeated = match key.trim().to_ascii_lowercase().as_str() {
-            "upload" => result.upload.replace(number).is_some(),
-            "download" => result.download.replace(number).is_some(),
-            "total" => result.total.replace(number).is_some(),
-            "expire" => result
-                .expires_at
-                .replace(i64::try_from(number).map_err(|_| Error::LimitExceeded)?)
-                .is_some(),
-            _ => continue,
-        };
-        if repeated {
-            return Err(Error::InvalidSubscription);
-        }
-    }
-    Ok(result)
-}
+pub use throne_model::subscription_quota as quota;
 
 fn redirect(current: &Url, location: &str) -> Result<Url> {
     text(location, 8192)?;

@@ -42,6 +42,7 @@ struct Batch {
     kind: TestKind,
     url: Option<Secret>,
     settings: Settings,
+    url_results: Vec<(Id, bool)>,
     error: Option<Error>,
 }
 
@@ -125,6 +126,7 @@ impl Jobs {
         if let Some(t) = &self.tests {
             protected.extend(t.queue.iter().copied());
             protected.extend(t.running.iter().map(|(id, _)| *id));
+            protected.extend(t.url_results.iter().map(|(id, _)| *id));
         }
     }
     pub fn available(&self, route: bool, id: Id) -> Result<()> {
@@ -309,6 +311,7 @@ impl Jobs {
             kind,
             url,
             settings: settings.clone(),
+            url_results: Vec::new(),
             error: None,
         });
         Ok(job)
@@ -318,7 +321,7 @@ impl Jobs {
         &mut self,
         db: &Store,
         engines: &Engines,
-        protected: &HashSet<Id>,
+        active: &HashSet<Id>,
         active_route: Option<Id>,
     ) -> Vec<Event> {
         let mut events = Vec::new();
@@ -372,6 +375,8 @@ impl Jobs {
                 changes: None,
             });
         }
+        // Construct the large protection set only when a catalogue mutation is due.
+        let mut guard = None;
         for i in (0..self.downloads.len()).rev() {
             if !self.downloads[i].worker.is_finished() {
                 continue;
@@ -390,9 +395,15 @@ impl Jobs {
                         return Err(Error::Cancelled);
                     }
                     match fetched {
-                        Fetched::Servers(items, quota) => db
-                            .import(target, items, true, protected, Some(&quota))
-                            .map(Some),
+                        Fetched::Servers(items, quota) => {
+                            let protected = guard.get_or_insert_with(|| {
+                                let mut ids = active.clone();
+                                self.protect_tests(&mut ids);
+                                ids
+                            });
+                            db.import(target, items, true, protected, Some(&quota))
+                                .map(Some)
+                        }
                         Fetched::Route(r) => {
                             if active_route == Some(target) {
                                 return Err(Error::Busy);
@@ -419,17 +430,22 @@ impl Jobs {
         if let Some(batch) = self.tests.as_mut()
             && batch.poll(db, engines, &mut events)
         {
-            let error = if batch.cancel.load(Ordering::Acquire) {
-                Some(Error::Cancelled)
+            let (error, changes) = if batch.cancel.load(Ordering::Acquire) {
+                (Some(Error::Cancelled), None)
+            } else if batch.error.is_none() && !batch.url_results.is_empty() {
+                match db.prune_tested(&batch.url_results, active) {
+                    Ok(diff) => (None, (!diff.removed.is_empty()).then_some(diff)),
+                    Err(e) => (Some(e), None),
+                }
             } else {
-                batch.error
+                (batch.error, None)
             };
             events.push(log(Log::Probe, error));
             events.push(Event::Catalog);
             events.push(Event::Finished {
                 job_id: batch.id,
                 error,
-                changes: None,
+                changes,
             });
             self.tests = None;
         }
@@ -466,6 +482,11 @@ impl Batch {
     fn result(&mut self, db: &Store, result: TestResult, events: &mut Vec<Event>) {
         if let Err(e) = db.save_test(self.kind, &result) {
             self.error = Some(e);
+        } else if self.kind == TestKind::Url
+            && matches!(result.error, None | Some(Error::Network | Error::Timeout))
+        {
+            self.url_results
+                .push((result.profile_id, result.error.is_none()));
         }
         events.push(Event::Test {
             job_id: self.id,

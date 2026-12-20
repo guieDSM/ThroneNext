@@ -357,10 +357,11 @@ impl Service {
             }
         }
         if self.jobs.busy() {
-            let protected = self.protected();
+            let none = HashSet::new();
+            let active = self.active.as_ref().map_or(&none, |a| a.engine.profiles());
             let events = self
                 .jobs
-                .poll(&self.db, &self.engines, &protected, self.active_route());
+                .poll(&self.db, &self.engines, active, self.active_route());
             for event in events {
                 self.emit(event);
             }

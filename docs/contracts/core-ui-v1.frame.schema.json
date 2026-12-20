@@ -710,6 +710,10 @@
           "type": "boolean",
           "default": false
         },
+        "auto_clear_unavailable": {
+          "type": "boolean",
+          "default": false
+        },
         "front": {
           "type": [
             "integer",

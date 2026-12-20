@@ -1,4 +1,4 @@
-use crate::{Error, Result};
+use crate::{Error, Quota, Result};
 use base64::{Engine, engine::general_purpose};
 use serde::de::{self, DeserializeSeed, MapAccess, SeqAccess, Visitor};
 use serde_json::Value;
@@ -16,6 +16,32 @@ pub const MAX_RULES: usize = 4096;
 pub const MAX_NODES: usize = 250_000;
 pub const MAX_DEPTH: usize = 32;
 pub const MAX_PROFILE: usize = 256 * 1024;
+
+pub fn subscription_quota(header: &str) -> Result<Quota> {
+    text(header, 1024)?;
+    let mut result = Quota::default();
+    for field in header.split(';').map(str::trim).filter(|s| !s.is_empty()) {
+        let (key, value) = field.split_once('=').ok_or(Error::InvalidSubscription)?;
+        let number = value
+            .trim()
+            .parse::<u64>()
+            .map_err(|_| Error::InvalidSubscription)?;
+        let repeated = match key.trim().to_ascii_lowercase().as_str() {
+            "upload" => result.upload.replace(number).is_some(),
+            "download" => result.download.replace(number).is_some(),
+            "total" => result.total.replace(number).is_some(),
+            "expire" => result
+                .expires_at
+                .replace(i64::try_from(number).map_err(|_| Error::LimitExceeded)?)
+                .is_some(),
+            _ => continue,
+        };
+        if repeated {
+            return Err(Error::InvalidSubscription);
+        }
+    }
+    Ok(result)
+}
 
 pub fn text(s: &str, limit: usize) -> Result<&str> {
     if s.len() > limit {

@@ -20,6 +20,87 @@ fn group(name: &str) -> Group {
 }
 
 #[test]
+fn url_cleanup_is_scoped_to_opted_in_successful_batches_and_free_nodes() {
+    let db = Store::memory().unwrap();
+    let gid = db
+        .save_group(
+            None,
+            &Group {
+                auto_clear_unavailable: true,
+                ..group("URLs")
+            },
+        )
+        .unwrap();
+    let other = db.save_group(None, &group("Keep")).unwrap();
+    let mut ids = Vec::new();
+    for i in 0..8 {
+        let id = db
+            .save_profile(
+                None,
+                if i < 6 { gid } else { other },
+                node(&format!("s{i}.example"), "test"),
+            )
+            .unwrap();
+        ids.push(id);
+        let success = i == 0 || i == 6;
+        db.save_test(
+            TestKind::Url,
+            &TestResult {
+                profile_id: id,
+                error: (!success).then_some(Error::Network),
+                latency_ms: success.then_some(45),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    }
+    db.save_profile(
+        None,
+        gid,
+        from_value(json!({"type":"chain","list":[ids[2],ids[0]]})).unwrap(),
+    )
+    .unwrap();
+    db.save_profile(
+        None,
+        gid,
+        from_value(json!({"type":"autoselector","gid":gid,"pinned_id":ids[4]})).unwrap(),
+    )
+    .unwrap();
+    db.save_test(
+        TestKind::Url,
+        &TestResult {
+            profile_id: ids[0],
+            error: Some(Error::EngineMissing),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(db.profiles(gid, 0, 1).unwrap()[0].latency_ms, Some(45));
+    let active = HashSet::from([ids[1]]);
+    assert!(
+        db.prune_tested(&[(ids[3], false)], &active)
+            .unwrap()
+            .removed
+            .is_empty()
+    );
+    let results = [
+        (ids[0], true),
+        (ids[1], false),
+        (ids[2], false),
+        (ids[3], false),
+        (ids[4], false),
+        (ids[6], true),
+        (ids[7], false),
+    ];
+    assert_eq!(
+        db.prune_tested(&results, &active).unwrap().removed,
+        [ids[3]]
+    );
+    assert!(db.get_profile(ids[5]).is_ok());
+    assert!(db.get_profile(ids[7]).is_ok());
+}
+
+#[test]
 fn transaction_preserves_reference_integrity_and_order() {
     let store = Store::memory().unwrap();
     store.defaults().unwrap();

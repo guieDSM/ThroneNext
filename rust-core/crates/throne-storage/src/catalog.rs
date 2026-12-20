@@ -311,6 +311,80 @@ impl Store {
             Ok(result)
         })
     }
+    /// Automatic URL-test cleanup only considers this completed batch. A
+    /// group-wide outage or a missing program cannot empty the catalogue.
+    pub fn prune_tested(&self, results: &[(Id, bool)], active: &HashSet<Id>) -> Result<Changes> {
+        if results.len() > MAX_PROFILES {
+            return Err(Error::LimitExceeded);
+        }
+        let mut available = HashSet::new();
+        let mut disabled = HashSet::new();
+        let mut failed = Vec::new();
+        let mut seen = HashSet::new();
+        let mut find = self
+            .db
+            .prepare_cached("SELECT gid FROM profiles WHERE id=?")
+            .db()?;
+        for &(id, success) in results {
+            if !seen.insert(id) {
+                return Err(Error::InvalidInput);
+            }
+            let gid = find.query_row([id], |r| r.get::<_, Id>(0)).db()?;
+            if success {
+                if !available.contains(&gid) && !disabled.contains(&gid) {
+                    if self.get_group(gid)?.auto_clear_unavailable {
+                        available.insert(gid);
+                    } else {
+                        disabled.insert(gid);
+                    }
+                }
+            } else if !active.contains(&id) {
+                failed.push((gid, id));
+            }
+        }
+        let mut changes = Changes::default();
+        if !available.is_empty() && !failed.is_empty() {
+            let mut pins = HashSet::new();
+            let mut q = self
+                .db
+                .prepare_cached("SELECT owner FROM selector_refs WHERE target=?")
+                .db()?;
+            for gid in &available {
+                let mut selectors = q.query([gid]).db()?;
+                while let Some(row) = selectors.next().db()? {
+                    let (_, p) = self.get_profile(row.get(0).db()?)?;
+                    if let Some(id) = p.settings["pinned_id"].as_i64() {
+                        pins.insert(id);
+                    }
+                }
+            }
+            self.atomic(|| {
+                let mut stmt = self
+                    .db
+                    .prepare_cached(
+                        "DELETE FROM profiles WHERE id=?1 AND gid=?2 AND latency_ms<0
+                    AND kind NOT IN ('chain','autoselector')
+                    AND NOT EXISTS(SELECT 1 FROM route_refs WHERE target=?1)
+                    AND NOT EXISTS(SELECT 1 FROM group_refs WHERE target=?1)
+                    AND NOT EXISTS(SELECT 1 FROM chain_refs WHERE target=?1)
+                    AND NOT EXISTS(SELECT 1 FROM warp WHERE id=?1)",
+                    )
+                    .db()?;
+                for (gid, id) in failed {
+                    if available.contains(&gid)
+                        && !pins.contains(&id)
+                        && stmt.execute(params![id, gid]).db()? == 1
+                    {
+                        changes.removed.push(id);
+                    }
+                }
+                Ok(())
+            })?;
+        }
+        changes.unchanged = (results.len() - changes.removed.len()) as u32;
+        Ok(changes)
+    }
+
     pub fn prune(&self, group: Id, unavailable: bool, protected: &HashSet<Id>) -> Result<Changes> {
         self.get_group(group)?;
         let mut seen = HashSet::new();

@@ -177,6 +177,9 @@ fn independent_schedules_and_disabled_inbounds_survive_migration() {
     let input = tmp.path().join("throne.db");
     fixture(&input, &tmp.path().join("stats.db"));
     Connection::open(&input).unwrap().execute_batch("
+        ALTER TABLE groups ADD COLUMN info TEXT;
+        ALTER TABLE groups ADD COLUMN auto_clear_unavailable INTEGER DEFAULT 0;
+        UPDATE groups SET info='upload=5; download=6; total=100; expire=4000', auto_clear_unavailable=1 WHERE id=0;
         UPDATE settings SET value='-360' WHERE key='sub_auto_update';
         INSERT INTO settings VALUES ('route_auto_update','1440'), ('disable_mixed_inbound','true'),
             ('random_inbound_port','true'),('vpn_ipv6','false'),('vpn_tun_ipv6_cidr','fdfe:dcba:9876::1/96'),
@@ -186,6 +189,8 @@ fn independent_schedules_and_disabled_inbounds_survive_migration() {
     db.migrate(&input, None).unwrap();
     let s = db.settings().unwrap();
     assert_eq!((s.refresh_minutes, s.route_refresh_minutes), (0, 1440));
+    assert_eq!(db.groups().unwrap()[1].quota.total, Some(100));
+    assert!(db.get_group(0).unwrap().auto_clear_unavailable);
     assert!(!s.mixed_enabled);
     assert_eq!(s.mixed_port, 0);
     assert_eq!(s.tun.ipv6, None);

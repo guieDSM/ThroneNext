@@ -95,6 +95,7 @@ pub struct Group {
     pub archived: bool,
     pub subscription: Option<Secret>,
     pub skip_auto_update: bool,
+    pub auto_clear_unavailable: bool,
     pub front: Option<Id>,
     pub landing: Option<Id>,
     pub hwid: Option<Secret>,
