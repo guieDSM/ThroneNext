@@ -51,6 +51,7 @@ pub struct MenuState {
     pub lang: Lang,
     pub demo: bool,
     pub phase: Phase,
+    pub recovery_pending: bool,
     pub has_profile: bool,
     pub proxy: bool,
     pub tun: bool,
@@ -86,7 +87,7 @@ mod desktop {
 
     fn menu(m: MenuState) -> Option<Menu> {
         let l = m.lang;
-        let ready = matches!(m.phase, Phase::Idle | Phase::Online);
+        let ready = !m.recovery_pending && matches!(m.phase, Phase::Idle | Phase::Online);
         let running = m.phase == Phase::Online;
         let menu = Menu::new();
         let item = |id, a: Action, enabled| MenuItem::with_id(id, a.label(l), enabled, None);

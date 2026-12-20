@@ -7,19 +7,45 @@ use std::collections::VecDeque;
 pub struct LogFilter {
     pub text: String,
     pub exclude: String,
+    pub regex: bool,
     pub level: Option<Level>,
 }
 
-impl LogFilter {
-    fn matches(&self, entry: &Entry) -> bool {
-        if self.level.is_some_and(|level| level != entry.level) {
-            return false;
+#[derive(Clone)]
+enum Query {
+    Plain(String, String),
+    Pattern(Option<regex::Regex>, Option<regex::Regex>),
+    Invalid,
+}
+
+impl Query {
+    fn compile(filter: &LogFilter) -> Self {
+        let text = filter.text.trim();
+        let exclude = filter.exclude.trim();
+        if filter.regex && !(text.is_empty() && exclude.is_empty()) {
+            use crate::validation::name_filter;
+            match (name_filter(text), name_filter(exclude)) {
+                (Ok(a), Ok(b)) => Self::Pattern(a, b),
+                _ => Self::Invalid,
+            }
+        } else {
+            Self::Plain(text.to_lowercase(), exclude.to_lowercase())
         }
-        if self.text.is_empty() && self.exclude.is_empty() {
-            return true;
+    }
+
+    fn matches(&self, message: &str) -> bool {
+        match self {
+            Self::Invalid => false,
+            Self::Pattern(text, exclude) => {
+                text.as_ref().is_none_or(|r| r.is_match(message))
+                    && exclude.as_ref().is_none_or(|r| !r.is_match(message))
+            }
+            Self::Plain(text, exclude) if text.is_empty() && exclude.is_empty() => true,
+            Self::Plain(text, exclude) => {
+                let message = message.to_lowercase();
+                message.contains(text) && (exclude.is_empty() || !message.contains(exclude))
+            }
         }
-        let text = entry.message.to_lowercase();
-        text.contains(&self.text) && (self.exclude.is_empty() || !text.contains(&self.exclude))
     }
 }
 
@@ -29,7 +55,8 @@ pub struct Journal {
     start: u64,
     lines: VecDeque<Entry>,
     visible: VecDeque<u64>,
-    filter: LogFilter,
+    query: Query,
+    level: Option<Level>,
 }
 
 impl Journal {
@@ -39,13 +66,14 @@ impl Journal {
             start: 0,
             lines: VecDeque::new(),
             visible: VecDeque::new(),
-            filter: LogFilter::default(),
+            query: Query::compile(&LogFilter::default()),
+            level: None,
         }
     }
 
     pub fn push(&mut self, mut entry: Entry) {
         entry.message = scrub(&entry.message);
-        if self.filter.matches(&entry) {
+        if self.level.is_none_or(|l| l == entry.level) && self.query.matches(&entry.message) {
             self.visible.push_back(self.start + self.lines.len() as u64);
         }
         self.lines.push_back(entry);
@@ -68,19 +96,22 @@ impl Journal {
     }
 
     pub fn filter(&mut self, filter: &LogFilter) {
-        self.filter = LogFilter {
-            text: filter.text.trim().to_lowercase(),
-            exclude: filter.exclude.trim().to_lowercase(),
-            level: filter.level,
-        };
+        self.query = Query::compile(filter);
+        self.level = filter.level;
         self.visible.clear();
         self.visible.extend(
             self.lines
                 .iter()
                 .enumerate()
-                .filter(|(_, e)| self.filter.matches(e))
+                .filter(|(_, e)| {
+                    self.level.is_none_or(|l| l == e.level) && self.query.matches(&e.message)
+                })
                 .map(|(i, _)| self.start + i as u64),
         );
+    }
+
+    pub fn invalid_pattern(&self) -> bool {
+        matches!(self.query, Query::Invalid)
     }
 
     pub fn clear(&mut self) {
@@ -151,6 +182,36 @@ fn scrub(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn regex_filter_is_applied_to_old_and_new_entries_and_never_leaks_on_error() {
+        let mut log = Journal::new(8);
+        let line = |text: &str| Entry {
+            message: text.into(),
+            level: Level::Warn,
+            time: 1,
+        };
+        log.push(line("Core offline"));
+        log.filter(&LogFilter {
+            text: "^(core|сеть)".into(),
+            exclude: "busy$".into(),
+            regex: true,
+            ..Default::default()
+        });
+        log.push(line("Сеть выключена"));
+        log.push(line("core BUSY"));
+        log.push(line("token=abc"));
+        assert_eq!(log.len(), 2);
+        log.filter(&LogFilter {
+            text: "[".into(),
+            regex: true,
+            ..Default::default()
+        });
+        assert!(log.invalid_pattern());
+        assert!(log.export().is_empty());
+        log.filter(&LogFilter::default());
+        assert!(!log.invalid_pattern());
+        assert_eq!(log.get(3).unwrap().message, "[...]");
+    }
     #[test]
     fn eviction_filter_and_redaction() {
         let mut log = Journal::new(3);

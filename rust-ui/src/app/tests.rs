@@ -295,3 +295,23 @@ fn automatic_choice_and_pinned_server_round_trip() {
     w.until(|a| a.waiting.is_none());
     w.text("26 ms   ·   Active");
 }
+
+#[test]
+fn cancelled_quit_preserves_the_profile_editor() {
+    let mut w = WindowTest::new("--mock");
+    w.app.new_profile();
+    let Some(Dialog::Profile(form)) = &mut w.app.dialog else {
+        panic!()
+    };
+    form.name = "Pending server".into();
+    w.app.close(&w.ctx);
+    w.click("Cancel");
+    assert!(!w.app.quit_requested);
+    let Some(Dialog::Profile(form)) = &w.app.dialog else {
+        panic!()
+    };
+    assert_eq!(form.name, "Pending server");
+    w.app.close(&w.ctx);
+    w.click("Quit");
+    w.until(|a| a.exiting);
+}

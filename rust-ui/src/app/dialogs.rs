@@ -98,6 +98,17 @@ impl App {
     }
 
     pub(super) fn modal(&mut self, ctx: &Context) {
+        // Keep the previous editor and the outstanding request token intact.
+        if self.quit_requested {
+            let result = egui::Modal::new(egui::Id::new("quit")).show(ctx, |ui| {
+                ui.set_width(394.);
+                self.confirm(ui, &Confirm::Quit)
+            });
+            if result.inner || result.should_close() {
+                self.quit_requested = false;
+            }
+            return;
+        }
         let Some(mut dialog) = self.dialog.take() else {
             return;
         };
@@ -288,11 +299,19 @@ impl App {
             }
             Confirm::Quit => (
                 l.t("Выйти из ThroneNext?", "Quit ThroneNext?"),
-                l.t(
-                    "Ядро остановит соединение и восстановит сетевые настройки.",
-                    "The core will disconnect and restore network settings.",
-                )
-                .into(),
+                {
+                    let mut text = Vec::new();
+                    if self.store.link.running() && !self.backend.demo() {
+                        text.push(l.t(
+                            "Ядро остановит соединение и восстановит сетевые настройки.",
+                            "The core will disconnect and restore network settings.",
+                        ));
+                    }
+                    if self.unsaved() {
+                        text.push(l.t("Несохранённые изменения будут потеряны. Нажмите «Отмена», чтобы вернуться к редактированию.","Unsaved edits will be lost. Choose Cancel to return to the editor."));
+                    }
+                    text.join(" ")
+                },
                 l.t("Выйти", "Quit"),
             ),
             Confirm::DeleteProfiles(ids) => (
@@ -369,7 +388,10 @@ impl App {
         ) {
             Decision::Submit => {
                 match action {
-                    Confirm::Quit => self.store.shutdown(),
+                    Confirm::Quit => {
+                        self.dismiss();
+                        self.store.shutdown();
+                    }
                     Confirm::DeleteOtp(id, _) => {
                         self.submit(Op::OtpDelete { id: *id }, Purpose::OtpMutation)
                     }

@@ -106,6 +106,7 @@ struct App {
     notice: Option<(String, Instant)>,
     hidden: Rc<Cell<bool>>,
     exiting: bool,
+    quit_requested: bool,
     next_tick: Instant,
     log: Journal,
     activity: activity::Activity,
@@ -181,6 +182,7 @@ impl App {
             notice: None,
             hidden,
             exiting: false,
+            quit_requested: false,
             next_tick: Instant::now(),
             preview: options.preview.map(preview::Preview::new),
         };
@@ -271,13 +273,34 @@ impl App {
         ctx.send_viewport_cmd(Window::Minimized(false));
         ctx.send_viewport_cmd(Window::Focus);
     }
+    fn unsaved(&self) -> bool {
+        self.settings
+            .draft
+            .as_ref()
+            .is_some_and(settings::Draft::changed)
+            || matches!(
+                self.dialog,
+                Some(
+                    Dialog::Answer(_)
+                        | Dialog::Profile(_)
+                        | Dialog::Group(_)
+                        | Dialog::RouteForm(_)
+                        | Dialog::Rule(_)
+                        | Dialog::Import(_)
+                        | Dialog::RouteImport(_)
+                        | Dialog::Exception(_)
+                        | Dialog::OtpNew(_)
+                )
+            )
+    }
     fn close(&mut self, ctx: &Context) {
         if self.store.link.phase == Phase::Closing {
             return;
         }
-        if self.store.link.running() && !self.backend.demo() {
+        if self.unsaved() || (self.store.link.running() && !self.backend.demo()) {
             self.show_window(ctx);
-            self.show(Dialog::Confirm(Confirm::Quit));
+            egui::Popup::close_all(ctx);
+            self.quit_requested = true;
         } else {
             self.store.shutdown();
         }
@@ -338,7 +361,7 @@ impl App {
             self.close(ctx);
             return;
         }
-        if self.dialog.is_some() {
+        if self.dialog.is_some() || self.quit_requested {
             self.show_window(ctx);
             return;
         }
@@ -389,6 +412,7 @@ impl App {
             lang: self.prefs.lang,
             demo: self.backend.demo(),
             phase: link.phase,
+            recovery_pending: link.runtime.recovery_pending,
             has_profile: link.current().is_some(),
             proxy: link.desired.system_proxy,
             tun: link.desired.tun,
@@ -708,7 +732,9 @@ impl App {
         self.observe(ctx);
         self.clipboard.tick(ctx);
         if !self.hidden.get() {
-            self.shortcuts(ctx);
+            if !self.quit_requested {
+                self.shortcuts(ctx);
+            }
             self.window(ctx);
             self.modal(ctx);
             self.toast(ctx);

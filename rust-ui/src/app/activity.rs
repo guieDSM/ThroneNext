@@ -145,6 +145,9 @@ impl App {
                 .add(egui::TextEdit::singleline(&mut filter.exclude).desired_width(174.))
                 .labelled_by(label.id)
                 .changed();
+            changed |= ui
+                .checkbox(&mut filter.regex, l.t("Рег. выражения", "Regex"))
+                .changed();
             c::trailing(ui, |ui| {
                 let log = self.activity.frozen.as_ref().unwrap_or(&self.log);
                 c::caption(ui, format!("{} / {}   ·   UTC", log.len(), log.total()));
@@ -167,6 +170,10 @@ impl App {
             self.activity.frozen = if active { None } else { Some(self.log.clone()) };
         }
         let log = self.activity.frozen.as_ref().unwrap_or(&self.log);
+        if log.invalid_pattern() {
+            ui.colored_label(p.error, l.error(Issue::Pattern));
+            return;
+        }
         if log.is_empty() {
             let empty = log.total() == 0;
             c::empty(
