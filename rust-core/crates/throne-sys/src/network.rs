@@ -149,7 +149,7 @@ impl Network {
         &self,
         start: &Start,
         settings: &Settings,
-        port: u16,
+        port: Option<u16>,
     ) -> Result<Option<NetworkPlan>> {
         if !start.system_dns && !start.system_proxy {
             return Ok(None);
@@ -163,7 +163,10 @@ impl Network {
         let lease = os::Lock::acquire()?;
         let mut changes = Vec::new();
         if start.system_proxy {
+            let port = port.ok_or(Error::InvalidConfig)?;
             if port == 0
+                || !settings.mixed_enabled
+                || settings.mixed_auth.is_some()
                 || settings.bypass.len() > 128
                 || settings.bypass.iter().any(|s| {
                     s.is_empty()

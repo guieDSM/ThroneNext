@@ -214,23 +214,84 @@ pub(super) fn otp(row: &Value) -> Result<Otp> {
     })
 }
 
-pub(super) fn setting(s: &mut Settings, k: &str, v: &str) -> Result<()> {
-    let flag = || match v {
+fn boolean(v: &str) -> Result<bool> {
+    match v {
         "true" | "1" => Ok(true),
         "false" | "0" => Ok(false),
         _ => Err(BAD),
+    }
+}
+
+fn take_flag(values: &mut Map<String, Value>, key: &str) -> Result<bool> {
+    values
+        .remove(key)
+        .map_or(Ok(false), |v| boolean(v.as_str().ok_or(BAD)?))
+}
+
+pub(super) fn settings(values: &mut Map<String, Value>) -> Result<Settings> {
+    // An absent, malformed or disabled schedule must never enable downloads.
+    let mut s = Settings {
+        refresh_minutes: 0,
+        ..Settings::default()
+    };
+    s.mixed_enabled = !take_flag(values, "disable_mixed_inbound")?;
+    values.retain(|key, value| {
+        let mut next = s.clone();
+        if setting(&mut next, key, value.as_str().unwrap_or_default()).is_ok()
+            && throne_config::validate_settings(&next).is_ok()
+        {
+            s = next;
+            false
+        } else {
+            true
+        }
+    });
+    if take_flag(values, "random_inbound_port")? {
+        s.mixed_port = 0;
+    }
+    if take_flag(values, "inbound_auth")? {
+        let mut credential = |name: &str| match values.remove(name) {
+            Some(Value::String(s)) => Ok(Secret(s)),
+            _ => Err(BAD),
+        };
+        s.mixed_auth = Some(MixedAuth {
+            username: credential("inbound_user")?,
+            password: credential("inbound_pass")?,
+        });
+    }
+    if take_flag(values, "vpn_ipv6")? {
+        s.tun.ipv6 = Some(match values.remove("vpn_tun_ipv6_cidr") {
+            Some(Value::String(s)) => s,
+            None => "fdfe:dcba:9876::1/96".into(),
+            _ => return Err(BAD),
+        });
+    }
+    throne_config::validate_settings(&s)?;
+    Ok(s)
+}
+
+fn setting(s: &mut Settings, k: &str, v: &str) -> Result<()> {
+    let flag = || boolean(v);
+    let minutes = || {
+        v.parse::<i32>()
+            .map(|n| if n < 30 { 0 } else { n as u32 })
+            .map_err(|_| BAD)
     };
     match k {
         "inbound_socks_port" => s.mixed_port = v.parse().map_err(|_| BAD)?,
         "test_concurrent" => s.test_concurrency = v.parse().map_err(|_| BAD)?,
         "traffic_stats_retention_days" => s.retention_days = v.parse().map_err(|_| BAD)?,
-        "sub_auto_update" => s.refresh_minutes = v.parse().map_err(|_| BAD)?,
+        "sub_auto_update" => s.refresh_minutes = minutes()?,
+        "route_auto_update" => s.route_refresh_minutes = minutes()?,
         "url_test_timeout_ms" => s.test_timeout_ms = v.parse().map_err(|_| BAD)?,
         "test_url" => s.test_url = v.into(),
         "disable_traffic_stats" => s.stats = !flag()?,
         "vpn_mtu" => s.tun.mtu = v.parse().map_err(|_| BAD)?,
         "vpn_tun_ipv4_cidr" => s.tun.ipv4 = v.into(),
-        "vpn_tun_ipv6_cidr" => s.tun.ipv6 = (!v.is_empty()).then(|| v.into()),
+        "vpn_impl" => s.tun.stack = serde_json::from_value(json!(v)).map_err(|_| BAD)?,
+        "vpn_strict_route" => s.tun.strict = flag()?,
+        "vpn_auto_redirect" if cfg!(target_os = "linux") => s.tun.auto_redirect = flag()?,
+        "enable_tun_routing" => s.tun.bypass_direct = flag()?,
         "disable_private_range_bypass" => s.tun.bypass_private = !flag()?,
         "fakedns" => s.dns.fake_ip = flag()?,
         "dns_reverse_mapping" => s.dns.reverse_mapping = flag()?,

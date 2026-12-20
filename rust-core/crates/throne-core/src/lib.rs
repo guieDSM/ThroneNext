@@ -138,7 +138,7 @@ impl Service {
             state.system_dns = a.start.system_dns;
             state.system_proxy = a.start.system_proxy;
             state.tun = a.start.tun;
-            state.mixed_port = Some(a.engine.port());
+            state.mixed_port = a.engine.port();
             state.started_at = Some(a.started);
         }
         state
@@ -349,9 +349,9 @@ impl Service {
         }
         if clock >= self.refresh_at {
             self.refresh_at = clock + Duration::from_secs(30);
-            if let Err(e) =
-                self.jobs
-                    .automatic(&self.db, self.settings.refresh_minutes, self.active_route())
+            if let Err(e) = self
+                .jobs
+                .automatic(&self.db, &self.settings, self.active_route())
             {
                 self.log(Level::Warn, Log::Refresh, Some(e));
             }

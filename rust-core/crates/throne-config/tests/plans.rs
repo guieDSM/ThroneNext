@@ -95,6 +95,39 @@ fn plan(db: &TestStore, id: Id) -> Plan {
 }
 
 #[test]
+fn tun_only_has_no_public_proxy_listener() {
+    let db = chain();
+    let settings = Settings {
+        mixed_enabled: false,
+        ..Settings::default()
+    };
+    let mut start = Start {
+        profile_id: 1,
+        tun: true,
+        ..Start::default()
+    };
+    let route = Route {
+        name: "route".into(),
+        ..Route::default()
+    };
+    let built = compile(&db, &mut Ports(15000), &settings, &start, &route).unwrap();
+    assert_eq!(built.mixed_port, None);
+    assert_eq!(built.sing["inbounds"].as_array().unwrap().len(), 1);
+    assert_eq!(built.sing["inbounds"][0]["type"], "tun");
+    start.system_proxy = true;
+    assert!(matches!(
+        compile(&db, &mut Ports(15000), &settings, &start, &route),
+        Err(Error::InvalidConfig)
+    ));
+    start.tun = false;
+    start.system_proxy = false;
+    assert!(matches!(
+        compile(&db, &mut Ports(15000), &settings, &start, &route),
+        Err(Error::InvalidConfig)
+    ));
+}
+
+#[test]
 fn mixed_chain_links_in_display_order_and_authenticates_both_bridges() {
     let built = plan(&chain(), 4);
     assert_eq!(built.xray.len(), 1);

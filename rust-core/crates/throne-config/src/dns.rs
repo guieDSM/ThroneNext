@@ -60,12 +60,14 @@ pub fn validate_settings(s: &Settings) -> Result<()> {
     if !(1..=3650).contains(&s.retention_days)
         || !(1..=16).contains(&s.test_concurrency)
         || !(250..=60000).contains(&s.test_timeout_ms)
-        || !(s.refresh_minutes == 0 || (30..=43200).contains(&s.refresh_minutes))
+        || [s.refresh_minutes, s.route_refresh_minutes]
+            .iter()
+            .any(|n| *n != 0 && !(30..=43200).contains(n))
         || s.warp.is_some_and(|id| id < 0)
         || s.dns.cache_capacity > 1_048_576
         || s.bypass.len() > 128
         || s.dns.listen_port == Some(0)
-        || s.dns.listen_port == Some(s.mixed_port)
+        || (s.mixed_enabled && s.dns.listen_port == Some(s.mixed_port))
     {
         return Err(bad);
     }

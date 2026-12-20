@@ -448,6 +448,7 @@ pub struct MixedAuth {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Settings {
+    pub mixed_enabled: bool,
     /// 0 selects an ephemeral port at start.
     pub mixed_port: u16,
     pub mixed_auth: Option<MixedAuth>,
@@ -456,6 +457,7 @@ pub struct Settings {
     pub stats: bool,
     pub retention_days: u16,
     pub refresh_minutes: u32,
+    pub route_refresh_minutes: u32,
     pub test_timeout_ms: u32,
     pub test_concurrency: u8,
     pub test_url: String,
@@ -466,6 +468,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            mixed_enabled: true,
             mixed_port: 2080,
             mixed_auth: None,
             dns: Dns::default(),
@@ -473,6 +476,7 @@ impl Default for Settings {
             stats: true,
             retention_days: 90,
             refresh_minutes: 360,
+            route_refresh_minutes: 0,
             test_timeout_ms: 7000,
             test_concurrency: 8,
             test_url: "https://www.gstatic.com/generate_204".into(),

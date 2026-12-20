@@ -75,7 +75,7 @@ impl Prepared {
             aggregate,
         })
     }
-    pub fn port(&self) -> u16 {
+    pub fn port(&self) -> Option<u16> {
         self.plan.mixed_port
     }
     pub fn profiles(&self) -> &HashSet<Id> {
@@ -286,7 +286,7 @@ pub struct Running {
     _sessions: Vec<RunDir>,
     control: Control,
     controller: u16,
-    port: u16,
+    port: Option<u16>,
     profiles: HashSet<Id>,
     selector: Option<String>,
     selector_members: Vec<Id>,
@@ -296,7 +296,7 @@ impl Running {
     pub fn process_count(&self) -> usize {
         self.children.len()
     }
-    pub fn port(&self) -> u16 {
+    pub fn port(&self) -> Option<u16> {
         self.port
     }
     pub fn profiles(&self) -> &HashSet<Id> {

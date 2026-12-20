@@ -651,13 +651,18 @@ impl Store {
         )
     }
 
-    pub fn due_sources(&self, cutoff: i64) -> Result<Vec<(bool, Id)>> {
-        let mut q=self.db.prepare_cached("SELECT 0,id FROM groups WHERE subscribed AND NOT archived AND NOT skip_auto
-            AND (last_update<=?1 OR last_update>?2) UNION ALL SELECT 1,id FROM routes WHERE remote AND auto_update AND (last_update<=?1 OR last_update>?2)").db()?;
-        q.query_map([cutoff, now()], |r| Ok((r.get(0)?, r.get(1)?)))
-            .db()?
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .db()
+    pub fn due_sources(&self, at: i64, groups: u32, routes: u32) -> Result<Vec<(bool, Id)>> {
+        let cutoff =
+            |minutes: u32| (minutes > 0).then(|| at.saturating_sub(i64::from(minutes) * 60));
+        let mut q=self.db.prepare_cached("SELECT 0,id FROM groups WHERE ?1 IS NOT NULL AND subscribed AND NOT archived AND NOT skip_auto
+            AND (last_update<=?1 OR last_update>?3)
+            UNION ALL SELECT 1,id FROM routes WHERE ?2 IS NOT NULL AND remote AND auto_update AND (last_update<=?2 OR last_update>?3)").db()?;
+        q.query_map(params![cutoff(groups), cutoff(routes), at], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .db()?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .db()
     }
 }
 

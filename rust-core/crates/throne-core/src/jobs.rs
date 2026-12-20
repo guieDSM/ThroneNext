@@ -198,12 +198,21 @@ impl Jobs {
         });
         Ok(job)
     }
-    pub fn automatic(&mut self, db: &Store, minutes: u32, active_route: Option<Id>) -> Result<()> {
+    pub fn automatic(
+        &mut self,
+        db: &Store,
+        settings: &Settings,
+        active_route: Option<Id>,
+    ) -> Result<()> {
         self.attempts.retain(|_, v| v.elapsed() < RETRY);
-        if minutes == 0 {
+        if settings.refresh_minutes == 0 && settings.route_refresh_minutes == 0 {
             return Ok(());
         }
-        for (route, id) in db.due_sources(now() - i64::from(minutes) * 60)? {
+        for (route, id) in db.due_sources(
+            now(),
+            settings.refresh_minutes,
+            settings.route_refresh_minutes,
+        )? {
             if self.downloads.len() >= MAX_DOWNLOADS {
                 break;
             }

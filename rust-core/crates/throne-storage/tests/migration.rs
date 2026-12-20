@@ -172,6 +172,44 @@ fn archive_lists_without_decrypting_and_returns_utf8_chunks_on_request() {
 }
 
 #[test]
+fn independent_schedules_and_disabled_inbounds_survive_migration() {
+    let tmp = tempfile::tempdir().unwrap();
+    let input = tmp.path().join("throne.db");
+    fixture(&input, &tmp.path().join("stats.db"));
+    Connection::open(&input).unwrap().execute_batch("
+        UPDATE settings SET value='-360' WHERE key='sub_auto_update';
+        INSERT INTO settings VALUES ('route_auto_update','1440'), ('disable_mixed_inbound','true'),
+            ('random_inbound_port','true'),('vpn_ipv6','false'),('vpn_tun_ipv6_cidr','fdfe:dcba:9876::1/96'),
+            ('vpn_impl','gvisor'), ('vpn_strict_route','0'),('enable_tun_routing','1');
+    ").unwrap();
+    let db = Store::memory().unwrap();
+    db.migrate(&input, None).unwrap();
+    let s = db.settings().unwrap();
+    assert_eq!((s.refresh_minutes, s.route_refresh_minutes), (0, 1440));
+    assert!(!s.mixed_enabled);
+    assert_eq!(s.mixed_port, 0);
+    assert_eq!(s.tun.ipv6, None);
+    assert_eq!(s.tun.stack, Stack::Gvisor);
+    assert!(!s.tun.strict);
+    assert!(s.tun.bypass_direct);
+    let id = db
+        .save_route(
+            None,
+            &Route {
+                name: "Remote".into(),
+                remote_url: Some(Secret("https://example.com/route".into())),
+                auto_update: true,
+                ..Route::default()
+            },
+        )
+        .unwrap();
+    assert!(db.due_sources(100_000, 0, 0).unwrap().is_empty());
+    assert_eq!(db.due_sources(100_000, 0, 1440).unwrap(), [(true, id)]);
+    assert_eq!(db.due_sources(100_000, 360, 0).unwrap(), [(false, 0)]);
+    assert!(db.due_sources(100, 360, 1440).unwrap().is_empty());
+}
+
+#[test]
 fn authentication_must_migrate_as_a_unit() {
     let tmp = tempfile::tempdir().unwrap();
     let source = tmp.path().join("throne.db");

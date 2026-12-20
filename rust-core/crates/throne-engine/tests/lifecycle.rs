@@ -58,7 +58,7 @@ fn reservations_and_missing_executable() {
     assert!(Engines::new(Path::new("relative")).is_err());
     let e = Engines::new(dir.path()).unwrap();
     let prepared = plan(1, 0).unwrap();
-    let port = prepared.port();
+    let port = prepared.port().unwrap();
     assert!(matches!(plan(1, port), Err(Error::Conflict)));
     assert_eq!(
         e.check(&prepared, &AtomicBool::new(false)),
@@ -91,10 +91,10 @@ fn roundtrip_via_real_mixed_and_xray() {
         target.set_nonblocking(true).unwrap();
         let addr = target.local_addr().unwrap();
         let plan = plan(id, 0).unwrap();
-        let port = plan.port();
+        let port = plan.port().unwrap();
         engines.check(&plan, &cancel).unwrap();
         let mut running = engines.start(plan, &cancel).unwrap();
-        assert_eq!(running.port(), port);
+        assert_eq!(running.port(), Some(port));
         let mut client = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
         client
             .set_read_timeout(Some(Duration::from_secs(5)))

@@ -93,7 +93,7 @@ impl ProbePlan {
                 }
                 Target::ThroughProxy(p, url, auth) => {
                     let proxy = engines.start(*p, cancel)?;
-                    let port = proxy.port();
+                    let port = proxy.port().ok_or(Error::Internal)?;
                     interruptible(cancel, self.timeout, move |flag| {
                         throne_net::probe(
                             port,

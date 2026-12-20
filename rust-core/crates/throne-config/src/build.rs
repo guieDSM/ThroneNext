@@ -22,7 +22,7 @@ pub trait PortAllocator {
 pub struct Plan {
     pub sing: Value,
     pub xray: Vec<Value>,
-    pub mixed_port: u16,
+    pub mixed_port: Option<u16>,
     pub controller: u16,
     pub bearer: Secret,
     pub selector: Option<String>,
@@ -61,17 +61,26 @@ pub fn compile(
     if start.tun && route.auto_detect_interface == Some(false) {
         return Err(Error::InvalidConfig);
     }
-    let mixed_port = ports.reserve(s.mixed_port)?;
+    if !s.mixed_enabled && (start.system_proxy || (!start.tun && s.dns.listen_port.is_none())) {
+        return Err(Error::InvalidConfig);
+    }
+    let mixed_port = s
+        .mixed_enabled
+        .then(|| ports.reserve(s.mixed_port))
+        .transpose()?;
     let controller = ports.reserve(0)?;
     let bearer = ports.secret()?;
-    let mut inbounds = vec![
-        json!({"type":"mixed","tag":"mixed-in","listen":"127.0.0.1","listen_port":mixed_port}),
-    ];
-    if let Some(auth) = &s.mixed_auth {
-        if start.system_proxy {
-            return Err(Error::InvalidConfig);
+    let mut inbounds = Vec::new();
+    if let Some(port) = mixed_port {
+        let mut inbound =
+            json!({"type":"mixed","tag":"mixed-in","listen":"127.0.0.1","listen_port":port});
+        if let Some(auth) = &s.mixed_auth {
+            if start.system_proxy {
+                return Err(Error::InvalidConfig);
+            }
+            inbound["users"] = json!([auth]);
         }
-        inbounds[0]["users"] = json!([auth]);
+        inbounds.push(inbound);
     }
     if let Some(port) = s.dns.listen_port {
         ports.reserve(port)?;

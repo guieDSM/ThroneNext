@@ -164,36 +164,7 @@ impl Store {
                     Ok(())
                 })?;
             }
-            if input.has("settings"){
-                let mut s=Settings::default();
-                let mut unhandled=Map::new();
-                let mut size=0;
-                input.rows("SELECT key,value FROM settings ORDER BY key",None,4096,|row|{
-                    let k=string(&row,"key");
-                    let v=string(&row,"value");
-                    size+=k.len()+v.len();
-                    if size>MAX_DOCUMENT{return Err(Error::LimitExceeded);}
-                    let mut tmp=s.clone();
-                    if convert::setting(&mut tmp,k,v).is_ok() && throne_config::validate_settings(&tmp).is_ok(){
-                        s=tmp;report.settings+=1;
-                    }else{unhandled.insert(k.into(),json!(v));}
-                    Ok(())
-                })?;
-                if let Some(flag) = unhandled.remove("inbound_auth") {
-                    match flag.as_str() {
-                        Some("1" | "true") => {
-                            let mut credential=|name:&str|unhandled.remove(name)
-                                .and_then(|v|v.as_str().map(|s|Secret(s.to_string()))).ok_or(BAD);
-                            s.mixed_auth=Some(MixedAuth{username:credential("inbound_user")?,password:credential("inbound_pass")?});
-                            report.settings+=3;
-                        }
-                        Some("0" | "false")=>report.settings+=1,
-                        _=>return Err(BAD),
-                    }
-                }
-                self.put_settings(&s)?;
-                if !unhandled.is_empty(){self.archive("settings",0,&Value::Object(unhandled))?;}
-            }
+            self.migrate_settings(&input, &mut report)?;
             if input.has("entity_ids"){
                 input.rows("SELECT * FROM entity_ids",None,1,|row|{
                     for (table,column) in [("groups","group_last_id"),("profiles","profile_last_id"),("routes","route_profile_last_id"),("otp","otp_profile_last_id")]{
@@ -210,6 +181,37 @@ impl Store {
             self.db.execute("INSERT INTO meta VALUES('migration',?)",[self.vault.seal("migration",0,&report)?]).db()?;
             Ok(report)
         })
+    }
+
+    fn migrate_settings(&self, input: &Source, report: &mut Migration) -> Result<()> {
+        let mut values = Map::new();
+        if input.has("settings") {
+            let mut size = 0;
+            input.rows(
+                "SELECT key,value FROM settings ORDER BY key",
+                None,
+                4096,
+                |mut row| {
+                    let value = row["value"].take();
+                    let key = row["key"].as_str().ok_or(BAD)?;
+                    size += key.len() + value.as_str().ok_or(BAD)?.len();
+                    if size > MAX_DOCUMENT {
+                        return Err(Error::LimitExceeded);
+                    }
+                    if values.insert(key.into(), value).is_some() {
+                        return Err(BAD);
+                    }
+                    Ok(())
+                },
+            )?;
+        }
+        let count = values.len();
+        self.put_settings(&convert::settings(&mut values)?)?;
+        report.settings = (count - values.len()) as u32;
+        if !values.is_empty() {
+            self.archive("settings", 0, &Value::Object(values))?;
+        }
+        Ok(())
     }
 
     pub fn migration(&self) -> Result<Option<Migration>> {
