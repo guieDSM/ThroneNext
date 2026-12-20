@@ -37,6 +37,12 @@ pub enum Command {
     },
     Status {},
     Migration {},
+    Backups {},
+    Backup {},
+    Restore {
+        at: i64,
+        parts: Vec<BackupPart>,
+    },
     Settings {},
     SetSettings {
         settings: Box<Settings>,
@@ -181,6 +187,12 @@ pub enum Command {
         job_id: u64,
     },
     Selector {},
+    SelectorPlan {
+        profile_id: Id,
+    },
+    SelectorHistory {
+        profile_id: Id,
+    },
     Select {
         member: Id,
     },
@@ -196,6 +208,13 @@ pub enum Command {
     },
     OtpImport {
         data: Secret,
+    },
+    OtpImportBatch {
+        data: Secret,
+    },
+    OtpExportBatch {
+        ids: Vec<Id>,
+        format: OtpFormat,
     },
     OtpExport {
         id: Id,
@@ -251,9 +270,12 @@ pub enum Reply {
     },
     Ok,
     Id(Id),
+    Ids(Vec<Id>),
     Job(u64),
     Status(Runtime),
     Migration(Option<Migration>),
+    Backups(Vec<BackupInfo>),
+    Backup(BackupInfo),
     Settings(Box<Settings>),
     Groups(Vec<GroupInfo>),
     Group(Group),
@@ -271,6 +293,8 @@ pub enum Reply {
     History(Vec<Bucket>),
     Traffic(TrafficPage),
     Selection(Selection),
+    SelectorPlan(SelectorPlan),
+    SelectorHistory(Vec<SelectorUsage>),
     Keys(KeyPair),
     OtpList(Vec<OtpInfo>),
     Code(OtpCode),

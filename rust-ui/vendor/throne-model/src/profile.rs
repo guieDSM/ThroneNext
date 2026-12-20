@@ -153,6 +153,32 @@ pub struct Migration {
     pub settings: u32,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, PartialEq, Hash)]
+#[serde(rename_all = "snake_case")]
+pub enum BackupPart {
+    Profiles,
+    Routes,
+    Settings,
+    Traffic,
+    Otp,
+}
+impl BackupPart {
+    pub const ALL: [Self; 5] = [
+        Self::Profiles,
+        Self::Routes,
+        Self::Settings,
+        Self::Traffic,
+        Self::Otp,
+    ];
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct BackupInfo {
+    pub at: i64,
+    pub bytes: u64,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Otp {
@@ -197,6 +223,14 @@ pub enum OtpKind {
     Hotp,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OtpFormat {
+    Links,
+    Json,
+    Migration,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct OtpInfo {
@@ -220,34 +254,78 @@ pub struct KeyPair {
     pub public: String,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SelectorMode {
+    #[default]
+    Urltest,
+    Throne,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BalanceMode {
+    #[default]
+    Rotate,
+    Connection,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Selector {
+    pub mode: SelectorMode,
     pub gid: Id,
     pub name_filter: String,
     pub country_filter: String,
     pub exclude_unavailable: bool,
     pub pool_cap: usize,
     pub build_limit: usize,
+    pub result_validity_mins: u32,
     pub interval_sec: u32,
     pub tolerance_ms: u16,
     pub test_url: String,
     pub pinned_id: Option<Id>,
+    pub interrupt_on_switch: bool,
+    pub connectivity_url: String,
+    pub bench_interval_sec: u32,
+    pub watch_interval_sec: u32,
+    pub active_size: u16,
+    pub sampling: u16,
+    pub max_rtt_ms: u32,
+    pub expected: u16,
+    pub dial_retries: u8,
+    pub balance: bool,
+    pub balance_mode: BalanceMode,
+    pub balance_interval_sec: u32,
 }
 
 impl Default for Selector {
     fn default() -> Self {
         Self {
+            mode: SelectorMode::Urltest,
             gid: 0,
             name_filter: String::new(),
             country_filter: String::new(),
             exclude_unavailable: true,
             pool_cap: 1000,
             build_limit: 300,
+            result_validity_mins: 1440,
             interval_sec: 300,
             tolerance_ms: 300,
-            test_url: "https://www.gstatic.com/generate_204".into(),
+            test_url: String::new(),
             pinned_id: None,
+            interrupt_on_switch: true,
+            connectivity_url: String::new(),
+            bench_interval_sec: 600,
+            watch_interval_sec: 15,
+            active_size: 8,
+            sampling: 10,
+            max_rtt_ms: 0,
+            expected: 3,
+            dial_retries: 2,
+            balance: false,
+            balance_mode: BalanceMode::Rotate,
+            balance_interval_sec: 30,
         }
     }
 }

@@ -143,6 +143,10 @@ pub fn encode64(data: &[u8]) -> String {
     general_purpose::URL_SAFE_NO_PAD.encode(data)
 }
 
+pub fn standard64(data: &[u8]) -> String {
+    general_purpose::STANDARD.encode(data)
+}
+
 struct Seed<'a> {
     remaining: &'a mut usize,
     depth: usize,

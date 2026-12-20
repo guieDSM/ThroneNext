@@ -666,6 +666,9 @@ impl Peer {
                 selected: "Helsinki".into(),
                 members: vec!["Helsinki".into(), "Riga".into()],
                 history: vec![31, 28, 26],
+                active_id: Some(1),
+                pinned_id: None,
+                measurements: vec![],
             }),
             _ => return Err(Error::Unsupported),
         })
