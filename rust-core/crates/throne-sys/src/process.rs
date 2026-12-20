@@ -14,7 +14,11 @@ pub fn usage() -> Option<Usage> {
 pub struct ProcessGroup(os::Job);
 impl ProcessGroup {
     pub fn new() -> Result<Self> {
-        Ok(Self(os::Job::new()?))
+        Ok(Self(os::Job::new(false)?))
+    }
+    /// Windows limits checker commit size separately from live sessions.
+    pub fn validation() -> Result<Self> {
+        Ok(Self(os::Job::new(true)?))
     }
     pub fn attach(&self, child: &Child) -> Result<()> {
         self.0.attach(child)

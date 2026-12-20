@@ -33,6 +33,7 @@ pub fn asset_name(name: &str) -> Result<()> {
     let stem = name.strip_suffix(".srs").ok_or(Error::InvalidRoute)?;
     if !token(stem)
         || stem.contains('.')
+        || (stem.to_ascii_lowercase().starts_with("managed-") && RuleSet::digest(name).is_none())
         || matches!(
             stem.to_ascii_uppercase().as_str(),
             "CON" | "PRN" | "AUX" | "NUL" | "CLOCK$"

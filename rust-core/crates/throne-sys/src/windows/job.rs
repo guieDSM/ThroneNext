@@ -5,9 +5,13 @@ use windows_sys::Win32::System::{JobObjects::*, ProcessStatus::*};
 
 pub(crate) struct Job(OwnedHandle);
 impl Job {
-    pub(crate) fn new() -> Result<Self> {
+    pub(crate) fn new(validation: bool) -> Result<Self> {
         let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
         limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if validation {
+            limits.BasicLimitInformation.LimitFlags |= JOB_OBJECT_LIMIT_PROCESS_MEMORY;
+            limits.ProcessMemoryLimit = 512 * 1024 * 1024;
+        }
         // SAFETY: The new anonymous, non-inheritable handle has one owner and
         // the limits buffer matches the supplied information class.
         unsafe {

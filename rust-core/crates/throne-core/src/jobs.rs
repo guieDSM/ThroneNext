@@ -23,6 +23,12 @@ struct Fetch {
     cancel: Flag,
     worker: JoinHandle<Result<Fetched>>,
 }
+
+struct Install {
+    id: u64,
+    cancel: Flag,
+    worker: JoinHandle<Result<throne_engine::PendingRuleSet>>,
+}
 enum Fetched {
     Servers(Vec<Profile>, Quota),
     Route(Box<Route>),
@@ -52,6 +58,7 @@ struct Sweep {
 pub(crate) struct Jobs {
     next: u64,
     downloads: Vec<Fetch>,
+    install: Option<Install>,
     tests: Option<Batch>,
     sweep: Option<Sweep>,
     attempts: HashMap<SourceKey, Instant>,
@@ -76,7 +83,42 @@ impl Jobs {
         Ok(self.next)
     }
     pub fn busy(&self) -> bool {
-        self.tests.is_some() || !self.downloads.is_empty() || self.sweep.is_some()
+        self.tests.is_some() || self.download_count() != 0 || self.sweep.is_some()
+    }
+
+    fn download_count(&self) -> usize {
+        self.downloads.len() + usize::from(self.install.is_some())
+    }
+
+    pub fn install(
+        &mut self,
+        engines: &Engines,
+        source: RuleSetSource,
+        digest: String,
+    ) -> Result<u64> {
+        RuleSet::managed_file(&digest)?;
+        if self.install.is_some() || self.download_count() >= MAX_DOWNLOADS {
+            return Err(Error::Busy);
+        }
+        match &source {
+            RuleSetSource::Https(url) => {
+                remote_url(&url.0)?;
+            }
+            RuleSetSource::Base64(data) if data.0.is_empty() || data.0.len() > MAX_DOCUMENT => {
+                return Err(Error::LimitExceeded);
+            }
+            RuleSetSource::Base64(_) => (),
+        }
+        let id = self.id()?;
+        let engines = engines.clone();
+        let cancel = Flag::default();
+        let flag = cancel.clone();
+        let worker = Builder::new()
+            .name("rule-set".into())
+            .spawn(move || engines.stage_rule_set(source, digest, &flag))
+            .map_err(|_| Error::Unavailable)?;
+        self.install = Some(Install { id, cancel, worker });
+        Ok(id)
     }
 
     pub fn protect_tests(&self, protected: &mut HashSet<Id>) {
@@ -105,6 +147,12 @@ impl Jobs {
             .iter()
             .find(|f| f.id == id)
             .map(|f| &f.cancel)
+            .or_else(|| {
+                self.install
+                    .as_ref()
+                    .filter(|f| f.id == id)
+                    .map(|f| &f.cancel)
+            })
             .or_else(|| {
                 self.sweep
                     .as_ref()
@@ -161,7 +209,7 @@ impl Jobs {
         Ok(id)
     }
     pub fn refresh(&mut self, db: &Store, route: bool, id: Id) -> Result<u64> {
-        if self.downloads.len() >= MAX_DOWNLOADS {
+        if self.download_count() >= MAX_DOWNLOADS {
             return Err(Error::Busy);
         }
         self.available(route, id)?;
@@ -213,7 +261,7 @@ impl Jobs {
             settings.refresh_minutes,
             settings.route_refresh_minutes,
         )? {
-            if self.downloads.len() >= MAX_DOWNLOADS {
+            if self.download_count() >= MAX_DOWNLOADS {
                 break;
             }
             if (route && active_route == Some(id))
@@ -274,6 +322,28 @@ impl Jobs {
         active_route: Option<Id>,
     ) -> Vec<Event> {
         let mut events = Vec::new();
+        if self
+            .install
+            .as_ref()
+            .is_some_and(|i| i.worker.is_finished())
+            && let Some(job) = self.install.take()
+        {
+            let staged = job.worker.join().unwrap_or(Err(Error::Internal));
+            let error = if job.cancel.load(Ordering::Acquire) {
+                Some(Error::Cancelled)
+            } else {
+                staged.and_then(|file| file.publish()).err()
+            };
+            if error.is_none() {
+                events.push(Event::Catalog);
+            }
+            events.push(log(Log::RuleSet, error));
+            events.push(Event::Finished {
+                job_id: job.id,
+                error,
+                changes: None,
+            });
+        }
         if self.sweep.as_ref().is_some_and(|s| s.worker.is_finished())
             && let Some(s) = self.sweep.take()
         {
@@ -367,6 +437,9 @@ impl Jobs {
     }
 
     pub fn shutdown(&mut self) {
+        if let Some(job) = self.install.take() {
+            job.cancel.store(true, Ordering::Release);
+        }
         self.stop_recheck();
         self.sweep = None;
         for f in &self.downloads {

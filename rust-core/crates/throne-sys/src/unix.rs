@@ -90,7 +90,7 @@ pub fn default_interface() -> Option<u32> {
 
 pub(crate) struct Job;
 impl Job {
-    pub(crate) fn new() -> Result<Self> {
+    pub(crate) fn new(_validation: bool) -> Result<Self> {
         Ok(Self)
     }
     pub(crate) fn attach(&self, child: &Child) -> Result<()> {

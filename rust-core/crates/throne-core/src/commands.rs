@@ -275,6 +275,31 @@ impl Service {
             }
 
             C::Routes {} => Ok(Reply::Routes(self.db.routes()?)),
+            C::RuleSets {} => Ok(Reply::RuleSets(self.engines.rule_sets()?)),
+            C::InstallRuleSet { source, sha256 } => Ok(Reply::Job(self.jobs.install(
+                &self.engines,
+                source,
+                sha256,
+            )?)),
+            C::RemoveRuleSet { sha256 } => {
+                if self.active.is_some() || self.jobs.busy() {
+                    return Err(Error::Busy);
+                }
+                let file = RuleSet::managed_file(&sha256)?;
+                for route in self.db.routes()? {
+                    if self
+                        .db
+                        .get_route(route.id)?
+                        .rule_set
+                        .iter()
+                        .any(|a| a.file == file)
+                    {
+                        return Err(Error::Conflict);
+                    }
+                }
+                self.engines.remove_rule_set(&sha256)?;
+                self.changed(Reply::Ok)
+            }
             C::GetRoute { id } => Ok(Reply::Route(Box::new(self.db.get_route(id)?))),
             C::SaveRoute { id, route } => {
                 if let Some(id) = id {

@@ -105,6 +105,19 @@ impl Ui {
     fn ok(&mut self, cmd: C) -> Reply {
         self.call(cmd).unwrap()
     }
+    fn job(&mut self, cmd: C) -> Result<()> {
+        let Reply::Job(id) = self.call(cmd)? else {
+            panic!("job expected")
+        };
+        loop {
+            assert!(self.next().is_none());
+            if let Some(Event::Finished { job_id, error, .. }) = self.events.last()
+                && *job_id == id
+            {
+                return error.map_or(Ok(()), Err);
+            }
+        }
+    }
     fn hello(&mut self) {
         assert!(matches!(
             self.ok(C::Hello {}),
@@ -134,6 +147,110 @@ impl Drop for Ui {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
+}
+
+#[test]
+#[ignore = "requires THRONE_TEST_ENGINES with sing-box"]
+fn install_check_tamper_and_remove_rule_set() {
+    use sha2::{Digest, Sha256};
+    let tmp = tempfile::tempdir().unwrap();
+    let raw = tmp.path().join("input.json");
+    let compiled = tmp.path().join("compiled.srs");
+    std::fs::write(
+        &raw,
+        br#"{"version":2,"rules":[{"domain_suffix":["example.org"]}]}"#,
+    )
+    .unwrap();
+    let path = std::path::PathBuf::from(std::env::var_os("THRONE_TEST_ENGINES").unwrap())
+        .join(format!("sing-box{}", std::env::consts::EXE_SUFFIX));
+    assert!(path.is_absolute());
+    assert!(
+        Program::new(path)
+            .args(["rule-set", "compile", "-o"])
+            .arg(&compiled)
+            .arg(raw)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let bytes = std::fs::read(compiled).unwrap();
+    let digest = format!("{:x}", Sha256::digest(&bytes));
+    let file = RuleSet::managed_file(&digest).unwrap();
+    let mut ui = Ui::launch(tmp.path(), true);
+    ui.hello();
+    let install = |sha256| C::InstallRuleSet {
+        source: RuleSetSource::Base64(Secret(standard64(&bytes))),
+        sha256,
+    };
+    assert!(matches!(
+        ui.call(install("../x".into())),
+        Err(Error::InvalidInput)
+    ));
+    assert_eq!(ui.job(install("0".repeat(64))), Err(Error::InvalidConfig));
+    ui.job(install(digest.clone())).unwrap();
+    assert_eq!(ui.job(install(digest.clone())), Err(Error::Conflict));
+    let Reply::RuleSets(sets) = ui.ok(C::RuleSets {}) else {
+        panic!()
+    };
+    assert!(
+        sets.iter()
+            .any(|s| s.managed && s.file == file && s.bytes == bytes.len() as u64)
+    );
+    let route = Route {
+        name: "fixture".into(),
+        rule_set: vec![RuleSet {
+            tag: "block".into(),
+            file: file.clone(),
+        }],
+        rules: vec![Rule {
+            rule_set: vec!["block".into()],
+            action: Action::Reject,
+            ..Rule::default()
+        }],
+        ..Route::default()
+    };
+    let Reply::Id(rid) = ui.ok(C::SaveRoute {
+        id: None,
+        route: Box::new(route),
+    }) else {
+        panic!()
+    };
+    let Reply::Groups(groups) = ui.ok(C::Groups {}) else {
+        panic!()
+    };
+    let profile = throne_config::from_value(serde_json::json!({"type":"direct"})).unwrap();
+    let Reply::Id(id) = ui.ok(C::SaveProfile {
+        group_id: groups[0].id,
+        id: None,
+        profile,
+    }) else {
+        panic!()
+    };
+    ui.ok(C::SetSettings {
+        settings: Box::new(Settings {
+            mixed_port: 0,
+            ..Settings::default()
+        }),
+    });
+    let validate = || C::Validate {
+        start: Start {
+            profile_id: id,
+            route_id: Some(rid),
+            ..Start::default()
+        },
+    };
+    assert!(matches!(ui.ok(validate()), Reply::Ok));
+    let remove = || C::RemoveRuleSet {
+        sha256: digest.clone(),
+    };
+    assert!(matches!(ui.call(remove()), Err(Error::Conflict)));
+    let deployed = tmp.path().join("core-v1").join("rules").join(&file);
+    std::fs::write(&deployed, b"bad").unwrap();
+    assert!(matches!(ui.call(validate()), Err(Error::InvalidConfig)));
+    ui.ok(C::DeleteRoute { id: rid });
+    ui.ok(remove());
+    assert!(!deployed.exists());
+    ui.exit();
 }
 
 #[test]

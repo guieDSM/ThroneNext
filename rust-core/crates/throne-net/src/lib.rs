@@ -5,7 +5,7 @@ pub mod capture;
 mod diagnostics;
 mod subscription;
 pub use diagnostics::{Control, probe, tcp_latency};
-pub use subscription::{Downloaded, download, quota};
+pub use subscription::{Downloaded, download, download_asset, quota};
 
 use std::time::Duration;
 use throne_model::{Error, Result, public_ip};

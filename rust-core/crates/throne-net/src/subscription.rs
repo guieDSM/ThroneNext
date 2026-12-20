@@ -47,7 +47,11 @@ fn redirect(current: &Url, location: &str) -> Result<Url> {
     remote_url(next.as_str())
 }
 
-pub fn download(source: &Secret, hwid: Option<&Secret>, cancel: &AtomicBool) -> Result<Downloaded> {
+fn fetch(
+    source: &Secret,
+    hwid: Option<&Secret>,
+    cancel: &AtomicBool,
+) -> Result<ureq::http::Response<ureq::Body>> {
     let mut url = remote_url(&source.0)?;
     if let Some(value) = hwid
         && !text(&value.0, 128)?.is_ascii()
@@ -81,36 +85,51 @@ pub fn download(source: &Secret, hwid: Option<&Secret>, cancel: &AtomicBool) -> 
         if response.status().as_u16() != 200 {
             return Err(Error::Network);
         }
-        if header("x-hwid-limit").is_some_and(|s| matches!(s, "1" | "true"))
-            || header("x-hwid-not-supported").is_some_and(|s| matches!(s, "1" | "true"))
-        {
-            return Err(Error::InvalidSubscription);
-        }
-        let usage = header("subscription-userinfo")
-            .map(quota)
-            .transpose()?
-            .unwrap_or_default();
-        let title = header("profile-title").and_then(|raw| {
-            let plain = if let Some(v) = raw.strip_prefix("base64:") {
-                String::from_utf8(decode64(v).ok()?).ok()?
-            } else {
-                raw.into()
-            };
-            text(&plain, 256).ok()?;
-            Some(plain)
-        });
-        let data = String::from_utf8(body(response, MAX_DOCUMENT)?)
-            .map_err(|_| Error::InvalidSubscription)?;
-        if cancel.load(Ordering::Relaxed) {
-            return Err(Error::Cancelled);
-        }
-        return Ok(Downloaded {
-            data: Secret(data),
-            quota: usage,
-            title,
-        });
+        return Ok(response);
     }
     Err(Error::LimitExceeded)
+}
+
+pub fn download_asset(source: &Secret, cancel: &AtomicBool) -> Result<Vec<u8>> {
+    let response = fetch(source, None, cancel)?;
+    let data = body(response, MAX_ASSET)?;
+    if cancel.load(Ordering::Acquire) {
+        return Err(Error::Cancelled);
+    }
+    Ok(data)
+}
+
+pub fn download(source: &Secret, hwid: Option<&Secret>, cancel: &AtomicBool) -> Result<Downloaded> {
+    let response = fetch(source, hwid, cancel)?;
+    let header = |key: &str| response.headers().get(key).and_then(|h| h.to_str().ok());
+    if header("x-hwid-limit").is_some_and(|s| matches!(s, "1" | "true"))
+        || header("x-hwid-not-supported").is_some_and(|s| matches!(s, "1" | "true"))
+    {
+        return Err(Error::InvalidSubscription);
+    }
+    let usage = header("subscription-userinfo")
+        .map(quota)
+        .transpose()?
+        .unwrap_or_default();
+    let title = header("profile-title").and_then(|raw| {
+        let plain = if let Some(v) = raw.strip_prefix("base64:") {
+            String::from_utf8(decode64(v).ok()?).ok()?
+        } else {
+            raw.into()
+        };
+        text(&plain, 256).ok()?;
+        Some(plain)
+    });
+    let data =
+        String::from_utf8(body(response, MAX_DOCUMENT)?).map_err(|_| Error::InvalidSubscription)?;
+    if cancel.load(Ordering::Relaxed) {
+        return Err(Error::Cancelled);
+    }
+    Ok(Downloaded {
+        data: Secret(data),
+        quota: usage,
+        title,
+    })
 }
 
 #[cfg(test)]

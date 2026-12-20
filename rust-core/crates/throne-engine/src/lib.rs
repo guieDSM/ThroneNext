@@ -1,6 +1,7 @@
 //! Child process lifecycle, probes and telemetry.
 #![forbid(unsafe_code)]
 
+mod assets;
 mod child;
 mod probe;
 mod telemetry;
@@ -20,6 +21,7 @@ use throne_net::Control;
 use throne_sys::{ProcessGroup, RunDir, StateDir, checked_file, owns_listener};
 use zeroize::Zeroizing;
 
+pub use assets::PendingRuleSet;
 pub use probe::{ProbePlan, prepare_probe};
 
 #[derive(Default)]
@@ -46,7 +48,6 @@ impl PortAllocator for Reservations {
 pub struct Prepared {
     plan: Plan,
     reservations: Reservations,
-    assets: Vec<String>,
     needs_privileges: bool,
     aggregate: Option<Id>,
 }
@@ -59,7 +60,6 @@ impl Prepared {
     ) -> Result<Self> {
         let mut reservations = Reservations::default();
         let plan = throne_config::compile(catalog, &mut reservations, settings, start, route)?;
-        let assets = route.rule_set.iter().map(|r| r.file.clone()).collect();
         // Aggregate counters include connections that start and finish between
         // snapshots. Only attribute them when all bytes belong to one profile.
         let aggregate = (route.default_outbound == Target::PROXY
@@ -70,7 +70,6 @@ impl Prepared {
         Ok(Self {
             plan,
             reservations,
-            assets,
             needs_privileges: start.tun || start.system_dns,
             aggregate,
         })
@@ -152,20 +151,15 @@ impl Engines {
         if !p.plan.xray.is_empty() {
             self.executable(Kind::Xray)?;
         }
-        for asset in &p.assets {
-            let file = self.root.join("rules").join(asset);
-            checked_file(&file)?;
-            let size = file.metadata().map_err(|_| Error::Io)?.len();
-            if size == 0 || size > 64 * 1024 * 1024 {
-                return Err(Error::LimitExceeded);
-            }
-        }
         Ok(())
     }
 
     pub fn check(&self, p: &Prepared, cancel: &AtomicBool) -> Result<()> {
         self.preflight(p)?;
         let mut sing = std::borrow::Cow::Borrowed(&p.plan.sing);
+        if sing["route"].get("rule_set").is_some() {
+            self.resolve_assets(sing.to_mut(), cancel)?;
+        }
         let _sessions = if sing["endpoints"]
             .as_array()
             .is_some_and(|a| a.iter().any(|v| v["type"] == "tailscale"))
@@ -175,7 +169,7 @@ impl Engines {
             Vec::new()
         };
         let deadline = Instant::now() + Duration::from_secs(15);
-        let job = ProcessGroup::new()?;
+        let job = ProcessGroup::validation()?;
         for (kind, json) in p
             .plan
             .xray
@@ -195,6 +189,7 @@ impl Engines {
             return Err(Error::PermissionDenied);
         }
         self.preflight(&p)?;
+        self.resolve_assets(&mut p.plan.sing, cancel)?;
         let sessions = self.isolate(&mut p.plan.sing)?;
         let deadline = Instant::now() + Duration::from_secs(15);
         let job = ProcessGroup::new()?;

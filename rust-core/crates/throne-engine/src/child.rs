@@ -39,6 +39,9 @@ impl ChildProcess {
     pub(crate) fn spawn(exe: &Path, kind: Kind, check: bool, job: &ProcessGroup) -> Result<Self> {
         let mut cmd = Command::new(exe);
         configure_command(&mut cmd);
+        if check {
+            cmd.env("GOMEMLIMIT", "384MiB");
+        }
         cmd.args(kind.args(check))
             .current_dir(exe.parent().ok_or(Error::EngineMissing)?)
             .stdin(Stdio::piped())

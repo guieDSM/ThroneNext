@@ -275,6 +275,21 @@ impl StateDir {
     pub fn base(&self) -> &Path {
         &self.0.base
     }
+    /// A separate private directory, never shared with the packaged engines.
+    pub fn rule_store(&self) -> Result<PathBuf> {
+        check_dir(&self.0.root)?;
+        os::check_private(&self.0.root, true)?;
+        let dir = self.0.root.join("rules");
+        if dir.to_str().ok_or(DENY)?.contains('$') {
+            return Err(DENY);
+        }
+        if !dir.try_exists().map_err(|_| DENY)? {
+            os::create_private(&dir)?;
+        }
+        check_dir(&dir)?;
+        os::check_private(&dir, true)?;
+        Ok(dir)
+    }
     pub fn session(&self) -> Result<RunDir> {
         check_dir(&self.0.root)?;
         os::check_private(&self.0.root, true)?;
