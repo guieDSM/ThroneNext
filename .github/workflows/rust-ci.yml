@@ -64,21 +64,25 @@ jobs:
       - name: Build release
         run: cargo build --release --locked --workspace
 
-      - name: Upload Windows throne-core binary
+      - name: Upload Windows throne-core and throne-mcp binaries
         if: runner.os == 'Windows'
         uses: actions/upload-artifact@v4
         with:
           name: throne-core-windows-x64
-          path: rust-core/target/release/throne-core.exe
+          path: |
+            rust-core/target/release/throne-core.exe
+            rust-core/target/release/throne-mcp.exe
           if-no-files-found: error
           retention-days: 1
 
-      - name: Upload Linux throne-core binary
+      - name: Upload Linux throne-core and throne-mcp binaries
         if: runner.os == 'Linux'
         uses: actions/upload-artifact@v4
         with:
           name: throne-core-linux-x64
-          path: rust-core/target/release/throne-core
+          path: |
+            rust-core/target/release/throne-core
+            rust-core/target/release/throne-mcp
           if-no-files-found: error
           retention-days: 1
 
@@ -135,34 +139,36 @@ jobs:
       - name: Build release
         run: cargo build --release --locked
 
-      - name: Download Windows throne-core binary
+      - name: Download Windows throne-core and throne-mcp binaries
         if: runner.os == 'Windows'
         uses: actions/download-artifact@v4
         with:
           name: throne-core-windows-x64
           path: ${{ runner.temp }}/throne-core-bin
 
-      - name: Download Linux throne-core binary
+      - name: Download Linux throne-core and throne-mcp binaries
         if: runner.os == 'Linux'
         uses: actions/download-artifact@v4
         with:
           name: throne-core-linux-x64
           path: ${{ runner.temp }}/throne-core-bin
 
-      - name: Run live_core and e2e_flows integration tests against built Linux throne-core
+      - name: Run live_core and e2e_flows integration tests against built Linux throne-core and throne-mcp
         if: runner.os == 'Linux'
         env:
           THRONE_TEST_CORE: ${{ runner.temp }}/throne-core-bin/throne-core
+          THRONE_TEST_MCP: ${{ runner.temp }}/throne-core-bin/throne-mcp
         run: |
-          chmod +x "$THRONE_TEST_CORE"
+          chmod +x "$THRONE_TEST_CORE" "$THRONE_TEST_MCP"
           cargo test --locked --test live_core -- --ignored --nocapture
           cargo test --locked --test e2e_flows -- --ignored --nocapture
 
-      - name: Run live_core and e2e_flows integration tests against built throne-core.exe
+      - name: Run live_core and e2e_flows integration tests against built throne-core.exe and throne-mcp.exe
         if: runner.os == 'Windows'
         shell: pwsh
         env:
           THRONE_TEST_CORE: ${{ runner.temp }}\throne-core-bin\throne-core.exe
+          THRONE_TEST_MCP: ${{ runner.temp }}\throne-core-bin\throne-mcp.exe
         run: |
           cargo test --locked --test live_core -- --ignored --nocapture
           cargo test --locked --test e2e_flows -- --ignored --nocapture
@@ -178,6 +184,7 @@ jobs:
             & ./packaging/rust-windows/build-portable.ps1 `
               -UiExe rust-ui/target/release/throne-ui.exe `
               -CoreExe (Join-Path $env:RUNNER_TEMP 'throne-core-bin\throne-core.exe') `
+              -McpExe (Join-Path $env:RUNNER_TEMP 'throne-core-bin\throne-mcp.exe') `
               -OutputDir $out `
               -AllowMissingEngines | Out-Null
             if (-not (Get-ChildItem -LiteralPath $out -Filter '*.zip')) { throw 'Portable zip missing' }

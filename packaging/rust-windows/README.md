@@ -10,7 +10,7 @@
   - установка **per-user по умолчанию без прав администратора** с диалогом выбора per-machine;
   - ярлыки в меню Пуск и (опционально) на рабочем столе с явными `--core` и `--engine-dir`;
   - опциональный автозапуск (ветка `HKA\Software\Microsoft\Windows\CurrentVersion\Run`);
-  - корректная остановка `throne-ui.exe`, `throne-core.exe`, `sing-box.exe`, `xray.exe` при обновлении и удалении;
+  - корректная остановка `throne-ui.exe`, `throne-core.exe`, `throne-mcp.exe`, `sing-box.exe`, `xray.exe` (строго внутри `{app}`) при обновлении и удалении;
   - чистое удаление с вопросом (по умолчанию «Нет»), удалять ли данные пользователя в `%LOCALAPPDATA%\<uiDataDirName>` и `%LOCALAPPDATA%\<coreDataDirName>`;
   - локализация RU/EN.
 - [build-installer.ps1](build-installer.ps1) — автоматически ищет `ISCC.exe` (в `PATH`, `Program Files (x86)`, `Program Files`, `%LOCALAPPDATA%\Programs`), переиспользует проверенную сборку `build-portable.ps1`, компилирует `installer.iss` и пишет `.sha256`.
@@ -18,7 +18,7 @@
 ## Требования
 
 1. Windows x64 и PowerShell 5.1+.
-2. Rust 1.91+ GNU/MSVC для сборки `throne-ui.exe` и `throne-core.exe` в `--release`.
+2. Rust 1.91+ GNU/MSVC для сборки `throne-ui.exe`, `throne-core.exe` и `throne-mcp.exe` в `--release`.
 3. Внешние CLI-движки (`sing-box.exe`, `xray.exe`, при наличии `libcronet.dll` и `cronet-LICENSE`), собранные через `rust-core/scripts/build-engines.ps1`.
 4. Для `.exe`-установщика — **Inno Setup 6** (`winget install JRSoftware.InnoSetup` или `https://jrsoftware.org/isdl.php`).
 
@@ -29,8 +29,8 @@
 ```powershell
 # UI
 cargo build --manifest-path rust-ui\Cargo.toml --release --locked
-# Core
-cargo build --manifest-path rust-core\Cargo.toml --bin throne-core --release --locked
+# Core + MCP
+cargo build --manifest-path rust-core\Cargo.toml --bin throne-core --bin throne-mcp --release --locked
 # Движки (опционально для тестового архива)
 .\rust-core\scripts\build-engines.ps1
 ```
@@ -41,6 +41,7 @@ cargo build --manifest-path rust-core\Cargo.toml --bin throne-core --release --l
 .\packaging\rust-windows\build-portable.ps1 `
   -UiExe .\rust-ui\target\release\throne-ui.exe `
   -CoreExe .\rust-core\target\release\throne-core.exe `
+  -McpExe .\rust-core\target\release\throne-mcp.exe `
   -EnginesDir .\rust-core\target\engines `
   -OutputDir $env:TEMP\dist
 ```
@@ -53,6 +54,7 @@ cargo build --manifest-path rust-core\Cargo.toml --bin throne-core --release --l
 .\packaging\rust-windows\build-installer.ps1 `
   -UiExe .\rust-ui\target\release\throne-ui.exe `
   -CoreExe .\rust-core\target\release\throne-core.exe `
+  -McpExe .\rust-core\target\release\throne-mcp.exe `
   -EnginesDir .\rust-core\target\engines `
   -OutputDir $env:TEMP\dist
 ```
@@ -64,7 +66,7 @@ cargo build --manifest-path rust-core\Cargo.toml --bin throne-core --release --l
 1. Обновить все поля в [package-config.json](package-config.json):
    - `productName`, `displayName`, `publisher`, `homepageUrl`, `installDirName`, `archivePrefix`, `autoStartValueName`, `installerMutex`.
    - Сгенерировать новый GUID для `innoAppId` (сохранив двойную открывающую `{{` для препроцессора Inno Setup!).
-   - Обновить `uiExe`, `coreExe`, `uiDataDirName`, `coreDataDirName` синхронно с кодом Rust.
+   - Обновить `uiExe`, `coreExe`, `mcpBinary`, `uiDataDirName`, `coreDataDirName` синхронно с кодом Rust.
    - Указать путь к `.ico` в `iconFile` (относительно корня репозитория или абсолютный).
 2. Проверить `LICENSE` в корне репозитория.
 

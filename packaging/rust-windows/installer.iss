@@ -47,6 +47,9 @@
 #ifndef CoreExe
   #define CoreExe "throne-core.exe"
 #endif
+#ifndef McpExe
+  #define McpExe "throne-mcp.exe"
+#endif
 #ifndef EnginesDir
   #define EnginesDir "engines"
 #endif
@@ -87,7 +90,7 @@ DisableProgramGroupPage=auto
 UninstallDisplayIcon={app}\{#UiExe}
 UninstallDisplayName={#DisplayName}
 CloseApplications=force
-CloseApplicationsFilter={#UiExe},{#CoreExe}
+CloseApplicationsFilter={#UiExe},{#CoreExe},{#McpExe}
 RestartApplications=no
 VersionInfoVersion={#VersionInfo}
 VersionInfoCompany={#Publisher}
@@ -171,10 +174,11 @@ begin
   end;
   EscDir := EscapePsSingleQuoted(AppDir + '\');
   PowerShell := ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe');
-  { Stop ONLY executables residing inside this installation directory; never kill unrelated sing-box/xray instances. }
+  { Stop ONLY executables residing inside this installation directory ({#UiExe}, {#CoreExe}, {#McpExe}, engines); never kill unrelated instances. }
   Script :=
     '$prefix = ''' + EscDir + '''; ' +
     '$self = $PID; ' +
+    '$mcpName = ''' + EscapePsSingleQuoted('{#McpExe}') + '''; ' +
     'function Get-AppProcs { ' +
       '@(Get-CimInstance Win32_Process | Where-Object { ' +
         '$_.ProcessId -ne $self -and $_.ExecutablePath -and ' +
@@ -186,6 +190,8 @@ begin
     'foreach ($p in $procs) { ' +
       'if ($p.Name -ieq ''' + EscapePsSingleQuoted('{#UiExe}') + ''') { ' +
         'try { $gp = Get-Process -Id $p.ProcessId -ErrorAction Stop; $null = $gp.CloseMainWindow() } catch {} ' +
+      '} elseif ($p.Name -ieq $mcpName) { ' +
+        'try { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue } catch {} ' +
       '} ' +
     '}; ' +
     'Start-Sleep -Milliseconds 1200; ' +

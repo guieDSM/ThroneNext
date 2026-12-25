@@ -15,6 +15,7 @@
   "coreDataDirName": "ThroneNext",
   "uiExe": "throne-ui.exe",
   "coreExe": "throne-core.exe",
+  "mcpBinary": "throne-mcp.exe",
   "enginesDir": "engines",
   "requiredEngineFiles": [
     "sing-box.exe",

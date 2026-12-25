@@ -4,11 +4,11 @@
 
 ## Скрипты
 
-- [audit-brand-refs.ps1](audit-brand-refs.ps1) — сканирует `rust-core/`, `rust-ui/`, `docs/` и `packaging/rust-windows/` и классифицирует каждое упоминание `throne`/`ThroneNext`/`nekoray`/`nekobox`/`neko` на три категории:
+- [audit-brand-refs.ps1](audit-brand-refs.ps1) — сканирует `rust-core/`, `rust-ui/`, `docs/`, `packaging/rust-windows/` и `.github/workflows/rust-ci.yml` и классифицирует каждое упоминание `throne`/`ThroneNext`/`nekoray`/`nekobox`/`neko` на три категории:
   1. `must-rename` — крейты, бинарники, заголовки окон, пути `%LOCALAPPDATA%`, пакет, иконка;
   2. `keep-legacy-migration` — односторонний импорт старых баз/профилей, AAD хранилища `throne/1/...`, схемы `throne://...`, совместимость `SelectorMode::Throne` и заголовок `X-Throne-Capture`;
   3. `docs-reference` — документация (`docs/`, `*.md`).
-- [extract-standalone.ps1](extract-standalone.ps1) — безопасно копирует чистые директории в новый каталог и выполняет переименование. По умолчанию работает в режиме `-DryRun` (ничего не записывает). Для реального извлечения требуется `-Apply`.
+- [extract-standalone.ps1](extract-standalone.ps1) — безопасно копирует чистые директории в новый каталог и выполняет переименование (включая крейты `*-core`, `*-ui`, `*-mcp`, `package-config.json` с `mcpBinary` и MCP URI-схему). По умолчанию работает в режиме `-DryRun` (ничего не записывает). Для реального извлечения требуется `-Apply`.
 
 ## Пошаговый запуск
 

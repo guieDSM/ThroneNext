@@ -2,15 +2,16 @@
 .SYNOPSIS
     Builds a clean, reproducible portable Windows x64 zip for the Rust client.
 .DESCRIPTION
-    Stages throne-ui.exe, throne-core.exe, engines/, LICENSE, README-PORTABLE.txt
-    and SHA256SUMS.txt into a temporary directory, verifies there are no reparse
-    points or stray user data files, and packs them into a zip archive plus a
-    companion .sha256 file.
+    Stages throne-ui.exe, throne-core.exe, throne-mcp.exe, engines/, LICENSE,
+    README-PORTABLE.txt and SHA256SUMS.txt into a temporary directory, verifies
+    there are no reparse points or stray user data files, and packs them into a
+    zip archive plus a companion .sha256 file.
 #>
 [CmdletBinding()]
 param(
     [string]$UiExe,
     [string]$CoreExe,
+    [string]$McpExe,
     [string]$EnginesDir,
     [string]$ConfigPath,
     [string]$OutputDir,
@@ -91,7 +92,12 @@ if ([string]::IsNullOrWhiteSpace($config.archivePrefix) -or $config.archivePrefi
 if ([string]::IsNullOrWhiteSpace($config.enginesDir) -or $config.enginesDir -match '["\r\n\\/:*?<>|]' -or $config.enginesDir -in @('.', '..')) {
     throw "Invalid enginesDir in package config: '$($config.enginesDir)'"
 }
-foreach ($exeField in @($config.uiExe, $config.coreExe)) {
+$mcpBinaryName = if ($config.PSObject.Properties['mcpBinary'] -and $config.mcpBinary) {
+    [string]$config.mcpBinary
+} else {
+    'throne-mcp.exe'
+}
+foreach ($exeField in @($config.uiExe, $config.coreExe, $mcpBinaryName)) {
     if ([string]::IsNullOrWhiteSpace($exeField) -or $exeField -match '["\r\n\\/:*?<>|]' -or $exeField -in @('.', '..')) {
         throw "Invalid executable name in package config: '$exeField'"
     }
@@ -102,6 +108,9 @@ if (-not $UiExe) {
 }
 if (-not $CoreExe) {
     $CoreExe = Join-Path (Join-Path (Join-Path $repoRoot 'rust-core') 'target\release') $config.coreExe
+}
+if (-not $McpExe) {
+    $McpExe = Join-Path (Join-Path (Join-Path $repoRoot 'rust-core') 'target\release') $mcpBinaryName
 }
 if (-not $EnginesDir) {
     $candidate = Join-Path (Join-Path $repoRoot 'rust-core') 'target\engines'
@@ -115,6 +124,7 @@ if (-not $OutputDir) {
 
 $uiFull = Assert-RegularFile -Path $UiExe -Label 'UI executable'
 $coreFull = Assert-RegularFile -Path $CoreExe -Label 'core executable'
+$mcpFull = Assert-RegularFile -Path $McpExe -Label 'MCP server executable'
 $licenseFull = Assert-RegularFile -Path (Join-Path $repoRoot $config.licenseFile) -Label 'license file'
 
 if ($EnginesDir) {
@@ -147,6 +157,7 @@ try {
 
     Copy-Item -LiteralPath $uiFull -Destination (Join-Path $stageDir $config.uiExe) -Force
     Copy-Item -LiteralPath $coreFull -Destination (Join-Path $stageDir $config.coreExe) -Force
+    Copy-Item -LiteralPath $mcpFull -Destination (Join-Path $stageDir $mcpBinaryName) -Force
     Copy-Item -LiteralPath $licenseFull -Destination (Join-Path $stageDir 'LICENSE') -Force
 
     $copiedEngines = @()
@@ -231,6 +242,10 @@ Or in PowerShell:
 
 For a fully self-contained portable data folder next to the app, add:
   --data-dir "%CD%\data"   (PowerShell: --data-dir "`$PWD\data")
+
+Optional local MCP server (stdio JSON-RPC 2.0 for AI agents):
+  .\$mcpBinaryName --mode themes --data-dir "%CD%\data"
+  Modes: read-only | themes | full
 
 Note: launching $($config.uiExe) without --core opens demo mode in memory.
 Never mix databases from an active installation without closing the old client first.

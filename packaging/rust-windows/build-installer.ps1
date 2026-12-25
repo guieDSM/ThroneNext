@@ -10,6 +10,7 @@
 param(
     [string]$UiExe,
     [string]$CoreExe,
+    [string]$McpExe,
     [string]$EnginesDir,
     [string]$ConfigPath,
     [string]$OutputDir,
@@ -113,6 +114,7 @@ try {
     }
     if ($UiExe) { $portableArgs.UiExe = $UiExe }
     if ($CoreExe) { $portableArgs.CoreExe = $CoreExe }
+    if ($McpExe) { $portableArgs.McpExe = $McpExe }
     if ($EnginesDir) { $portableArgs.EnginesDir = $EnginesDir }
     if ($AllowMissingEngines) { $portableArgs.AllowMissingEngines = $true }
 
@@ -141,6 +143,11 @@ try {
     }
 
     $stageClean = $stageDir.TrimEnd('\')
+    $mcpBinaryName = if ($config.PSObject.Properties['mcpBinary'] -and $config.mcpBinary) {
+        [string]$config.mcpBinary
+    } else {
+        'throne-mcp.exe'
+    }
     $definePairs = [ordered]@{
         ProductName        = [string]$config.productName
         DisplayName        = [string]$config.displayName
@@ -157,6 +164,7 @@ try {
         CoreDataDirName    = [string]$config.coreDataDirName
         UiExe              = [string]$config.uiExe
         CoreExe            = [string]$config.coreExe
+        McpExe             = $mcpBinaryName
         EnginesDir         = [string]$config.enginesDir
         IconFile           = $iconDefine
         StageDir           = $stageClean

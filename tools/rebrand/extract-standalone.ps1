@@ -179,7 +179,7 @@ foreach ($dir in @(Get-ChildItem -LiteralPath $cratesDir -Directory | Where-Obje
 Write-Output ("  [rename] {0} crate directories under rust-core/crates/" -f $crateRenames.Count)
 
 # 2. Replace crate/binary/brand identifiers cleanly while preserving wire/AAD/legacy migration literals.
-$crateSuffixPattern = 'vault|model|routing|config|subscription|net|storage|sys|engine|ipc|core|ui'
+$crateSuffixPattern = 'vault|model|routing|config|subscription|net|storage|sys|engine|ipc|mcp|core|ui'
 $codeFiles = Get-ChildItem -LiteralPath $target -Recurse -File -Force | Where-Object {
     $_.Extension.ToLowerInvariant() -in @('.rs', '.toml', '.ps1', '.lock', '.yml', '.yaml', '.iss') -and
     $_.FullName -notmatch '[\\/]docs[\\/]'
@@ -254,8 +254,18 @@ foreach ($file in $codeFiles) {
     $content = $content.Replace('for the Throne desktop client', "for the $AppName desktop client")
     $content = $content.Replace('THRONE_TEST_', "${upperPrefix}_TEST_")
     $content = $content.Replace('THRONE-E2E-', "${upperPrefix}-E2E-")
+    $content = $content.Replace('THRONE-LONGPATH-E2E-', "${upperPrefix}-LONGPATH-E2E-")
     $content = $content.Replace('ThroneTestWindow', "${AppName}TestWindow")
     $content = $content.Replace('Measure-ThroneIdle', "Measure-${AppName}Idle")
+    $content = $content.Replace('"thronenext"', "`"$crateIdent`"")
+    $content = $content.Replace('\"thronenext\"', "\`"$crateIdent\`"")
+    $content = $content.Replace('throne_theme_runtime', "${crateIdent}_theme_runtime")
+    $content = $content.Replace('throne://status', "${CratePrefix}://status")
+    $content = $content.Replace('throne://diagnostics', "${CratePrefix}://diagnostics")
+    $content = $content.Replace('throne://theme/', "${CratePrefix}://theme/")
+    $content = $content.Replace('throne://themes', "${CratePrefix}://themes")
+    $content = $content.Replace('throne://logs/', "${CratePrefix}://logs/")
+    $content = $content.Replace('fn mcp_with_real_throne_core_', "fn mcp_with_real_${crateIdent}_core_")
 
     # Restore protected compatibility literals
     if ($rel -match 'model/src/profile\.rs$') {
@@ -317,6 +327,9 @@ if (Test-Path -LiteralPath $pkgCfgPath -PathType Leaf) {
     $cfg.coreDataDirName = $AppName
     $cfg.uiExe = "$CratePrefix-ui.exe"
     $cfg.coreExe = "$CratePrefix-core.exe"
+    if ($cfg.PSObject.Properties['mcpBinary']) {
+        $cfg.mcpBinary = "$CratePrefix-mcp.exe"
+    }
     if ($IconIco) {
         $assetsDir = Join-Path $target 'rust-ui\assets'
         [IO.Directory]::CreateDirectory($assetsDir) | Out-Null
