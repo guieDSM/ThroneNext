@@ -147,7 +147,8 @@ impl App {
                 );
             }
             if form.has_user() || form.has_password() || form.has_uuid() {
-                ui.checkbox(
+                c::checkbox(
+                    ui,
                     &mut form.reveal,
                     l.t("Показать данные доступа", "Show credentials"),
                 );
@@ -219,7 +220,8 @@ impl App {
                 "https://",
                 !form.reveal,
             );
-            ui.checkbox(
+            c::checkbox(
+                ui,
                 &mut form.reveal,
                 l.t("Показать адрес и идентификатор", "Show URL and device ID"),
             );
@@ -253,7 +255,8 @@ impl App {
         }
         c::switch_line(ui, l.t("В архиве", "Archived"), &mut form.group.archived);
         if subscribed && !form.group.archived {
-            ui.checkbox(
+            c::checkbox(
+                ui,
                 &mut form.refresh_after_save,
                 l.t("Обновить подписку после сохранения", "Refresh after saving"),
             );

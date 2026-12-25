@@ -1,11 +1,18 @@
 //! End-to-end flows driving `rust-ui`'s real `Store` and `Backend::Process`
 //! against a live `throne-core` executable without external internet access.
 use std::{
+    io::{Read, Write},
+    net::{Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream},
     path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
+    thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
 use throne_ui::{
-    core_client::{Backend, Client, Command as Op, Event, Reply, dto::*},
+    core_client::{Backend, Client, Command as Op, Event, Reply, Topic, dto::*},
     forms::{Composite, GroupForm, ProfileForm},
     journal::Journal,
     model::{Entry, Level},
@@ -964,5 +971,511 @@ fn e2e_06_abrupt_core_exit_transitions_offline_and_clean_reopen() {
     };
     let _ = Event::Catalog; // keep import tidy for future extensions
     h2.shutdown();
+    dir.close().expect("core released database");
+}
+
+struct LoopbackHttpTarget {
+    port: u16,
+    hits: Arc<AtomicUsize>,
+    stop: Arc<AtomicBool>,
+    handle: Option<JoinHandle<()>>,
+}
+
+impl LoopbackHttpTarget {
+    fn start(body: Vec<u8>) -> Self {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind http target");
+        let port = listener.local_addr().unwrap().port();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let stop = Arc::new(AtomicBool::new(false));
+        let h_hits = hits.clone();
+        let h_stop = stop.clone();
+        let handle = thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                if h_stop.load(Ordering::Acquire) {
+                    break;
+                }
+                let body = body.clone();
+                let hits = h_hits.clone();
+                thread::spawn(move || {
+                    let mut stream = stream;
+                    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                    let mut req = Vec::new();
+                    let mut buf = [0u8; 1024];
+                    while !req.ends_with(b"\r\n\r\n") && req.len() < 8192 {
+                        match stream.read(&mut buf) {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => req.extend_from_slice(&buf[..n]),
+                        }
+                    }
+                    hits.fetch_add(1, Ordering::AcqRel);
+                    let header = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = stream.write_all(header.as_bytes());
+                    let _ = stream.write_all(&body);
+                    let _ = stream.flush();
+                });
+            }
+        });
+        Self {
+            port,
+            hits,
+            stop,
+            handle: Some(handle),
+        }
+    }
+
+    fn hits(&self) -> usize {
+        self.hits.load(Ordering::Acquire)
+    }
+}
+
+impl Drop for LoopbackHttpTarget {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        let _ = TcpStream::connect((Ipv4Addr::LOCALHOST, self.port));
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+    }
+}
+
+fn relay_bidirectional(a: TcpStream, b: TcpStream) {
+    let Ok(mut a_read) = a.try_clone() else {
+        return;
+    };
+    let Ok(mut b_write) = b.try_clone() else {
+        return;
+    };
+    let mut b_read = b;
+    let mut a_write = a;
+    let t = thread::spawn(move || {
+        let _ = std::io::copy(&mut a_read, &mut b_write);
+        let _ = b_write.shutdown(std::net::Shutdown::Write);
+    });
+    let _ = std::io::copy(&mut b_read, &mut a_write);
+    let _ = a_write.shutdown(std::net::Shutdown::Write);
+    let _ = t.join();
+}
+
+struct LoopbackSocks5Upstream {
+    port: u16,
+    hits: Arc<AtomicUsize>,
+    stop: Arc<AtomicBool>,
+    handle: Option<JoinHandle<()>>,
+}
+
+impl LoopbackSocks5Upstream {
+    fn start(expected_user: &str, expected_pass: &str) -> Self {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).expect("bind socks5");
+        let port = listener.local_addr().unwrap().port();
+        let hits = Arc::new(AtomicUsize::new(0));
+        let stop = Arc::new(AtomicBool::new(false));
+        let h_hits = hits.clone();
+        let h_stop = stop.clone();
+        let user = expected_user.to_owned();
+        let pass = expected_pass.to_owned();
+        let handle = thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                if h_stop.load(Ordering::Acquire) {
+                    break;
+                }
+                let hits = h_hits.clone();
+                let user = user.clone();
+                let pass = pass.clone();
+                thread::spawn(move || {
+                    let _ = handle_socks5(stream, &user, &pass, &hits);
+                });
+            }
+        });
+        Self {
+            port,
+            hits,
+            stop,
+            handle: Some(handle),
+        }
+    }
+
+    fn hits(&self) -> usize {
+        self.hits.load(Ordering::Acquire)
+    }
+}
+
+impl Drop for LoopbackSocks5Upstream {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        let _ = TcpStream::connect((Ipv4Addr::LOCALHOST, self.port));
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+    }
+}
+
+fn handle_socks5(
+    mut client: TcpStream,
+    expected_user: &str,
+    expected_pass: &str,
+    hits: &AtomicUsize,
+) -> std::io::Result<()> {
+    client.set_read_timeout(Some(Duration::from_secs(10)))?;
+    let mut greeting = [0u8; 2];
+    client.read_exact(&mut greeting)?;
+    if greeting[0] != 0x05 {
+        return Ok(());
+    }
+    let mut methods = vec![0u8; greeting[1] as usize];
+    client.read_exact(&mut methods)?;
+    if !methods.contains(&0x02) {
+        client.write_all(&[0x05, 0xff])?;
+        return Ok(());
+    }
+    client.write_all(&[0x05, 0x02])?;
+
+    // RFC 1929 username/password auth.
+    let mut ver_ulen = [0u8; 2];
+    client.read_exact(&mut ver_ulen)?;
+    if ver_ulen[0] != 0x01 {
+        return Ok(());
+    }
+    let mut ubuf = vec![0u8; ver_ulen[1] as usize];
+    client.read_exact(&mut ubuf)?;
+    let mut plen = [0u8; 1];
+    client.read_exact(&mut plen)?;
+    let mut pbuf = vec![0u8; plen[0] as usize];
+    client.read_exact(&mut pbuf)?;
+    if ubuf != expected_user.as_bytes() || pbuf != expected_pass.as_bytes() {
+        client.write_all(&[0x01, 0x01])?;
+        return Ok(());
+    }
+    client.write_all(&[0x01, 0x00])?;
+
+    let mut head = [0u8; 4];
+    client.read_exact(&mut head)?;
+    if head[0] != 0x05 || head[1] != 0x01 {
+        let _ = client.write_all(&[0x05, 0x07, 0x00, 0x01, 0, 0, 0, 0, 0, 0]);
+        return Ok(());
+    }
+    let target: SocketAddr = match head[3] {
+        0x01 => {
+            let mut buf = [0u8; 6];
+            client.read_exact(&mut buf)?;
+            SocketAddr::from((
+                Ipv4Addr::new(buf[0], buf[1], buf[2], buf[3]),
+                u16::from_be_bytes([buf[4], buf[5]]),
+            ))
+        }
+        0x04 => {
+            let mut buf = [0u8; 18];
+            client.read_exact(&mut buf)?;
+            let mut octets = [0u8; 16];
+            octets.copy_from_slice(&buf[..16]);
+            SocketAddr::from((
+                Ipv6Addr::from(octets),
+                u16::from_be_bytes([buf[16], buf[17]]),
+            ))
+        }
+        _ => {
+            let _ = client.write_all(&[0x05, 0x08, 0x00, 0x01, 0, 0, 0, 0, 0, 0]);
+            return Ok(());
+        }
+    };
+    if !target.ip().is_loopback() {
+        let _ = client.write_all(&[0x05, 0x02, 0x00, 0x01, 0, 0, 0, 0, 0, 0]);
+        return Ok(());
+    }
+    let upstream = TcpStream::connect_timeout(&target, Duration::from_secs(5))?;
+    hits.fetch_add(1, Ordering::AcqRel);
+    client.write_all(&[0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0, 0])?;
+    client.set_read_timeout(None)?;
+    relay_bidirectional(client, upstream);
+    Ok(())
+}
+
+fn http_get_via_mixed(mixed_port: u16, target_port: u16, path: &str) -> std::io::Result<String> {
+    let mut stream = TcpStream::connect_timeout(
+        &(Ipv4Addr::LOCALHOST, mixed_port).into(),
+        Duration::from_secs(5),
+    )?;
+    stream.set_read_timeout(Some(Duration::from_secs(8)))?;
+    stream.set_write_timeout(Some(Duration::from_secs(5)))?;
+    write!(
+        stream,
+        "GET http://127.0.0.1:{target_port}{path} HTTP/1.1\r\nHost: 127.0.0.1:{target_port}\r\nConnection: close\r\n\r\n"
+    )?;
+    stream.flush()?;
+    let mut resp = String::new();
+    stream.read_to_string(&mut resp)?;
+    Ok(resp)
+}
+
+fn wait_port_closed(port: u16, timeout: Duration) {
+    let deadline = Instant::now() + timeout;
+    while TcpStream::connect_timeout(
+        &(Ipv4Addr::LOCALHOST, port).into(),
+        Duration::from_millis(80),
+    )
+    .is_ok()
+    {
+        assert!(
+            Instant::now() < deadline,
+            "port 127.0.0.1:{port} remained open after stop"
+        );
+        thread::sleep(Duration::from_millis(40));
+    }
+}
+
+#[cfg(windows)]
+fn core_engine_children(data_dir: &std::path::Path) -> Vec<(u32, String)> {
+    let needle = data_dir.to_string_lossy().replace('\'', "''");
+    let pid = std::process::id();
+    let script = format!(
+        "$core = Get-CimInstance Win32_Process -Filter \"ParentProcessId={pid}\" | Where-Object {{ $_.Name -ne 'powershell.exe' -and $_.CommandLine -like '*{needle}*' }} | Select-Object -First 1; \
+         if (-not $core) {{ return }}; \
+         Get-CimInstance Win32_Process -Filter \"ParentProcessId=$($core.ProcessId)\" | Where-Object {{ $_.Name -match 'sing-box|xray' }} | ForEach-Object {{ \"$($_.ProcessId) $($_.Name)\" }}"
+    );
+    let out = std::process::Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .output()
+        .expect("query engine children");
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter_map(|line| {
+            let mut it = line.split_whitespace();
+            let cpid = it.next()?.parse::<u32>().ok()?;
+            let name = it.next()?.to_ascii_lowercase();
+            Some((cpid, name))
+        })
+        .collect()
+}
+
+#[cfg(windows)]
+fn core_child_count(data_dir: &std::path::Path) -> usize {
+    let needle = data_dir.to_string_lossy().replace('\'', "''");
+    let pid = std::process::id();
+    let script = format!(
+        "@(Get-CimInstance Win32_Process -Filter \"ParentProcessId={pid}\" | Where-Object {{ $_.Name -ne 'powershell.exe' -and $_.CommandLine -like '*{needle}*' }}).Count"
+    );
+    let out = std::process::Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .output()
+        .expect("count core children");
+    String::from_utf8_lossy(&out.stdout)
+        .trim()
+        .parse::<usize>()
+        .unwrap_or(0)
+}
+
+#[test]
+#[ignore = "set THRONE_TEST_CORE and THRONE_TEST_ENGINES to absolute paths"]
+fn e2e_07_live_engine_connect_traffic_stats_and_disconnect() {
+    let executable =
+        PathBuf::from(std::env::var_os("THRONE_TEST_CORE").expect("set THRONE_TEST_CORE"));
+    let Some(engines_os) = std::env::var_os("THRONE_TEST_ENGINES") else {
+        eprintln!("skipping live-engine E2E: THRONE_TEST_ENGINES is not set");
+        return;
+    };
+    let engine_dir = PathBuf::from(engines_os);
+    assert!(
+        engine_dir.is_absolute(),
+        "THRONE_TEST_ENGINES must be an absolute path"
+    );
+    assert!(
+        engine_dir
+            .join(format!("sing-box{}", std::env::consts::EXE_SUFFIX))
+            .is_file(),
+        "sing-box executable missing in THRONE_TEST_ENGINES"
+    );
+
+    let socks_user = "livee2e";
+    let socks_pass = "live-e2e-socks-secret-99";
+    let payload = format!("LIVE-E2E-SINGBOX-OK|{}", "B".repeat(4096));
+    let target = LoopbackHttpTarget::start(payload.into_bytes());
+    let upstream = LoopbackSocks5Upstream::start(socks_user, socks_pass);
+
+    let dir = tempfile::Builder::new()
+        .prefix("ui-live-e2e-")
+        .tempdir_in(std::env::temp_dir())
+        .expect("create temp dir");
+    let backend = Backend::Process {
+        executable,
+        data_dir: Some(dir.path().to_path_buf()),
+        engine_dir: Some(engine_dir),
+    };
+    let mut h = Harness::open(backend);
+    assert!(
+        h.store.capabilities.sing_box,
+        "core did not report sing_box capability"
+    );
+
+    // Subscribe to Topic::Stats so pushed Event::Stats flow straight into Store::sample.
+    h.store.queue(
+        Op::Subscribe {
+            topics: vec![
+                Topic::State,
+                Topic::Catalog,
+                Topic::Jobs,
+                Topic::Log,
+                Topic::Capture,
+                Topic::Stats,
+            ],
+        },
+        Purpose::Subscribe,
+    );
+    h.wait_until(Duration::from_secs(10), |s| !s.pending(Purpose::Subscribe));
+
+    // Configure loopback-only mixed inbound with stats enabled.
+    let mut settings = h.store.settings.clone();
+    settings.mixed_enabled = true;
+    settings.mixed_port = 0;
+    settings.stats = true;
+    h.call(
+        Op::SetSettings {
+            settings: Box::new(settings),
+        },
+        Purpose::SaveSettings,
+    );
+    h.refresh_settings();
+
+    // Import an authenticated loopback SOCKS5 profile.
+    let group_id = h.store.groups[0].id;
+    let link = Secret(format!(
+        "socks5://{socks_user}:{socks_pass}@127.0.0.1:{}#LiveUiE2ESocks",
+        upstream.port
+    ));
+    let Reply::Changes(added) = h.call(
+        Op::Import {
+            group_id,
+            data: link,
+            replace: false,
+        },
+        Purpose::SaveProfile,
+    ) else {
+        panic!("expected import changes");
+    };
+    let profile_id = added.added[0];
+    h.refresh_catalog();
+
+    // Connect strictly through Store::connect with system_proxy=false, tun=false, system_dns=false.
+    let plan = Start {
+        profile_id,
+        route_id: None,
+        system_proxy: false,
+        tun: false,
+        system_dns: false,
+    };
+    h.store.connect(plan).expect("Store::connect");
+    h.wait_until(Duration::from_secs(20), |s| {
+        s.link.phase == Phase::Online && s.link.runtime.profile_id == Some(profile_id)
+    });
+    let mixed_port = h
+        .store
+        .link
+        .runtime
+        .mixed_port
+        .expect("mixed_port assigned by sing-box");
+    assert!(!h.store.link.runtime.system_proxy);
+    assert!(!h.store.link.runtime.tun);
+    assert!(!h.store.link.runtime.system_dns);
+
+    #[cfg(windows)]
+    {
+        let engines = core_engine_children(dir.path());
+        assert!(
+            engines.iter().any(|(_, n)| n.contains("sing-box")),
+            "expected live sing-box child process, got {engines:?}"
+        );
+    }
+
+    // Drive real HTTP traffic through sing-box -> authenticated loopback SOCKS5 -> HTTP target.
+    for i in 0..3 {
+        let resp = http_get_via_mixed(mixed_port, target.port, &format!("/ui-e2e/{i}"))
+            .expect("HTTP request through live sing-box failed");
+        assert!(
+            resp.starts_with("HTTP/1.1 200 OK"),
+            "unexpected HTTP status: {resp}"
+        );
+        assert!(resp.contains("LIVE-E2E-SINGBOX-OK"));
+    }
+    assert!(upstream.hits() >= 3, "upstream hits={}", upstream.hits());
+    assert!(target.hits() >= 3, "target hits={}", target.hits());
+
+    // Wait for real pushed Event::Stats to update Store::stats and Store::rates.
+    let mut journal = Journal::new(128);
+    let stats_deadline = Instant::now() + Duration::from_secs(12);
+    loop {
+        h.pump_once();
+        while let Some(effect) = h.store.effects.pop_front() {
+            if let Effect::Event(Event::Log {
+                at,
+                level,
+                message,
+                code,
+            }) = effect
+            {
+                let lvl = match level {
+                    throne_ui::core_client::WireLevel::Info => Level::Info,
+                    throne_ui::core_client::WireLevel::Warn => Level::Warn,
+                    throne_ui::core_client::WireLevel::Error => Level::Error,
+                };
+                journal.push(Entry {
+                    time: at,
+                    level: lvl,
+                    message: format!("{message:?} {code:?}"),
+                });
+            }
+        }
+        if h.store.stats.totals.up > 0
+            && h.store.stats.totals.down >= 3 * 4096
+            && !h.store.rates.is_empty()
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < stats_deadline,
+            "timed out waiting for live Event::Stats in Store: totals={:?}, rates={}",
+            h.store.stats.totals,
+            h.store.rates.len()
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(h.store.stats.totals.up > 0);
+    assert!(h.store.stats.totals.down >= 3 * 4096);
+    assert!(!h.store.rates.is_empty());
+
+    // Ensure profile credentials never leaked into Journal or Store debug state.
+    let dumped = journal.export();
+    assert!(
+        !dumped.contains(socks_pass),
+        "SOCKS password leaked into journal"
+    );
+
+    // Stop through Store::stop and confirm clean transition to Idle + port/engine teardown.
+    h.store.stop().expect("Store::stop");
+    h.wait_until(Duration::from_secs(10), |s| {
+        s.link.phase == Phase::Idle
+            && s.link.runtime.profile_id.is_none()
+            && s.link.runtime.mixed_port.is_none()
+    });
+    wait_port_closed(mixed_port, Duration::from_secs(5));
+    #[cfg(windows)]
+    {
+        let remaining = core_engine_children(dir.path());
+        assert!(
+            remaining.is_empty(),
+            "engine process survived Stop: {remaining:?}"
+        );
+    }
+
+    // Shutdown cleanly and verify no lingering core or engine processes.
+    h.shutdown();
+    #[cfg(windows)]
+    {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while core_child_count(dir.path()) > 0 {
+            assert!(Instant::now() < deadline, "core process survived Shutdown");
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
     dir.close().expect("core released database");
 }

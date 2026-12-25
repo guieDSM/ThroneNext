@@ -19,12 +19,23 @@ impl App {
         for (i, &hop) in ids.iter().enumerate() {
             let name = self.server_name(hop);
             c::line(ui, 36., |ui| {
-                c::caption(ui, (i + 1).to_string());
-                ui.add_sized(
-                    [ui.available_width() - 134., 28.],
-                    egui::Label::new(&name).truncate().halign(Align::LEFT),
-                )
-                .on_hover_text(&name);
+                let p = Palette::get(ui);
+                let (idx_rect, _) = ui.allocate_exact_size(vec2(22., 28.), Sense::hover());
+                c::clipped(
+                    ui,
+                    idx_rect,
+                    &(i + 1).to_string(),
+                    body(size::CAPTION),
+                    p.subtle,
+                    Align::LEFT,
+                );
+                let name_width = (ui.available_width() - 122.).max(60.);
+                let (name_rect, name_resp) =
+                    ui.allocate_exact_size(vec2(name_width, 28.), Sense::hover());
+                let cut = c::clipped(ui, name_rect, &name, body(size::BODY), p.text, Align::LEFT);
+                if cut {
+                    name_resp.on_hover_text(&name);
+                }
                 c::trailing(ui, |ui| {
                     if c::tool(
                         ui,
@@ -207,6 +218,7 @@ impl App {
             "Ограничения и проверка доступности",
             "Limits and connectivity checks",
         ))
+        .icon(c::caret_icon)
         .show(ui, |ui| {
             number(
                 ui,
@@ -307,7 +319,7 @@ impl App {
                     "",
                 );
             }
-            ui.checkbox(reveal, l.t("Показать адреса", "Show URLs"));
+            c::checkbox(ui, reveal, l.t("Показать адреса", "Show URLs"));
         });
     }
 }

@@ -248,7 +248,7 @@ impl App {
                     self.file(ui.ctx(), FileJob::Read(None, Destination::Profiles));
                 }
                 if form.data.0.len() <= 8192 {
-                    ui.checkbox(&mut form.reveal, l.t("Показать", "Show"));
+                    c::checkbox(ui, &mut form.reveal, l.t("Показать", "Show"));
                 }
             });
         }
@@ -439,7 +439,7 @@ impl App {
                 });
             }
             if value.0.len() < 8192 {
-                ui.checkbox(&mut form.reveal, l.t("Показать текст", "Show text"));
+                c::checkbox(ui, &mut form.reveal, l.t("Показать текст", "Show text"));
                 if form.reveal {
                     ScrollArea::vertical().max_height(140.).show(ui, |ui| {
                         ui.add(

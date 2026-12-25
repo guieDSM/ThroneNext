@@ -79,13 +79,7 @@ impl App {
                     };
                     ui.add_enabled_ui(on || selected.len() < 256, |ui| {
                         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
-                        if ui
-                            .add_sized(
-                                [ui.available_width(), 32.],
-                                egui::Checkbox::new(&mut on, name),
-                            )
-                            .changed()
-                        {
+                        if c::line(ui, 32., |ui| c::checkbox(ui, &mut on, name)).changed() {
                             if on {
                                 selected.insert(entry.id);
                             } else {
@@ -357,7 +351,7 @@ impl App {
                 }
             });
         }
-        ui.checkbox(&mut form.reveal, l.t("Показать ключ", "Show key"));
+        c::checkbox(ui, &mut form.reveal, l.t("Показать ключ", "Show key"));
         let valid = if form.from_link {
             !form.link.0.trim().is_empty()
         } else {
@@ -426,7 +420,11 @@ impl App {
                 });
             });
         }
-        ui.checkbox(reveal, l.t("Показать закрытый ключ", "Show private key"));
+        c::checkbox(
+            ui,
+            reveal,
+            l.t("Показать закрытый ключ", "Show private key"),
+        );
         false
     }
 }

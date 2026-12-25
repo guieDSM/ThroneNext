@@ -119,7 +119,7 @@ impl App {
                         self.file(ui.ctx(), FileJob::Read(None, Destination::Route));
                     }
                     if form.data.0.len() <= 8192 {
-                        ui.checkbox(&mut form.reveal, l.t("Показать", "Show"));
+                        c::checkbox(ui, &mut form.reveal, l.t("Показать", "Show"));
                     }
                 });
             }

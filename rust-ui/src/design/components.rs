@@ -413,6 +413,93 @@ pub fn toggle(ui: &mut Ui, label: &str, on: &mut bool) -> Response {
     r.on_hover_cursor(CursorIcon::PointingHand)
 }
 
+pub fn checkbox(ui: &mut Ui, checked: &mut bool, text: impl Into<WidgetText>) -> Response {
+    let p = Palette::get(ui);
+    let enabled = ui.is_enabled();
+    let label = text.into();
+    let max_text = (ui.available_width() - 26.).max(40.);
+    let galley = label.into_galley(ui, Some(TextWrapMode::Wrap), max_text, TextStyle::Body);
+    let size = vec2(24. + galley.size().x, galley.size().y.max(22.));
+    let (rect, mut r) = ui.allocate_exact_size(size, Sense::click());
+    if r.clicked() {
+        *checked = !*checked;
+        r.mark_changed();
+    }
+    r.widget_info(|| WidgetInfo::selected(WidgetType::Checkbox, enabled, *checked, galley.text()));
+    let alpha = if enabled { 1.0 } else { 0.45 };
+    let box_rect = Rect::from_center_size(pos2(rect.left() + 8., rect.center().y), vec2(16., 16.));
+    let radius = CornerRadius::same(4);
+    let pressed = r.is_pointer_button_down_on();
+    if *checked {
+        let fill = if pressed {
+            p.primary.gamma_multiply(0.82 * alpha)
+        } else {
+            p.primary.gamma_multiply(alpha)
+        };
+        ui.painter().rect_filled(box_rect, radius, fill);
+        let mark = [
+            pos2(box_rect.left() + 3.8, box_rect.center().y + 0.3),
+            pos2(box_rect.left() + 6.7, box_rect.bottom() - 4.3),
+            pos2(box_rect.right() - 3.6, box_rect.top() + 4.4),
+        ];
+        ui.painter().add(Shape::line(
+            mark.to_vec(),
+            Stroke::new(1.8_f32, p.on_primary.gamma_multiply(alpha)),
+        ));
+    } else {
+        let fill = if pressed {
+            p.pressed
+        } else if r.hovered() && enabled {
+            p.hovered
+        } else {
+            p.field
+        };
+        let border = if r.hovered() && enabled {
+            p.tint
+        } else {
+            p.outline
+        };
+        ui.painter()
+            .rect_filled(box_rect, radius, fill.gamma_multiply(alpha));
+        ui.painter().rect_stroke(
+            box_rect,
+            radius,
+            Stroke::new(1_f32, border.gamma_multiply(alpha)),
+            StrokeKind::Inside,
+        );
+    }
+    let text_pos = pos2(rect.left() + 24., rect.center().y - galley.size().y / 2.);
+    let text_color = if enabled { p.text } else { p.subtle };
+    ui.painter()
+        .galley(text_pos, galley, text_color.gamma_multiply(alpha));
+    if r.has_focus() && !pressed {
+        ui.painter().rect_stroke(
+            box_rect.expand(2.),
+            6,
+            Stroke::new(layout::FOCUS, p.tint),
+            StrokeKind::Outside,
+        );
+    }
+    r.on_hover_cursor(CursorIcon::PointingHand)
+}
+
+pub fn caret_icon(ui: &mut Ui, openness: f32, response: &Response) {
+    let p = Palette::get(ui);
+    let color = if response.hovered() { p.tint } else { p.subtle };
+    let symbol = if openness > 0.5 {
+        icon::CARET_DOWN
+    } else {
+        icon::CARET_RIGHT
+    };
+    ui.painter().text(
+        response.rect.center(),
+        Align2::CENTER_CENTER,
+        symbol,
+        icon_font(14.),
+        color,
+    );
+}
+
 pub fn switch_line(ui: &mut Ui, label: &str, on: &mut bool) -> bool {
     line(ui, 34., |ui| {
         ui.label(label);

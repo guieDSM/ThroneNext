@@ -149,9 +149,7 @@ impl App {
                 )
                 .labelled_by(label.id)
                 .changed();
-            changed |= ui
-                .checkbox(&mut filter.regex, l.t("Рег. выражения", "Regex"))
-                .changed();
+            changed |= c::checkbox(ui, &mut filter.regex, l.t("Рег. выражения", "Regex")).changed();
             c::trailing(ui, |ui| {
                 let log = self.activity.frozen.as_ref().unwrap_or(&self.log);
                 c::caption(ui, format!("{} / {}   ·   UTC", log.len(), log.total()));
@@ -227,7 +225,7 @@ impl App {
                     );
                     c::clipped(
                         ui,
-                        c::column(rect, 80., 82.),
+                        c::column(rect, 80., 82.).translate(vec2(0., -4.)),
                         level,
                         medium(size::CAPTION),
                         color,

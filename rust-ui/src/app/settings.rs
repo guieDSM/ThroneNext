@@ -476,7 +476,8 @@ fn network(ui: &mut Ui, draft: &mut Draft, l: Lang, store: &Store, assets: &[dto
                     !draft.reveal,
                 );
             });
-            ui.checkbox(
+            c::checkbox(
+                ui,
                 &mut draft.reveal,
                 l.t("Показать данные доступа", "Show credentials"),
             );
@@ -886,37 +887,42 @@ impl App {
         });
         ui.add_space(6.);
         ui.add_enabled_ui(self.store.link.ready(), |ui| {
-            if c::action_row(
-                ui,
-                icon::ARCHIVE,
-                l.t("Резервные копии", "Backups"),
-                l.t("Создание и восстановление", "Create and restore"),
-            )
-            .clicked()
-            {
-                self.fetch(Op::Backups {}, Purpose::Backups);
-            }
-            if c::action_row(
-                ui,
-                icon::STACK,
-                l.t("Наборы правил", "Rule sets"),
-                l.t("Файлы SRS", "SRS files"),
-            )
-            .clicked()
-            {
-                self.show_assets();
-            }
-            if self.settings.migration.is_some()
-                && c::action_row(
+            c::surface(ui, |ui| {
+                if c::action_row(
                     ui,
-                    icon::FILES,
-                    l.t("Архив переноса", "Migration archive"),
-                    l.t("Исходные записи", "Original records"),
+                    icon::ARCHIVE,
+                    l.t("Резервные копии", "Backups"),
+                    l.t("Создание и восстановление", "Create and restore"),
                 )
                 .clicked()
-            {
-                self.show_archive(0);
-            }
+                {
+                    self.fetch(Op::Backups {}, Purpose::Backups);
+                }
+                c::rule(ui);
+                if c::action_row(
+                    ui,
+                    icon::STACK,
+                    l.t("Наборы правил", "Rule sets"),
+                    l.t("Файлы SRS", "SRS files"),
+                )
+                .clicked()
+                {
+                    self.show_assets();
+                }
+                if self.settings.migration.is_some() {
+                    c::rule(ui);
+                    if c::action_row(
+                        ui,
+                        icon::FILES,
+                        l.t("Архив переноса", "Migration archive"),
+                        l.t("Исходные записи", "Original records"),
+                    )
+                    .clicked()
+                    {
+                        self.show_archive(0);
+                    }
+                }
+            });
         });
         let Some(draft) = &mut self.settings.draft else {
             return;

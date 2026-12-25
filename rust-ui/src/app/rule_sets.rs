@@ -164,7 +164,7 @@ impl App {
                     "https://",
                     !f.reveal,
                 );
-                ui.checkbox(&mut f.reveal, l.t("Показать адрес", "Show URL"));
+                c::checkbox(ui, &mut f.reveal, l.t("Показать адрес", "Show URL"));
             } else {
                 c::line(ui, 38., |ui| {
                     if c::plain(ui, l.t("Выбрать файл SRS", "Choose SRS file"), icon::FOLDER)
@@ -188,7 +188,8 @@ impl App {
                 &mut f.digest,
                 l.t("64 шестнадцатеричных знака", "64 hexadecimal characters"),
             );
-            ui.checkbox(
+            c::checkbox(
+                ui,
                 &mut f.trusted,
                 l.t(
                     "Контрольная сумма получена из доверенного источника",

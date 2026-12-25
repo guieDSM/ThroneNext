@@ -131,7 +131,7 @@ impl App {
             (BackupPart::Otp, l.t("Ключи OTP", "OTP keys")),
         ] {
             let mut selected = form.parts.contains(&part);
-            if ui.checkbox(&mut selected, name).changed() {
+            if c::checkbox(ui, &mut selected, name).changed() {
                 form.parts.retain(|p| *p != part);
                 if selected {
                     form.parts.push(part);

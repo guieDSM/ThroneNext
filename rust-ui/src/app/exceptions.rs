@@ -346,15 +346,15 @@ impl App {
             .changed();
         match form.kind {
             Kind::Site => {
-                changed |= ui
-                    .checkbox(
-                        &mut form.exact,
-                        l.t(
-                            "Только указанный узел, без поддоменов",
-                            "Exact host only, without subdomains",
-                        ),
-                    )
-                    .changed();
+                changed |= c::checkbox(
+                    ui,
+                    &mut form.exact,
+                    l.t(
+                        "Только указанный узел, без поддоменов",
+                        "Exact host only, without subdomains",
+                    ),
+                )
+                .changed();
                 if changed {
                     self.end_capture();
                     form.candidates.clear();
@@ -442,7 +442,7 @@ impl App {
                             .max_height(120.)
                             .show(ui, |ui| {
                                 for (host, checked) in &mut form.candidates {
-                                    changed |= ui.checkbox(checked, host).changed();
+                                    changed |= c::checkbox(ui, checked, host).changed();
                                 }
                             });
                     }
@@ -520,7 +520,10 @@ impl App {
                         && index.is_some_and(|idx| form.preview.iter().all(|t| idx.contains(t)));
                     c::line(ui, 30., |ui| {
                         if ui
-                            .add_enabled(!locked, egui::Checkbox::new(&mut selected, &route.name))
+                            .add_enabled_ui(!locked, |ui| {
+                                c::checkbox(ui, &mut selected, &route.name)
+                            })
+                            .inner
                             .changed()
                         {
                             if selected {

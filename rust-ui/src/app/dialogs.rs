@@ -149,14 +149,15 @@ impl App {
                 let mut close = false;
                 let busy = self.waiting.is_some();
                 let pending = busy && !matches!(dialog, Dialog::Fetch);
-                if let Some(issue) = self.dialog_issue {
-                    ui.colored_label(Palette::get(ui).error, l.error(issue));
-                    ui.add_space(4.);
-                }
                 ScrollArea::vertical()
                     .id_salt(("body", key))
                     .auto_shrink([false, true])
-                    .max_height((ui.available_height() - if busy { 26. } else { 0. }).max(80.))
+                    .max_height(
+                        (ui.available_height()
+                            - if busy { 26. } else { 0. }
+                            - if self.dialog_issue.is_some() { 42. } else { 0. })
+                        .max(80.),
+                    )
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.add_enabled_ui(!pending, |ui| {
@@ -167,6 +168,24 @@ impl App {
                             };
                         });
                     });
+                if let Some(issue) = self.dialog_issue {
+                    let p = Palette::get(ui);
+                    ui.add_space(6.);
+                    egui::Frame::new()
+                        .fill(p.panel)
+                        .corner_radius(layout::RADIUS)
+                        .inner_margin(egui::Margin::symmetric(10, 7))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            ui.horizontal(|ui| {
+                                c::glyph(ui, icon::WARNING_CIRCLE, 16., p.error);
+                                ui.add(
+                                    egui::Label::new(RichText::new(l.error(issue)).color(p.error))
+                                        .wrap(),
+                                );
+                            });
+                        });
+                }
                 if busy {
                     c::caption(ui, l.t("Ожидание ответа ядра…", "Waiting for core…"));
                 }
