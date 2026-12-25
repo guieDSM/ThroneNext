@@ -145,8 +145,10 @@ fn platform_check(pid: u32, targets: &HashSet<SocketAddr>, v6: bool, udp: bool) 
                 std::net::IpAddr::V4(ip) => format!("{:08X}", u32::from_ne_bytes(ip.octets())),
                 std::net::IpAddr::V6(ip) => ip
                     .octets()
-                    .chunks_exact(4)
-                    .map(|c| format!("{:08X}", u32::from_ne_bytes([c[0], c[1], c[2], c[3]])))
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|c| format!("{:08X}", u32::from_ne_bytes(*c)))
                     .collect(),
             };
             format!("{ip}:{:04X}", endpoint.port())
