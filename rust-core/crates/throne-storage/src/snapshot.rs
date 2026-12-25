@@ -46,9 +46,28 @@ fn fingerprint(path: &Path) -> Result<(File, [u8; 32])> {
     {
         use std::os::windows::fs::OpenOptionsExt;
         // FILE_SHARE_READ excludes concurrent writers and replacement.
-        opts.share_mode(1);
+        // FILE_FLAG_OPEN_REPARSE_POINT prevents following a swapped symlink.
+        opts.share_mode(1).custom_flags(0x0020_0000);
     }
     let mut file = opts.open(path).map_err(|_| Error::Io)?;
+    let opened = file.metadata().map_err(|_| Error::Io)?;
+    if !opened.is_file() || opened.len() != meta.len() {
+        return Err(Error::Conflict);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if opened.file_attributes() & 0x0400 != 0 {
+            return Err(Error::PermissionDenied);
+        }
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if opened.dev() != meta.dev() || opened.ino() != meta.ino() {
+            return Err(Error::Conflict);
+        }
+    }
     let mut digest = Sha256::new();
     let mut buf = vec![0; 65536];
     let mut read = 0;

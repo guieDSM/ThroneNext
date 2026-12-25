@@ -46,13 +46,43 @@ impl Drop for Process {
 type Bytes = Zeroizing<Vec<u8>>;
 
 fn check_absolute(path: &Path) -> Result<()> {
-    if !path.is_absolute() || path.components().any(|p| matches!(p, Component::ParentDir)) {
+    if !path.is_absolute()
+        || path
+            .components()
+            .any(|p| matches!(p, Component::ParentDir | Component::CurDir))
+    {
         return Err(Error::InvalidInput);
     }
     #[cfg(windows)]
-    if !matches!(path.components().next(),Some(Component::Prefix(p)) if matches!(p.kind(),std::path::Prefix::Disk(_)))
     {
-        return Err(Error::InvalidInput);
+        if !matches!(path.components().next(), Some(Component::Prefix(p)) if matches!(p.kind(), std::path::Prefix::Disk(_)))
+        {
+            return Err(Error::InvalidInput);
+        }
+        for c in path.components() {
+            if let Component::Normal(s) = c {
+                let s = s.to_str().ok_or(Error::InvalidInput)?;
+                if s.contains([':', '\0']) || s.ends_with([' ', '.']) {
+                    return Err(Error::InvalidInput);
+                }
+                let stem = s
+                    .split('.')
+                    .next()
+                    .unwrap_or_default()
+                    .trim()
+                    .to_ascii_uppercase();
+                if matches!(
+                    stem.as_str(),
+                    "CON" | "AUX" | "PRN" | "NUL" | "CLOCK$" | "CONIN$" | "CONOUT$"
+                ) || ["COM", "LPT"].iter().any(|prefix| {
+                    stem.strip_prefix(prefix).is_some_and(|end| {
+                        end.chars().count() == 1 && end.chars().all(char::is_numeric)
+                    })
+                }) {
+                    return Err(Error::InvalidInput);
+                }
+            }
+        }
     }
     Ok(())
 }
@@ -96,11 +126,17 @@ impl Client {
         {
             return Err(Error::InvalidInput);
         }
-        if !executable
+        let meta = executable
             .symlink_metadata()
-            .map_err(|_| Error::Unavailable)?
-            .is_file()
-        {
+            .map_err(|_| Error::Unavailable)?;
+        #[cfg(windows)]
+        let is_reparse = {
+            use std::os::windows::fs::MetadataExt;
+            meta.file_attributes() & 0x0400 != 0
+        };
+        #[cfg(not(windows))]
+        let is_reparse = meta.file_type().is_symlink();
+        if !meta.is_file() || is_reparse {
             return Err(Error::PermissionDenied);
         }
         let mut command = std::process::Command::new(executable);

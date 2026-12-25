@@ -69,7 +69,7 @@ fn parts(path: &Path) -> Result<()> {
                 .to_ascii_uppercase();
             if matches!(
                 stem.as_str(),
-                "CON" | "AUX" | "PRN" | "NUL" | "CONIN$" | "CONOUT$"
+                "CON" | "AUX" | "PRN" | "NUL" | "CLOCK$" | "CONIN$" | "CONOUT$"
             ) || ["COM", "LPT"].iter().any(|prefix| {
                 stem.strip_prefix(prefix).is_some_and(|end| {
                     end.chars().count() == 1 && end.chars().all(char::is_numeric)
@@ -190,21 +190,31 @@ fn create_file(path: &Path, exclusive: bool) -> Result<File> {
         opts.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
     }
     let file = opts.open(path).map_err(|_| Error::Io)?;
-    if !regular(path)? {
-        return Err(DENY);
-    }
-    os::check_private(path, false)?;
+    os::check_open_file(&file, true)?;
     Ok(file)
 }
 
 fn read_file(path: &Path, max: usize) -> Result<Zeroizing<Vec<u8>>> {
-    if !regular(path)? {
-        return Err(Error::NotFound);
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(libc::O_NOFOLLOW);
     }
-    os::check_private(path, false)?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        opts.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = opts.open(path).map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => Error::NotFound,
+        _ => DENY,
+    })?;
+    os::check_open_file(&file, true)?;
     let mut bytes = Zeroizing::new(Vec::new());
-    File::open(path)
-        .and_then(|f| f.take(max as u64 + 1).read_to_end(&mut bytes))
+    file.take(max as u64 + 1)
+        .read_to_end(&mut bytes)
         .map_err(|_| Error::Io)?;
     if bytes.len() > max || bytes.is_empty() {
         return Err(Error::SecretProtection);
@@ -582,6 +592,7 @@ mod tests {
         for path in [
             r"\\host\share\db",
             r"C:\NUL.txt",
+            r"C:\CLOCK$",
             r"C:\file:stream",
             r"\\?\C:\foo",
             r"C:\folder.\p",

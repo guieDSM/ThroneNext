@@ -316,10 +316,8 @@ impl Store {
             let mut remaining = MAX_FRAME;
             for &id in ids {
                 let (_, mut p) = self.get_profile(id)?;
-                let bytes = serde_json::to_vec(&p).map_err(|_| Error::InvalidProfile)?;
-                remaining = remaining
-                    .checked_sub(bytes.len())
-                    .ok_or(Error::LimitExceeded)?;
+                let bytes = json_size(&p).map_err(|_| Error::InvalidProfile)?;
+                remaining = remaining.checked_sub(bytes).ok_or(Error::LimitExceeded)?;
                 result
                     .added
                     .push(self.put_profile(None, group, &mut p, false)?);
@@ -515,8 +513,7 @@ impl Store {
         let mut size = 0;
         for mut p in incoming.drain(..) {
             normalize(&mut p)?;
-            let bytes = serde_json::to_vec(&p).map_err(|_| Error::InvalidProfile)?;
-            size += bytes.len();
+            size += json_size(&p).map_err(|_| Error::InvalidProfile)?;
             if size > MAX_FRAME {
                 return Err(Error::LimitExceeded);
             }

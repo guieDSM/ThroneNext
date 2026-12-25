@@ -17,16 +17,37 @@ pub const MAX_NODES: usize = 250_000;
 pub const MAX_DEPTH: usize = 32;
 pub const MAX_PROFILE: usize = 256 * 1024;
 
+pub fn json_size<T: serde::Serialize + ?Sized>(value: &T) -> Result<usize> {
+    struct CountingWriter(usize);
+    impl std::io::Write for CountingWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0 = self.0.saturating_add(buf.len());
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut counter = CountingWriter(0);
+    serde_json::to_writer(&mut counter, value).map_err(|_| Error::InvalidInput)?;
+    Ok(counter.0)
+}
+
 pub fn subscription_quota(header: &str) -> Result<Quota> {
     text(header, 1024)?;
     let mut result = Quota::default();
     for field in header.split(';').map(str::trim).filter(|s| !s.is_empty()) {
         let (key, value) = field.split_once('=').ok_or(Error::InvalidSubscription)?;
+        let value = value.trim();
+        let key = key.trim().to_ascii_lowercase();
+        if value.is_empty() {
+            // Panels commonly send `expire=` for subscriptions without expiration.
+            continue;
+        }
         let number = value
-            .trim()
             .parse::<u64>()
             .map_err(|_| Error::InvalidSubscription)?;
-        let repeated = match key.trim().to_ascii_lowercase().as_str() {
+        let repeated = match key.as_str() {
             "upload" => result.upload.replace(number).is_some(),
             "download" => result.download.replace(number).is_some(),
             "total" => result.total.replace(number).is_some(),
@@ -303,5 +324,20 @@ mod tests {
             assert_eq!(decode64(data).unwrap(), [251, 255]);
         }
         assert!(decode64("ab=!").is_err());
+    }
+
+    #[test]
+    fn quota_handles_empty_expire_and_json_size_matches_vec() {
+        let q = subscription_quota("upload=10; download=20; total=100; expire=").unwrap();
+        assert_eq!(q.upload, Some(10));
+        assert_eq!(q.download, Some(20));
+        assert_eq!(q.total, Some(100));
+        assert_eq!(q.expires_at, None);
+        assert!(subscription_quota("upload=abc").is_err());
+        let val = serde_json::json!({"k":"value","n":[1,2,3]});
+        assert_eq!(
+            json_size(&val).unwrap(),
+            serde_json::to_vec(&val).unwrap().len()
+        );
     }
 }

@@ -67,9 +67,7 @@ impl Service {
         let mut remaining = MAX_DOCUMENT;
         for id in ids {
             let (_, profile) = self.db.get_profile(*id)?;
-            let size = serde_json::to_vec(&profile)
-                .map_err(|_| Error::InvalidProfile)?
-                .len();
+            let size = json_size(&profile).map_err(|_| Error::InvalidProfile)?;
             remaining = remaining.checked_sub(size).ok_or(Error::LimitExceeded)?;
             profiles.push(profile);
         }

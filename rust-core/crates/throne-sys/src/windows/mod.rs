@@ -17,7 +17,9 @@ use crate::network::Setting;
 pub(super) use dns::dns_plan;
 pub use dns::{default_interface, dns_supported};
 pub(super) use job::{Job, usage};
-pub(super) use private::{check_private, commit_file, create_private, protect, unprotect};
+pub(super) use private::{
+    check_open_file, check_private, commit_file, create_private, protect, unprotect,
+};
 pub(super) use proxy::{notify_proxy, proxy_plan};
 pub(super) fn read(key: &Setting) -> Result<Setting> {
     match key {

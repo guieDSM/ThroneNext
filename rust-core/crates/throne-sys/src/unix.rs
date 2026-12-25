@@ -19,6 +19,20 @@ pub(crate) fn create_private(path: &Path) -> Result<()> {
         _ => Err(DENY),
     }
 }
+pub(crate) fn check_open_file(file: &File, strict: bool) -> Result<()> {
+    let meta = file.metadata().map_err(|_| DENY)?;
+    let mask = if strict { 0o077 } else { 0o022 };
+    // SAFETY: geteuid takes no arguments and has no pointer preconditions.
+    if meta.uid() != unsafe { libc::geteuid() }
+        || !meta.is_file()
+        || meta.nlink() != 1
+        || meta.mode() & mask != 0
+    {
+        return Err(DENY);
+    }
+    Ok(())
+}
+
 pub(crate) fn check_private(path: &Path, dir: bool) -> Result<()> {
     let meta = path.symlink_metadata().map_err(|_| DENY)?;
     // SAFETY: geteuid takes no arguments and has no pointer preconditions.

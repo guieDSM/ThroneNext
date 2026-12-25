@@ -53,6 +53,15 @@ impl Watch {
         if let Some(mut input) = self.0.stdin.take() {
             let _ = input.write_all(b"X");
         }
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline {
+            match self.0.try_wait() {
+                Ok(Some(_)) => return,
+                Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+                Err(_) => break,
+            }
+        }
+        let _ = self.0.kill();
         let _ = self.0.wait();
     }
 }

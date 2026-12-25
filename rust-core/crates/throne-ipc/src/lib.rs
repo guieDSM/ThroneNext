@@ -432,6 +432,9 @@ impl Session {
         if self.last == 0 && !matches!(request.command, Command::Hello {}) {
             return Err(Error::HandshakeRequired);
         }
+        if self.last != 0 && matches!(request.command, Command::Hello {}) {
+            return Err(Error::Conflict);
+        }
         self.last = request.id;
         Ok(())
     }
@@ -509,6 +512,10 @@ mod tests {
         );
         s.accept(&req).unwrap();
         assert_eq!(s.accept(&req), Err(Error::Conflict));
+        assert_eq!(
+            s.accept(&Request::new(11, Command::Hello {})),
+            Err(Error::Conflict)
+        );
         s.accept(&Request::new(11, Command::Status {})).unwrap();
     }
 
