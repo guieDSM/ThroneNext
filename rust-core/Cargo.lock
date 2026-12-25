@@ -1219,6 +1219,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "throne-mcp"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
+ "throne-ipc",
+ "throne-model",
+]
+
+[[package]]
 name = "throne-model"
 version = "0.1.0"
 dependencies = [
