@@ -86,7 +86,7 @@ pub(super) fn read_proxy(connection: &str) -> Result<Proxy> {
             (&raw mut query).cast(),
             &mut size,
         );
-        let result = if ok != 0 {
+        let result = if ok != 0 && query.dwOptionError == 0 {
             (|| {
                 Ok(Proxy {
                     connection: connection.into(),
@@ -140,30 +140,75 @@ pub(crate) fn notify_proxy() {
     }
 }
 
+fn plan_edit(old: Proxy, server: &str, bypass: &str) -> Edit {
+    let new = Proxy {
+        flags: PROXY_TYPE_DIRECT | PROXY_TYPE_PROXY,
+        server: server.into(),
+        bypass: bypass.into(),
+        ..old.clone()
+    };
+    Edit {
+        before: Setting::Proxy(old),
+        applied: Setting::Proxy(new),
+    }
+}
+
 pub(crate) fn proxy_plan(port: u16, bypass: &[String]) -> Result<Vec<Edit>> {
     let server = format!("127.0.0.1:{port}");
     let bypass = bypass.join(";");
     names()?
         .into_iter()
-        .map(|name| {
-            let old = read_proxy(&name)?;
-            let new = Proxy {
-                flags: PROXY_TYPE_DIRECT | PROXY_TYPE_PROXY,
-                server: server.clone(),
-                bypass: bypass.clone(),
-                ..old.clone()
-            };
-            Ok(Edit {
-                before: Setting::Proxy(old),
-                applied: Setting::Proxy(new),
-            })
-        })
+        .map(|name| Ok(plan_edit(read_proxy(&name)?, &server, &bypass)))
         .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn corporate_pac_autodetect_manual_and_empty_bypass_plan() {
+        // Corporate PAC + AutoDetect: disabled in applied flags, preserved for restore.
+        let corp = Proxy {
+            connection: String::new(),
+            flags: PROXY_TYPE_DIRECT | PROXY_TYPE_AUTO_PROXY_URL | PROXY_TYPE_AUTO_DETECT,
+            discovery: AUTO_PROXY_FLAG_USER_SET,
+            pac: "http://proxy.corp.internal/wpad.dat".into(),
+            server: String::new(),
+            bypass: String::new(),
+        };
+        let edit = plan_edit(corp.clone(), "127.0.0.1:2080", "localhost;<local>");
+        assert!(edit.before == Setting::Proxy(corp.clone()));
+        let Setting::Proxy(applied) = edit.applied else {
+            panic!("expected proxy setting")
+        };
+        assert_eq!(applied.flags, PROXY_TYPE_DIRECT | PROXY_TYPE_PROXY);
+        assert_eq!(applied.flags & PROXY_TYPE_AUTO_PROXY_URL, 0);
+        assert_eq!(applied.flags & PROXY_TYPE_AUTO_DETECT, 0);
+        assert_eq!(applied.pac, corp.pac);
+        assert_eq!(applied.discovery, corp.discovery);
+        assert_eq!(applied.server, "127.0.0.1:2080");
+        assert_eq!(applied.bypass, "localhost;<local>");
+
+        // Existing manual proxy + empty bypass list.
+        let manual = Proxy {
+            connection: "CorpVPN".into(),
+            flags: PROXY_TYPE_DIRECT | PROXY_TYPE_PROXY,
+            discovery: 0,
+            pac: String::new(),
+            server: "10.0.0.1:8080".into(),
+            bypass: "*.corp.local".into(),
+        };
+        let edit = plan_edit(manual.clone(), "127.0.0.1:2081", "");
+        assert!(edit.before == Setting::Proxy(manual));
+        let Setting::Proxy(applied) = edit.applied else {
+            panic!("expected proxy setting")
+        };
+        assert_eq!(applied.connection, "CorpVPN");
+        assert_eq!(applied.server, "127.0.0.1:2081");
+        assert_eq!(applied.bypass, "");
+    }
+
     #[test]
     #[ignore = "reads current-user WinINet settings without changing them"]
     fn read_only_wininet_snapshot() {

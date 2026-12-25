@@ -1,45 +1,116 @@
 use super::*;
 use crate::network::Edit;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use windows_sys::{
     Win32::{
         NetworkManagement::{IpHelper::*, Ndis::NET_LUID_LH},
+        Networking::WinSock::{
+            AF_INET, AF_INET6, IN_ADDR, IN_ADDR_0, IN6_ADDR, IN6_ADDR_0, SOCKADDR_IN, SOCKADDR_IN6,
+        },
         System::{LibraryLoader::*, Registry::*},
     },
     core::GUID,
 };
 
-pub fn default_interface() -> Option<u32> {
-    let mut index = 0;
-    // SAFETY: The destination is a network-order IPv4 address, the output is
-    // one DWORD. This only queries the local route table.
-    let status = unsafe { GetBestInterface(u32::from_ne_bytes([1, 1, 1, 1]), &mut index) };
-    (status == ERROR_SUCCESS && index != 0).then_some(index)
+const MAX_DNS_REG_BYTES: usize = 64 * 1024;
+
+fn is_loopback_luid(luid_value: u64) -> bool {
+    // NET_LUID_LH layout: bits 48..63 hold IfType (24 == IF_TYPE_SOFTWARE_LOOPBACK).
+    ((luid_value >> 48) as u32) == IF_TYPE_SOFTWARE_LOOPBACK
 }
 
-fn interface() -> Result<[u8; 16]> {
-    let index = default_interface().ok_or(FAIL)?;
-    let mut luid = NET_LUID_LH::default();
-    let mut guid = GUID::from_u128(0);
-    // SAFETY: Both output structs have the native types and are read only on success.
-    unsafe {
-        if ConvertInterfaceIndexToLuid(index, &mut luid) != ERROR_SUCCESS
-            || ConvertInterfaceLuidToGuid(&luid, &mut guid) != ERROR_SUCCESS
-        {
-            return Err(FAIL);
-        }
+fn best_interface_index(ipv6: bool) -> Option<u32> {
+    let mut index = 0u32;
+    let status = if ipv6 {
+        let mut addr = SOCKADDR_IN6 {
+            sin6_family: AF_INET6,
+            sin6_addr: IN6_ADDR {
+                u: IN6_ADDR_0 {
+                    Byte: Ipv6Addr::new(0x2606, 0x4700, 0x4700, 0, 0, 0, 0, 0x1111).octets(),
+                },
+            },
+            ..Default::default()
+        };
+        // SAFETY: SOCKADDR_IN6 is a valid IPv6 destination address and `index`
+        // is a stack DWORD. GetBestInterfaceEx only queries the local route table.
+        unsafe { GetBestInterfaceEx((&raw mut addr).cast(), &mut index) }
+    } else {
+        let mut addr = SOCKADDR_IN {
+            sin_family: AF_INET,
+            sin_addr: IN_ADDR {
+                S_un: IN_ADDR_0 {
+                    S_addr: u32::from_ne_bytes([1, 1, 1, 1]),
+                },
+            },
+            ..Default::default()
+        };
+        // SAFETY: SOCKADDR_IN is a valid IPv4 destination address and `index`
+        // is a stack DWORD. GetBestInterfaceEx only queries the local route table.
+        unsafe { GetBestInterfaceEx((&raw mut addr).cast(), &mut index) }
+    };
+    if status != ERROR_SUCCESS || index == 0 {
+        return None;
     }
+    let mut luid = NET_LUID_LH::default();
+    // SAFETY: `luid` is stack-allocated and read only on ERROR_SUCCESS.
+    let ok = unsafe { ConvertInterfaceIndexToLuid(index, &mut luid) == ERROR_SUCCESS };
+    // SAFETY: `Value` is a plain u64 representation of the union.
+    let loopback = ok && is_loopback_luid(unsafe { luid.Value });
+    (!loopback).then_some(index)
+}
+
+pub fn default_interface() -> Option<u32> {
+    best_interface_index(false).or_else(|| best_interface_index(true))
+}
+
+fn guid_to_bytes(guid: GUID) -> [u8; 16] {
     let mut bytes = [0; 16];
     bytes[..4].copy_from_slice(&guid.data1.to_be_bytes());
     bytes[4..6].copy_from_slice(&guid.data2.to_be_bytes());
     bytes[6..8].copy_from_slice(&guid.data3.to_be_bytes());
     bytes[8..].copy_from_slice(&guid.data4);
-    Ok(bytes)
+    bytes
+}
+
+fn guid_from_bytes(bytes: [u8; 16]) -> GUID {
+    GUID::from_u128(u128::from_be_bytes(bytes))
+}
+
+fn interface_guid(index: u32) -> Result<[u8; 16]> {
+    let mut luid = NET_LUID_LH::default();
+    let mut guid = GUID::from_u128(0);
+    // SAFETY: Both output structs have the native types and are read only on success.
+    unsafe {
+        if ConvertInterfaceIndexToLuid(index, &mut luid) != ERROR_SUCCESS
+            || is_loopback_luid(luid.Value)
+            || ConvertInterfaceLuidToGuid(&luid, &mut guid) != ERROR_SUCCESS
+        {
+            return Err(FAIL);
+        }
+    }
+    Ok(guid_to_bytes(guid))
+}
+
+fn plan_targets(v4: Option<[u8; 16]>, v6: Option<[u8; 16]>) -> Result<Vec<([u8; 16], bool)>> {
+    let mut targets = Vec::new();
+    if let Some(g4) = v4 {
+        targets.push((g4, false));
+        targets.push((g4, true));
+    }
+    if let Some(g6) = v6
+        && !targets.contains(&(g6, true))
+    {
+        targets.push((g6, true));
+    }
+    if targets.is_empty() {
+        return Err(FAIL);
+    }
+    Ok(targets)
 }
 
 type SetDns = unsafe extern "system" fn(GUID, *const DNS_INTERFACE_SETTINGS) -> u32;
 fn setter() -> Option<SetDns> {
-    // SAFETY: iphlpapi is a static import via GetBestInterface. Resolve the
+    // SAFETY: iphlpapi is a static import via GetBestInterfaceEx. Resolve the
     // newer export at runtime with the SDK's exact signature for older Windows.
     unsafe {
         let module = GetModuleHandleW(windows_sys::core::w!("iphlpapi.dll"));
@@ -57,41 +128,20 @@ pub fn dns_supported() -> bool {
     setter().is_some()
 }
 
-fn nameservers(guid: [u8; 16], ipv6: bool) -> Result<Vec<IpAddr>> {
-    // Capture only the configured static list. Restoring DHCP's current lease
-    // as static addresses would break roaming to another network.
+fn registry_path(guid: [u8; 16], ipv6: bool) -> String {
     let service = if ipv6 { "Tcpip6" } else { "Tcpip" };
     let id = format!("{:032X}", u128::from_be_bytes(guid));
-    let path = wide(&format!(
+    format!(
         r"SYSTEM\CurrentControlSet\Services\{service}\Parameters\Interfaces\{{{}-{}-{}-{}-{}}}",
         &id[..8],
         &id[8..12],
         &id[12..16],
         &id[16..20],
         &id[20..]
-    ))?;
-    let mut buffer = [0u16; 4096];
-    let mut bytes = std::mem::size_of_val(&buffer) as u32;
-    // SAFETY: Read REG_SZ into the bounded UTF-16 buffer with byte count.
-    let status = unsafe {
-        RegGetValueW(
-            HKEY_LOCAL_MACHINE,
-            path.as_ptr(),
-            windows_sys::core::w!("NameServer"),
-            RRF_RT_REG_SZ,
-            null_mut(),
-            buffer.as_mut_ptr().cast(),
-            &mut bytes,
-        )
-    };
-    if status == ERROR_FILE_NOT_FOUND {
-        return Ok(Vec::new());
-    }
-    if status != ERROR_SUCCESS {
-        return Err(FAIL);
-    }
-    let len = buffer.iter().position(|c| *c == 0).ok_or(FAIL)?;
-    let data = String::from_utf16(&buffer[..len]).map_err(|_| FAIL)?;
+    )
+}
+
+fn parse_nameservers(data: &str, ipv6: bool) -> Result<Vec<IpAddr>> {
     data.split([',', ';', ' ', '\t'])
         .filter(|v| !v.is_empty())
         .map(|s| {
@@ -103,6 +153,51 @@ fn nameservers(guid: [u8; 16], ipv6: bool) -> Result<Vec<IpAddr>> {
         })
         .collect()
 }
+
+fn nameservers(guid: [u8; 16], ipv6: bool) -> Result<Vec<IpAddr>> {
+    // Capture only the configured static list. Restoring DHCP's current lease
+    // as static addresses would break roaming to another network.
+    let path = wide(&registry_path(guid, ipv6))?;
+    let mut buffer = vec![0u16; 4096];
+    for _ in 0..3 {
+        let mut bytes = (buffer.len() * size_of::<u16>()) as u32;
+        // SAFETY: Read REG_SZ into the bounded UTF-16 buffer with byte count.
+        let status = unsafe {
+            RegGetValueW(
+                HKEY_LOCAL_MACHINE,
+                path.as_ptr(),
+                windows_sys::core::w!("NameServer"),
+                RRF_RT_REG_SZ,
+                null_mut(),
+                buffer.as_mut_ptr().cast(),
+                &mut bytes,
+            )
+        };
+        if status == ERROR_FILE_NOT_FOUND || status == ERROR_PATH_NOT_FOUND {
+            return Ok(Vec::new());
+        }
+        if status == ERROR_MORE_DATA {
+            let needed = bytes as usize;
+            if needed == 0 || needed > MAX_DNS_REG_BYTES {
+                return Err(Error::LimitExceeded);
+            }
+            buffer.resize(needed.div_ceil(size_of::<u16>()), 0);
+            continue;
+        }
+        if status != ERROR_SUCCESS {
+            return Err(FAIL);
+        }
+        let units = (bytes as usize / size_of::<u16>()).min(buffer.len());
+        let len = buffer[..units]
+            .iter()
+            .position(|c| *c == 0)
+            .unwrap_or(units);
+        let data = String::from_utf16(&buffer[..len]).map_err(|_| FAIL)?;
+        return parse_nameservers(&data, ipv6);
+    }
+    Err(FAIL)
+}
+
 pub(super) fn read(guid: [u8; 16], ipv6: bool) -> Result<Setting> {
     Ok(Setting::Dns {
         guid,
@@ -112,6 +207,9 @@ pub(super) fn read(guid: [u8; 16], ipv6: bool) -> Result<Setting> {
 }
 
 pub(super) fn write(guid: [u8; 16], ipv6: bool, servers: &[IpAddr]) -> Result<()> {
+    if servers.iter().any(|ip| ip.is_ipv6() != ipv6) {
+        return Err(Error::InvalidInput);
+    }
     let set = setter().ok_or(Error::Unsupported)?;
     let mut names = wide(
         &servers
@@ -129,7 +227,7 @@ pub(super) fn write(guid: [u8; 16], ipv6: bool, servers: &[IpAddr]) -> Result<()
     };
     // SAFETY: NameServer points into the live UTF-16 buffer. Only the named
     // address family and NameServer flag are changed for the saved GUID.
-    let status = unsafe { set(GUID::from_u128(u128::from_be_bytes(guid)), &options) };
+    let status = unsafe { set(guid_from_bytes(guid), &options) };
     match status {
         ERROR_SUCCESS => Ok(()),
         ERROR_ACCESS_DENIED => Err(DENY),
@@ -141,14 +239,15 @@ pub(crate) fn dns_plan() -> Result<Vec<Edit>> {
     if !dns_supported() {
         return Err(Error::Unsupported);
     }
-    let guid = interface()?;
-    [false, true]
+    let v4 = best_interface_index(false).and_then(|idx| interface_guid(idx).ok());
+    let v6 = best_interface_index(true).and_then(|idx| interface_guid(idx).ok());
+    plan_targets(v4, v6)?
         .into_iter()
-        .map(|ipv6| {
+        .map(|(guid, ipv6)| {
             let server = if ipv6 {
-                IpAddr::V6(std::net::Ipv6Addr::LOCALHOST)
+                IpAddr::V6(Ipv6Addr::LOCALHOST)
             } else {
-                IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)
+                IpAddr::V4(Ipv4Addr::LOCALHOST)
             };
             Ok(Edit {
                 before: read(guid, ipv6)?,
@@ -165,12 +264,83 @@ pub(crate) fn dns_plan() -> Result<Vec<Edit>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn guid_bytes_and_registry_key_roundtrip() {
+        let orig = GUID::from_u128(0x12345678_9abc_def0_1122_334455667788);
+        let bytes = guid_to_bytes(orig);
+        let back = guid_from_bytes(bytes);
+        assert_eq!(
+            (orig.data1, orig.data2, orig.data3, orig.data4),
+            (back.data1, back.data2, back.data3, back.data4)
+        );
+        assert_eq!(
+            registry_path(bytes, false),
+            r"SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces\{12345678-9ABC-DEF0-1122-334455667788}"
+        );
+        assert_eq!(
+            registry_path(bytes, true),
+            r"SYSTEM\CurrentControlSet\Services\Tcpip6\Parameters\Interfaces\{12345678-9ABC-DEF0-1122-334455667788}"
+        );
+    }
+
+    #[test]
+    fn multi_interface_targets_and_loopback_filter() {
+        let wifi = [1u8; 16];
+        let eth = [2u8; 16];
+        assert_eq!(
+            plan_targets(Some(wifi), Some(wifi)).unwrap(),
+            vec![(wifi, false), (wifi, true)]
+        );
+        assert_eq!(
+            plan_targets(Some(eth), Some(wifi)).unwrap(),
+            vec![(eth, false), (eth, true), (wifi, true)]
+        );
+        assert_eq!(plan_targets(None, Some(wifi)).unwrap(), vec![(wifi, true)]);
+        assert_eq!(plan_targets(None, None), Err(FAIL));
+
+        assert!(is_loopback_luid(u64::from(IF_TYPE_SOFTWARE_LOOPBACK) << 48));
+        assert!(!is_loopback_luid(6u64 << 48)); // IF_TYPE_ETHERNET_CSMACD
+        assert!(!is_loopback_luid(71u64 << 48)); // IF_TYPE_IEEE80211
+    }
+
+    #[test]
+    fn parses_static_nameservers_and_rejects_mismatched_families() {
+        assert!(parse_nameservers("", false).unwrap().is_empty());
+        assert_eq!(
+            parse_nameservers("1.1.1.1, 8.8.8.8;9.9.9.9\t4.2.2.1", false).unwrap(),
+            vec![
+                IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)),
+                IpAddr::V4(Ipv4Addr::new(8, 8, 8, 8)),
+                IpAddr::V4(Ipv4Addr::new(9, 9, 9, 9)),
+                IpAddr::V4(Ipv4Addr::new(4, 2, 2, 1)),
+            ]
+        );
+        assert_eq!(
+            parse_nameservers("2606:4700:4700::1111 2001:4860:4860::8888", true).unwrap(),
+            vec![
+                "2606:4700:4700::1111".parse::<IpAddr>().unwrap(),
+                "2001:4860:4860::8888".parse::<IpAddr>().unwrap(),
+            ]
+        );
+        assert_eq!(parse_nameservers("::1", false), Err(Error::Unsupported));
+        assert_eq!(parse_nameservers("1.1.1.1", true), Err(Error::Unsupported));
+        assert_eq!(
+            parse_nameservers("fe80::1%12", true),
+            Err(Error::Unsupported)
+        );
+        assert_eq!(
+            parse_nameservers("not-an-ip", false),
+            Err(Error::Unsupported)
+        );
+    }
+
     #[test]
     #[ignore = "reads default Windows adapter and static DNS settings"]
     fn read_only_dns_snapshot() {
         if dns_supported() && default_interface().is_some() {
             let plans = dns_plan().unwrap();
-            assert_eq!(plans.len(), 2);
+            assert!(!plans.is_empty());
             assert!(
                 plans
                     .iter()
