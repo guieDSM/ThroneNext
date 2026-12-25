@@ -3,12 +3,22 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)][string]$Core,
-    [string]$Executable = (Join-Path $PSScriptRoot '../target/release/throne-ui.exe')
+    [string]$Executable = (Join-Path $PSScriptRoot '../target/release/throne-ui.exe'),
+    [string]$WorkDir
 )
 $ErrorActionPreference = 'Stop'
 $exe = (Resolve-Path -LiteralPath $Executable).Path
 $peer = (Resolve-Path -LiteralPath $Core).Path
-$target = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../target'))
+if ($WorkDir) {
+    $target = [IO.Path]::GetFullPath($WorkDir).TrimEnd('\')
+} else {
+    $candidate = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../target')).TrimEnd('\')
+    if (($candidate.Length + 72) -gt 240) {
+        $target = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\')
+    } else {
+        $target = $candidate
+    }
+}
 [IO.Directory]::CreateDirectory($target) | Out-Null
 $workspace = Join-Path $target ('ui-test-' + [guid]::NewGuid().ToString('N'))
 $state = Join-Path $workspace 'private state'

@@ -378,9 +378,12 @@ impl App {
         };
         for (key, label) in [
             ("1…6", l.t("Перейти к разделу", "Switch section")),
+            (",", l.settings()),
             ("K", Action::Server.label(l)),
             ("E", l.exception()),
             ("F", l.t("Поиск в разделе", "Search this section")),
+            ("A", l.t("Выделить все профили", "Select all profiles")),
+            ("D", l.t("Создать копию профиля", "Duplicate profile")),
             (
                 "N",
                 l.t(

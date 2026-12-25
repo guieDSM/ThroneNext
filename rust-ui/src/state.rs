@@ -552,10 +552,15 @@ impl Store {
                 let (purpose, _) = self.pending.remove(&id).ok_or(Issue::Protocol)?;
                 self.last_code = Some(code);
                 let issue = Issue::from(code);
-                if issue == Issue::Protocol || matches!(purpose, Purpose::Hello | Purpose::Status) {
+                if issue == Issue::Protocol
+                    || matches!(
+                        purpose,
+                        Purpose::Hello | Purpose::Status | Purpose::Shutdown
+                    )
+                {
                     return Err(issue);
                 }
-                if self.link.phase == Phase::Closing && purpose != Purpose::Shutdown {
+                if self.link.phase == Phase::Closing {
                     return Ok(());
                 }
                 match purpose {
@@ -563,8 +568,7 @@ impl Store {
                     | Purpose::Start
                     | Purpose::Stop
                     | Purpose::Pause
-                    | Purpose::Recover
-                    | Purpose::Shutdown => {
+                    | Purpose::Recover => {
                         self.paused_edit = None;
                         self.link.next = None;
                         self.link.phase = Phase::Loading;
@@ -791,6 +795,8 @@ impl Store {
                 .map(|(i, p)| (p.id, i))
                 .collect();
             self.favorites.retain(|id| self.positions.contains_key(id));
+            self.test_results
+                .retain(|id, _| self.positions.contains_key(id));
             self.loading.waiting = false;
             self.catalog_version += 1;
             if !self.link.running()
@@ -1071,6 +1077,58 @@ mod tests {
                 })
                 .is_err()
         );
+    }
+
+    #[test]
+    fn shutdown_error_goes_offline_instead_of_reloading() {
+        let mut store = Store::default();
+        let mut pipe = Pipe::default();
+        store.link.phase = Phase::Idle;
+        store.shutdown();
+        store.pump(&mut pipe);
+        pipe.frames.push_back(Ok(Frame::Error {
+            id: 1,
+            code: Error::Internal,
+        }));
+        store.pump(&mut pipe);
+        assert_eq!(store.link.phase, Phase::Offline);
+        assert_eq!(store.issue, Some(Issue::Storage));
+        assert!(store.queue.is_empty());
+    }
+
+    #[test]
+    fn catalog_reload_prunes_stale_test_results() {
+        let mut store = Store::default();
+        store.test_results.insert(
+            1,
+            TestResult {
+                profile_id: 1,
+                ..TestResult::default()
+            },
+        );
+        store.test_results.insert(
+            99,
+            TestResult {
+                profile_id: 99,
+                ..TestResult::default()
+            },
+        );
+        store.loading.profiles.push(Profile {
+            id: 1,
+            group: 1,
+            name: "Keep".into(),
+            protocol: "socks".into(),
+            host: "example.org".into(),
+            port: 1080,
+            country: String::new(),
+            latency: None,
+            unavailable: false,
+            traffic: 0,
+            favorite: false,
+        });
+        store.next_page(None);
+        assert!(store.test_results.contains_key(&1));
+        assert!(!store.test_results.contains_key(&99));
     }
 
     #[test]

@@ -318,3 +318,31 @@ fn cancelled_quit_preserves_the_profile_editor() {
     w.click("Quit");
     w.until(|a| a.exiting);
 }
+
+#[test]
+fn exception_dialog_allows_selected_candidates_with_empty_input() {
+    let mut w = WindowTest::new("--mock");
+    w.app.exception(None, None);
+    w.frame(vec![]);
+    w.until(|a| !a.store.pending(Purpose::Coverage(1)));
+    let Some(Dialog::Exception(form)) = &mut w.app.dialog else {
+        panic!()
+    };
+    form.seed_candidate_only("cdn.example.net");
+    w.frame(vec![]);
+    let capture = dto::Capture {
+        site: "example.org".into(),
+        events: vec![dto::CaptureIssue {
+            host: "media.example.net".into(),
+            reason: dto::Reason::NetworkError,
+        }],
+        observed: vec![],
+        blocked: 0,
+    };
+    w.app.capturing = Some("example.org".into());
+    w.app.accept_capture(capture);
+    w.frame(vec![]);
+    w.click("Add");
+    assert!(w.app.dialog_issue.is_none());
+    w.until(|a| a.dialog.is_none() && !a.store.loading());
+}

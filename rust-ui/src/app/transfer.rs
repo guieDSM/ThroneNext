@@ -172,6 +172,7 @@ impl App {
         self.group_combo(ui, &mut form.group);
         if let Some(rows) = &form.preview {
             c::secondary(ui, l.profiles(rows.len()));
+            c::rule(ui);
             ScrollArea::vertical()
                 .id_salt("preview")
                 .max_height(205.)
@@ -200,6 +201,7 @@ impl App {
                         );
                     }
                 });
+            c::rule(ui);
             if c::quiet(ui, l.t("Изменить данные", "Edit source")).clicked() {
                 form.preview = None;
                 return false;
@@ -443,6 +445,14 @@ impl App {
                         );
                     });
                 }
+            } else {
+                c::caption(
+                    ui,
+                    l.t(
+                        "Текст слишком большой для просмотра. Скопируйте или сохраните файл.",
+                        "Text is too large to display here. Copy it or save to a file.",
+                    ),
+                );
             }
         } else {
             match dialog_buttons(ui, l, l.t("Подготовить", "Prepare export"), true, false)

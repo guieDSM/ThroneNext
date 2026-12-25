@@ -245,7 +245,7 @@ impl App {
                     let outbound = target_name(l, &self.store, route.default_outbound);
                     c::caption(
                         ui,
-                        format!("{}  {outbound}", l.t("По умолчанию", "Default")),
+                        format!("{}  ·  {outbound}", l.t("По умолчанию", "Default")),
                     );
                     c::trailing(ui, |ui| {
                         if locked {

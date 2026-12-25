@@ -148,14 +148,34 @@ impl Journal {
 
 /// Additional defense for diagnostics. The producer is still responsible for
 /// excluding confidential fields; the UI cannot recognize arbitrary secrets.
+fn is_uuid_token(s: &str) -> bool {
+    let trimmed = s.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '-');
+    let bytes = trimmed.as_bytes();
+    bytes.len() == 36
+        && [8usize, 13, 18, 23].iter().all(|&i| bytes[i] == b'-')
+        && bytes
+            .iter()
+            .enumerate()
+            .all(|(i, b)| [8, 13, 18, 23].contains(&i) || b.is_ascii_hexdigit())
+}
+
 fn scrub(text: &str) -> String {
     let text = &text[..text.floor_char_boundary(4096.min(text.len()))];
     let lower = text.to_ascii_lowercase();
     if [
         "authorization",
         "password",
+        "passphrase",
         "private_key",
+        "private-key",
         "private key",
+        "api_key",
+        "api-key",
+        "apikey",
+        "preshared",
+        "psk=",
+        "cookie",
+        "otpauth",
         "secret",
         "token",
         "hwid",
@@ -169,7 +189,7 @@ fn scrub(text: &str) -> String {
     }
     text.split_whitespace()
         .map(|s| {
-            if s.contains("://") || s.contains('@') {
+            if s.contains("://") || s.contains('@') || is_uuid_token(s) {
                 "[...]"
             } else {
                 s
@@ -250,5 +270,31 @@ mod tests {
         assert!(!log.export().contains("sensitive"));
         log.clear();
         assert!(log.is_empty());
+    }
+
+    #[test]
+    fn redacts_extended_secret_markers_and_raw_uuids() {
+        for raw in [
+            "private-key=abc",
+            "passphrase: demo",
+            "api_key=123",
+            "cookie: sid=xyz",
+            "otpauth://totp/a?secret=JBSWY3DPEHPK3PXP",
+            "psk=abcd",
+            "id 550e8400-e29b-41d4-a716-446655440000",
+        ] {
+            let out = scrub(raw);
+            assert!(
+                !out.contains("abc")
+                    && !out.contains("demo")
+                    && !out.contains("123")
+                    && !out.contains("xyz")
+                    && !out.contains("JBSWY3DPEHPK3PXP")
+                    && !out.contains("abcd")
+                    && !out.contains("550e8400"),
+                "leaked secret in {raw:?} -> {out:?}"
+            );
+        }
+        assert_eq!(scrub("Подключение установлено"), "Подключение установлено");
     }
 }

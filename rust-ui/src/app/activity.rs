@@ -142,7 +142,11 @@ impl App {
         c::line(ui, 32., |ui| {
             let label = ui.label(l.t("Исключить", "Exclude"));
             changed |= ui
-                .add(egui::TextEdit::singleline(&mut filter.exclude).desired_width(174.))
+                .add(
+                    egui::TextEdit::singleline(&mut filter.exclude)
+                        .desired_width(174.)
+                        .char_limit(512),
+                )
                 .labelled_by(label.id)
                 .changed();
             changed |= ui
@@ -223,7 +227,7 @@ impl App {
                     );
                     c::clipped(
                         ui,
-                        c::column(rect, 82., 85.),
+                        c::column(rect, 80., 82.),
                         level,
                         medium(size::CAPTION),
                         color,
@@ -231,7 +235,7 @@ impl App {
                     );
                     let cut = c::clipped(
                         ui,
-                        c::column(rect, 166., rect.width() - 174.),
+                        c::column(rect, 170., rect.width() - 176.),
                         &e.message,
                         FontId::monospace(13.),
                         p.text,
@@ -292,7 +296,13 @@ impl App {
             }
             return;
         }
-        if self.activity.results.len() != count {
+        if self.activity.results.len() != count
+            || self
+                .activity
+                .results
+                .iter()
+                .any(|id| !self.store.test_results.contains_key(id))
+        {
             self.activity.results = self.store.test_results.keys().copied().collect();
         }
         c::secondary(ui, l.profiles(count));

@@ -1,6 +1,7 @@
 use super::*;
 
 pub(super) fn controls(ui: &mut Ui, l: Lang, tls: &mut dto::TlsDefaults) {
+    c::rule(ui);
     let title = l.t("Параметры TLS по умолчанию", "Default TLS settings");
     egui::CollapsingHeader::new(title).show(ui, |ui| {
         c::caption(ui,l.t("Действуют для профилей sing-box с TLS. Настройки самого профиля имеют приоритет.","Applies to sing-box profiles using TLS. Explicit profile settings take precedence."));

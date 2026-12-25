@@ -183,6 +183,13 @@ impl Exceptions {
             self.candidates.entry(host).or_insert(false);
         }
     }
+    #[cfg(test)]
+    pub(super) fn seed_candidate_only(&mut self, host: &str) {
+        self.input.clear();
+        self.expanded = true;
+        self.candidates.insert(host.into(), true);
+        self.preview = self.parse().unwrap_or_default();
+    }
 }
 
 impl App {
@@ -391,8 +398,9 @@ impl App {
                                 {
                                     if enabled {
                                         self.end_capture();
-                                    } else if let Ok(Target::Suffix(site)) =
-                                        Target::site(&form.input)
+                                    } else if let Some(first) =
+                                        form.input.lines().map(str::trim).find(|s| !s.is_empty())
+                                        && let Ok(Target::Suffix(site)) = Target::site(first)
                                     {
                                         self.capturing = Some(site.clone());
                                         self.store.queue(
@@ -563,7 +571,7 @@ impl App {
                     && !self.route_locked(id)
                     && form.coverage.get(&id).is_some_and(|c| !c.locked)
             })
-            && !form.input.trim().is_empty();
+            && !form.preview.is_empty();
         match dialog_buttons(ui, l, l.add(), valid, false) {
             Decision::Cancel => true,
             Decision::Submit => {
