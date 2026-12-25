@@ -133,9 +133,11 @@ jobs:
           name: throne-core-windows-x64
           path: ${{ runner.temp }}/throne-core-bin
 
-      - name: Run live_core integration test against built throne-core.exe
+      - name: Run live_core and e2e_flows integration tests against built throne-core.exe
         if: runner.os == 'Windows'
         shell: pwsh
         env:
           THRONE_TEST_CORE: ${{ runner.temp }}\throne-core-bin\throne-core.exe
-        run: cargo test --locked --test live_core -- --ignored --nocapture
+        run: |
+          cargo test --locked --test live_core -- --ignored --nocapture
+          cargo test --locked --test e2e_flows -- --ignored --nocapture
