@@ -4,7 +4,7 @@
 
 * В библиотеке [throne-ipc](../../rust-core/crates/throne-ipc/src/lib.rs) объявлены запросы, ответы, события и коды журнала. Общие типы доступны как `throne_ipc::model`.
 * Схемы [Request](core-ui-v1.request.schema.json) и [Frame](core-ui-v1.frame.schema.json) задают представление в JSON. Дополнительные проверки зависят от протокола профиля, состояния сессии и связей в базе. Параметры протоколов проверяет [throne-config](../../rust-core/crates/throne-config/src/validate.rs).
-* [Архитектура](architecture.md) описывает запуск, модель доверия, безопасность и затраты ресурсов. [Хранилище и миграция](storage-and-migration.md) описывают схему БД, перенос и восстановление. [Инвентаризация](legacy-inventory.md) указывает исходные реализации.
+* [Архитектура](../architecture/core-architecture.md) описывает запуск, модель доверия, безопасность и потоки данных; формальный отчёт — [Аудит безопасности](../security/core-security-audit.md). [Хранилище и миграция](storage-and-migration.md) описывают схему БД, перенос и восстановление. [Инвентаризация](legacy-inventory.md) указывает исходные реализации и матрицу паритета.
 
 ## Подключение Rust UI
 
