@@ -33,7 +33,7 @@ impl Query {
         }
     }
 
-    fn matches(&self, message: &str) -> bool {
+    fn matches(&self, message: &str, lower: &str) -> bool {
         match self {
             Self::Invalid => false,
             Self::Pattern(text, exclude) => {
@@ -42,10 +42,31 @@ impl Query {
             }
             Self::Plain(text, exclude) if text.is_empty() && exclude.is_empty() => true,
             Self::Plain(text, exclude) => {
-                let message = message.to_lowercase();
-                message.contains(text) && (exclude.is_empty() || !message.contains(exclude))
+                lower.contains(text) && (exclude.is_empty() || !lower.contains(exclude))
             }
         }
+    }
+}
+
+fn to_lowercase_string(src: &str) -> String {
+    if src.is_ascii() {
+        src.to_ascii_lowercase()
+    } else {
+        let mut out = String::with_capacity(src.len());
+        for c in src.chars() {
+            match c {
+                'A'..='Z' => out.push((c as u8 + 32) as char),
+                '\u{0410}'..='\u{042f}' => {
+                    if let Some(lc) = char::from_u32(c as u32 + 0x20) {
+                        out.push(lc);
+                    }
+                }
+                '\u{0401}' => out.push('\u{0451}'),
+                _ if c.is_ascii() => out.push(c),
+                _ => out.extend(c.to_lowercase()),
+            }
+        }
+        out
     }
 }
 
@@ -54,9 +75,12 @@ pub struct Journal {
     limit: usize,
     start: u64,
     lines: VecDeque<Entry>,
+    lower: VecDeque<String>,
     visible: VecDeque<u64>,
     query: Query,
     level: Option<Level>,
+    scratch: String,
+    cleaned: String,
 }
 
 const MAX_LOG_LIMIT: usize = 10_000;
@@ -67,18 +91,24 @@ impl Journal {
             limit: limit.clamp(1, MAX_LOG_LIMIT),
             start: 0,
             lines: VecDeque::new(),
+            lower: VecDeque::new(),
             visible: VecDeque::new(),
             query: Query::compile(&LogFilter::default()),
             level: None,
+            scratch: String::new(),
+            cleaned: String::new(),
         }
     }
 
     pub fn push(&mut self, mut entry: Entry) {
-        entry.message = scrub(&entry.message);
-        if self.level.is_none_or(|l| l == entry.level) && self.query.matches(&entry.message) {
+        entry.message = scrub_with_scratch(&entry.message, &mut self.cleaned, &mut self.scratch);
+        let lower = to_lowercase_string(&entry.message);
+        if self.level.is_none_or(|l| l == entry.level) && self.query.matches(&entry.message, &lower)
+        {
             self.visible.push_back(self.start + self.lines.len() as u64);
         }
         self.lines.push_back(entry);
+        self.lower.push_back(lower);
         self.trim();
     }
 
@@ -93,6 +123,7 @@ impl Journal {
                 self.visible.pop_front();
             }
             self.lines.pop_front();
+            self.lower.pop_front();
             self.start += 1;
         }
     }
@@ -101,12 +132,15 @@ impl Journal {
         self.query = Query::compile(filter);
         self.level = filter.level;
         self.visible.clear();
+        let query = &self.query;
+        let level = self.level;
         self.visible.extend(
             self.lines
                 .iter()
+                .zip(self.lower.iter())
                 .enumerate()
-                .filter(|(_, e)| {
-                    self.level.is_none_or(|l| l == e.level) && self.query.matches(&e.message)
+                .filter(|(_, (e, lower))| {
+                    level.is_none_or(|l| l == e.level) && query.matches(&e.message, lower)
                 })
                 .map(|(i, _)| self.start + i as u64),
         );
@@ -119,6 +153,7 @@ impl Journal {
     pub fn clear(&mut self) {
         self.start += self.lines.len() as u64;
         self.lines.clear();
+        self.lower.clear();
         self.visible.clear();
     }
 
@@ -161,65 +196,147 @@ fn is_uuid_token(s: &str) -> bool {
             .all(|(i, b)| [8, 13, 18, 23].contains(&i) || b.is_ascii_hexdigit())
 }
 
-fn scrub(text: &str) -> String {
+const SECRET_MARKERS: &[&str] = &[
+    "authorization",
+    "proxy-authorization",
+    "password",
+    "passwd",
+    "passphrase",
+    "pass=",
+    "pwd=",
+    "private_key",
+    "private-key",
+    "private key",
+    "privatekey",
+    "api_key",
+    "api-key",
+    "apikey",
+    "x-api-key",
+    "preshared",
+    "pre-shared",
+    "pre_shared",
+    "psk=",
+    "psk:",
+    "cookie",
+    "set-cookie",
+    "session=",
+    "otpauth",
+    "otp=",
+    "otp:",
+    "totp",
+    "hotp",
+    "secret",
+    "token",
+    "hwid",
+    "bearer ",
+    "bearer\t",
+    "bearer:",
+    "bearer=",
+    "credential",
+    "uuid",
+];
+
+fn strip_ansi_and_spoofing(text: &str, out: &mut String) {
+    out.clear();
+    out.reserve(text.len());
+    let mut chars = text.chars().peekable();
+    let mut pending_space = false;
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            match chars.peek().copied() {
+                Some('[') => {
+                    // ANSI CSI: ESC [ <params 0x30-0x3f>* <intermediates 0x20-0x2f>* <final 0x40-0x7e>
+                    chars.next();
+                    while let Some(&nc) = chars.peek() {
+                        chars.next();
+                        if ('@'..='~').contains(&nc) {
+                            break;
+                        }
+                    }
+                }
+                Some(']' | 'P' | 'X' | '^' | '_') => {
+                    // OSC / DCS / SOS / PM / APC terminated by BEL or ST (ESC \)
+                    chars.next();
+                    while let Some(nc) = chars.next() {
+                        if nc == '\x07' {
+                            break;
+                        }
+                        if nc == '\x1b' && chars.peek() == Some(&'\\') {
+                            chars.next();
+                            break;
+                        }
+                    }
+                }
+                Some('(' | ')' | '*' | '+' | '#') => {
+                    chars.next();
+                    chars.next();
+                }
+                Some('@'..='Z' | '\\'..='_') => {
+                    chars.next();
+                }
+                _ => {}
+            }
+            continue;
+        }
+        if c == '\u{009b}' {
+            // 8-bit C1 CSI introducer
+            while let Some(&nc) = chars.peek() {
+                chars.next();
+                if ('@'..='~').contains(&nc) {
+                    break;
+                }
+            }
+            continue;
+        }
+        if c.is_whitespace() {
+            if !out.is_empty() {
+                pending_space = true;
+            }
+            continue;
+        }
+        if c.is_control() || crate::validation::is_bidi(c) || crate::validation::is_zero_width(c) {
+            continue;
+        }
+        if pending_space {
+            out.push(' ');
+            pending_space = false;
+        }
+        out.push(c);
+    }
+}
+
+fn contains_secret_marker(cleaned: &str, scratch: &mut String) -> bool {
+    scratch.clear();
+    scratch.push_str(cleaned);
+    scratch.make_ascii_lowercase();
+    SECRET_MARKERS.iter().any(|key| scratch.contains(key))
+}
+
+fn scrub_with_scratch(text: &str, cleaned: &mut String, scratch: &mut String) -> String {
     let text = &text[..text.floor_char_boundary(4096.min(text.len()))];
-    let lower = text.to_ascii_lowercase();
-    if [
-        "authorization",
-        "proxy-authorization",
-        "password",
-        "passwd",
-        "passphrase",
-        "pass=",
-        "pwd=",
-        "private_key",
-        "private-key",
-        "private key",
-        "privatekey",
-        "api_key",
-        "api-key",
-        "apikey",
-        "x-api-key",
-        "preshared",
-        "pre-shared",
-        "pre_shared",
-        "psk=",
-        "psk:",
-        "cookie",
-        "set-cookie",
-        "session=",
-        "otpauth",
-        "otp=",
-        "otp:",
-        "totp",
-        "hotp",
-        "secret",
-        "token",
-        "hwid",
-        "bearer ",
-        "bearer\t",
-        "bearer:",
-        "bearer=",
-        "credential",
-        "uuid",
-    ]
-    .iter()
-    .any(|key| lower.contains(key))
-    {
+    strip_ansi_and_spoofing(text, cleaned);
+    if contains_secret_marker(cleaned, scratch) {
         return "[...]".into();
     }
-    text.split_whitespace()
-        .map(|s| {
-            let clean: String = s.chars().filter(|c| !c.is_control()).collect();
-            if clean.contains("://") || clean.contains('@') || is_uuid_token(&clean) {
-                "[...]".to_owned()
-            } else {
-                clean
-            }
-        })
-        .filter(|s| !s.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ")
+    let mut out = String::with_capacity(cleaned.len());
+    for token in cleaned.split(' ').filter(|s| !s.is_empty()) {
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        if token.contains("://") || token.contains('@') || is_uuid_token(token) {
+            out.push_str("[...]");
+        } else {
+            out.push_str(token);
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+fn scrub(text: &str) -> String {
+    let mut cleaned = String::new();
+    let mut scratch = String::new();
+    scrub_with_scratch(text, &mut cleaned, &mut scratch)
 }
 
 #[cfg(test)]
@@ -338,8 +455,17 @@ mod tests {
         }
         assert_eq!(
             scrub("Подключение\x1b[31m установлено"),
-            "Подключение[31m установлено"
+            "Подключение установлено"
         );
+        assert_eq!(scrub("title\x1b]0;spoofed\x07ok\u{009b}32m!"), "titleok!");
+        assert_eq!(
+            scrub("a\u{202a}b\u{202e}c\u{2066}d\u{2069}e\u{200e}f\u{200f}g\u{061c}h"),
+            "abcdefgh"
+        );
+        assert_eq!(scrub("pass\u{200b}word=secret"), "[...]");
+        assert_eq!(scrub("to\x00ken=abc"), "[...]");
+        assert_eq!(scrub("sec\x1b[31mret=xyz"), "[...]");
+        assert_eq!(scrub("line1\r\nline2\x07"), "line1 line2");
         assert_eq!(scrub("Подключение установлено"), "Подключение установлено");
         let mut bounded = Journal::new(usize::MAX);
         assert_eq!(bounded.limit, MAX_LOG_LIMIT);

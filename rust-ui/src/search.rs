@@ -64,32 +64,67 @@ impl Term {
     }
 }
 
+fn push_lower(dst: &mut String, src: &str) {
+    if src.is_ascii() {
+        let start = dst.len();
+        dst.push_str(src);
+        dst[start..].make_ascii_lowercase();
+    } else {
+        for c in src.chars() {
+            for lc in c.to_lowercase() {
+                dst.push(lc);
+            }
+        }
+    }
+}
+
+fn push_u16(dst: &mut String, mut value: u16) {
+    let mut buf = [0u8; 5];
+    let mut i = buf.len();
+    if value == 0 {
+        dst.push('0');
+        return;
+    }
+    while value > 0 {
+        i -= 1;
+        buf[i] = b'0' + (value % 10) as u8;
+        value /= 10;
+    }
+    if let Ok(s) = std::str::from_utf8(&buf[i..]) {
+        dst.push_str(s);
+    }
+}
+
 impl ProfileIndex {
     pub fn update(&mut self, source: &Arc<Vec<Profile>>, filter: &Filter) -> bool {
         // Never force a full catalog clone when the user stars a single row.
         if !self.source.ptr_eq(&Arc::downgrade(source)) {
             self.source = Arc::downgrade(source);
-            self.keys = source
-                .iter()
-                .map(|p| {
-                    format!(
-                        "{}\n{}\n{}\n{}\n{}",
-                        p.name, p.protocol, p.host, p.country, p.port
-                    )
-                    .to_lowercase()
-                })
-                .collect();
+            self.keys.clear();
+            self.keys.reserve(source.len());
+            for p in source.iter() {
+                let mut key = String::with_capacity(
+                    p.name.len() + p.protocol.len() + p.host.len() + p.country.len() + 10,
+                );
+                push_lower(&mut key, &p.name);
+                key.push('\n');
+                push_lower(&mut key, &p.protocol);
+                key.push('\n');
+                push_lower(&mut key, &p.host);
+                key.push('\n');
+                push_lower(&mut key, &p.country);
+                key.push('\n');
+                push_u16(&mut key, p.port);
+                self.keys.push(key);
+            }
         } else if self.previous.as_ref() == Some(filter) {
             return false;
         }
 
-        let terms: Vec<_> = filter
-            .text
-            .to_lowercase()
-            .split_whitespace()
-            .map(Term::parse)
-            .collect();
+        let lower_query = filter.text.to_lowercase();
+        let terms: Vec<_> = lower_query.split_whitespace().map(Term::parse).collect();
         self.rows.clear();
+        self.rows.reserve(source.len());
         self.rows.extend(
             source
                 .iter()
@@ -102,6 +137,7 @@ impl ProfileIndex {
                 .map(|(i, _)| i),
         );
         self.by_id.clear();
+        self.by_id.reserve(self.rows.len());
         self.by_id
             .extend(self.rows.iter().map(|&i| (source[i].id, i)));
         match filter.sort {

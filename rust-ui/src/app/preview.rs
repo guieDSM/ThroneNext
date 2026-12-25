@@ -80,16 +80,25 @@ impl Preview {
                     _ => None,
                 })
             }) {
-                std::fs::create_dir_all(&self.path).expect("create preview directory");
+                if let Err(err) = std::fs::create_dir_all(&self.path) {
+                    app.store.issue = Some(Issue::File);
+                    eprintln!("create preview directory failed: {err}");
+                    app.store.shutdown();
+                    return;
+                }
                 let pixels: Vec<_> = image.pixels.iter().flat_map(|c| c.to_array()).collect();
-                image::save_buffer(
+                if let Err(err) = image::save_buffer(
                     self.path.join(format!("{scene}.png")),
                     &pixels,
                     image.width() as u32,
                     image.height() as u32,
                     image::ColorType::Rgba8,
-                )
-                .expect("save preview");
+                ) {
+                    app.store.issue = Some(Issue::File);
+                    eprintln!("save preview failed: {err}");
+                    app.store.shutdown();
+                    return;
+                }
                 self.requested = false;
                 self.frames = 0;
                 self.scene += 1;

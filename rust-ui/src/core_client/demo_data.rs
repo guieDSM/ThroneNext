@@ -106,25 +106,30 @@ impl Records {
             data.latency.insert(id, latency);
             data.traffic.insert(id, (15 - id as u64) * 87_349_921);
         }
-        let direct = |v| Selector::site(v).unwrap().for_rule(Target::DIRECT, true);
+        let direct = |v| {
+            Selector::site(v)
+                .ok()
+                .map(|s| s.for_rule(Target::DIRECT, true))
+        };
+        let mut rules: Vec<Rule> = ["example.org", "192.168.0.0/16", "10.0.0.0/8"]
+            .into_iter()
+            .filter_map(direct)
+            .collect();
+        rules.extend([
+            Selector::App(r"C:\Apps\Player\player.exe".into()).for_rule(Target::DIRECT, true),
+            Rule {
+                name: "ads.example.net".into(),
+                domain_suffix: vec!["ads.example.net".into()],
+                action: Action::Reject,
+                kind: "custom".into(),
+                ..Rule::default()
+            },
+        ]);
         data.routes.insert(
             1,
             Route {
                 name: "Default".into(),
-                rules: vec![
-                    direct("example.org"),
-                    direct("192.168.0.0/16"),
-                    direct("10.0.0.0/8"),
-                    Selector::App(r"C:\Apps\Player\player.exe".into())
-                        .for_rule(Target::DIRECT, true),
-                    Rule {
-                        name: "ads.example.net".into(),
-                        domain_suffix: vec!["ads.example.net".into()],
-                        action: Action::Reject,
-                        kind: "custom".into(),
-                        ..Rule::default()
-                    },
-                ],
+                rules,
                 ..Route::default()
             },
         );
@@ -132,7 +137,7 @@ impl Records {
             2,
             Route {
                 name: "Work".into(),
-                rules: vec![direct("172.16.0.0/12")],
+                rules: direct("172.16.0.0/12").into_iter().collect(),
                 ..Route::default()
             },
         );

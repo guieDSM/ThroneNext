@@ -192,8 +192,8 @@ pub fn install_fonts(ctx: &egui::Context) {
                 .insert(name.to_owned(), FontData::from_owned(bytes).into());
             let list = match name {
                 "medium" => &mut medium_keys,
-                "fixed" => fonts.families.get_mut(&FontFamily::Monospace).unwrap(),
-                _ => fonts.families.get_mut(&FontFamily::Proportional).unwrap(),
+                "fixed" => fonts.families.entry(FontFamily::Monospace).or_default(),
+                _ => fonts.families.entry(FontFamily::Proportional).or_default(),
             };
             list.insert(0, name.to_owned());
         }

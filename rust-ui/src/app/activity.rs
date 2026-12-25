@@ -413,6 +413,7 @@ impl App {
         if changed || a.version != self.store.connection_version {
             a.version = self.store.connection_version;
             let q = a.query.trim().to_lowercase();
+            let mut buf = String::new();
             a.matches = self
                 .store
                 .connections
@@ -422,7 +423,20 @@ impl App {
                     q.is_empty()
                         || [&v.network, &v.destination, &v.domain, &v.process]
                             .iter()
-                            .any(|s| s.to_lowercase().contains(&q))
+                            .any(|s| {
+                                buf.clear();
+                                if s.is_ascii() {
+                                    buf.push_str(s);
+                                    buf.make_ascii_lowercase();
+                                } else {
+                                    for c in s.chars() {
+                                        for lc in c.to_lowercase() {
+                                            buf.push(lc);
+                                        }
+                                    }
+                                }
+                                buf.contains(&q)
+                            })
                 })
                 .map(|(i, _)| i)
                 .collect();

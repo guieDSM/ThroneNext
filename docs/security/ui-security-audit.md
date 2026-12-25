@@ -62,10 +62,10 @@ flowchart LR
 |---|---:|---:|---:|
 | **Critical** | 0 | 0 | 0 |
 | **High** | 1 | 1 | 0 |
-| **Medium** | 4 | 4 | 0 |
-| **Low** | 2 | 2 | 0 |
+| **Medium** | 6 | 6 | 0 |
+| **Low** | 3 | 3 | 0 |
 | **Info / Accepted Risk** | 1 | — | 1 |
-| **Итого** | **8** | **7** | **1** |
+| **Итого** | **11** | **10** | **1** |
 
 ---
 
@@ -148,6 +148,39 @@ flowchart LR
 3. **Сравнение `Secret` при автоочистке буфера:** `Clipboard::clear_own()` использует стандартный `PartialEq` (граница доверия — тот же пользователь рабочего стола).
 4. **Чтение системных шрифтов:** `design/tokens.rs::install_fonts()` читает только фиксированные пути системных шрифтов с безопасным откатом к встроенным шрифтам `egui`.
 
+### UI-SEC-09 [Medium] — Неполная очистка Unicode Bidi / zero-width символов и ANSI-последовательностей в `journal.rs`
+- **Статус:** Исправлено (Волна 3B)
+- **Файлы:** `rust-ui/src/journal.rs`, `rust-ui/src/validation.rs`
+- **Описание:**
+  - `scrub()` удалял лишь управляющие символы (`char::is_control()`), оставляя хвосты ANSI CSI/OSC/DCS/C1-последовательностей (например, `[31m` после `\x1b[31m`), символы Unicode Bidi Override/Isolate (`U+202A..=U+202E`, `U+2066..=U+2069`, `U+200E`, `U+200F`, `U+061C`), а также zero-width символы (`U+200B..=U+200D`, `U+FEFF`, `U+2060`).
+  - Невидимые или ESC-вставки внутри секретного маркера (например, `pass\u{200b}word=secret`, `to\u{202e}ken: ...`, `sec\x00ret=...`, `auth\x1b[31morization: ...`) позволяли обойти `SECRET_MARKERS`.
+- **Исправление:**
+  - Добавлена однопроходная функция `strip_ansi_and_spoofing()` (очищает CSI, OSC, DCS/SOS/PM/APC, 2/3-байтовые ESC включая `ESC ( B`, C1 CSI `U+009B`, control, Bidi и zero-width символы, нормализует пробелы), вызываемая **до** проверки `SECRET_MARKERS` и токенизации.
+  - Переиспользование буфера `scratch` в `Journal` одновременно убрало тысячи временных аллокаций при фильтрации и записи строк (см. `measure_lists`).
+- **Регрессионные тесты:** `journal::tests::redacts_extended_secret_markers_and_raw_uuids`, `adversarial_ui::journal_strips_bidi_ansi_and_control_spoofing_and_blocks_marker_evasion`.
+
+### UI-SEC-10 [Medium] — Тихое удаление zero-width/Bidi символов парсерами IDNA/URL и пробелы в валидации путей/маршрутов
+- **Статус:** Исправлено (Волна 3B)
+- **Файлы:** `rust-ui/src/validation.rs`, `rust-ui/src/core_client/ipc.rs`, `rust-ui/src/files.rs`, `rust-ui/src/routes.rs`
+- **Описание:**
+  - При прогоне `adversarial_ui.rs` обнаружено, что `url::Host::parse` (UTS #46 IDNA) молча вырезает `U+200B`, пропуская `"exam\u{200b}ple.org"` как `Ok("example.org")`. Аналогично `Url::parse` в `web_url()` и `resolver()` мог нормализовать невидимые символы до проверки.
+  - `validation::application()` не отклонял forward-slash UNC-пути (`//server/share/app.exe`), зарезервированные имена устройств Windows (`CLOCK$`, `CON`, `NUL`, `COM1`–`COM9`, `LPT1`–`LPT9`), завершающие точки/пробелы в сегментах и Bidi/zero-width символы.
+  - `ipc.rs::local()` использовал `char::is_numeric` (пропускал не-ASCII цифры вроде `²`) и не отклонял Bidi/zero-width символы.
+  - `files.rs::read()` для `Destination::Application` не отклонял `\n`/`\r`/`\0`/Bidi/zero-width (в отличие от multi-file picker).
+  - `routes.rs::Document::try_from()` не проверял верхний предел `rules.len() <= dto::MAX_RULES`.
+- **Исправление:** Вынесены общие предикаты `is_bidi()`, `is_zero_width()`, `is_windows_reserved_name()` (строго ASCII-цифры); усилены `validation::{name, host, web_url, resolver, application}`, `ipc::local()`, `files::read()` и `Document::try_from()`.
+- **Регрессионные тесты:** `adversarial_ui::{validation_and_ipc_reject_hostile_paths_ports_hosts_and_urls, routes_reject_corrupt_oversized_nested_and_source_injected_documents, files_reject_image_bombs_corrupt_images_and_hostile_har_or_import_files}`.
+
+### UI-SEC-11 [Low] — Приём `[]` и дублирующихся ключей в `preferences.rs`, переполнение `sequence + 1` в `state.rs` и остатки `unwrap()`/`expect()`
+- **Статус:** Исправлено (Волна 3B)
+- **Файлы:** `rust-ui/src/preferences.rs`, `rust-ui/src/state.rs`, `rust-ui/src/app/mod.rs`, `rust-ui/src/app/preview.rs`, `rust-ui/src/design/tokens.rs`, `rust-ui/src/core_client/mock.rs`
+- **Описание:**
+  - `Preferences::load()` использовал `serde_json::from_reader` напрямую, из-за чего пустой массив `[]` (благодаря `#[serde(default)]`) принимался как `Ok(Preferences::default())` вместо `Err(Issue::Storage)`, а дублирующиеся ключи не отвергались.
+  - `state.rs::accept()` вычислял `self.sequence + 1` без `checked_add`, а также отправлял `Effect::Event` для неиспользуемых UI событий (`State`, `Stats`, `Catalog`, `Test`).
+  - Вне `#[cfg(test)]` оставалось 6 вызовов `.unwrap()`/`.expect()` (`design/tokens.rs`, `app/mod.rs`, `app/preview.rs`, `core_client/mock.rs`).
+- **Исправление:** `Preferences::load()` переведён на `dto::strict_json` с обязательной проверкой `value.is_object()`. В `state.rs` используется `checked_add(1)`/`saturating_add`, а в `effects` передаются только `Capture`/`Log`/`Finished`. Все 6 не-тестовых `.unwrap()`/`.expect()` удалены (теперь **0** в `rust-ui/src/` вне `#[cfg(test)]`).
+- **Регрессионные тесты:** `adversarial_ui::{preferences_handle_corrupt_oversized_and_unknown_files_cleanly, store_handles_u64_max_sequence_repeats_rollbacks_and_5000_event_spam}`.
+
 ---
 
 ## 4. Аудит по подсистемам
@@ -175,4 +208,4 @@ flowchart LR
 
 ## 6. Заключение
 
-Клиент `rust-ui/` изначально спроектирован с чётким разделением ответственности (единая граница IPC с `throne-core`, отсутствие прямого доступа к движкам, сети ОС и базе данных, широкое применение `Secret`/`Zeroizing` и `strict_json`). В ходе формального аудита выявлено и устранено **7 находок** (1 High, 4 Medium, 2 Low), критических уязвимостей не обнаружено. Все исправления покрыты регрессионными юнит-тестами и проверены сквозным E2E-набором `rust-ui/tests/e2e_flows.rs` против живого `throne-core.exe`.
+Клиент `rust-ui/` изначально спроектирован с чётким разделением ответственности (единая граница IPC с `throne-core`, отсутствие прямого доступа к движкам, сети ОС и базе данных, широкое применение `Secret`/`Zeroizing` и `strict_json`). В ходе формального аудита и adversarial-тестирования (Волна 3B) выявлено и устранено **10 находок** (1 High, 6 Medium, 3 Low), критических уязвимостей не обнаружено. Все исправления покрыты регрессионными юнит-тестами, детерминированным набором `rust-ui/tests/adversarial_ui.rs` (включая Bidi/ANSI, image bombs, 20k HAR, ReDoS, `u64::MAX` sequence и коррупцию файлов) и проверены сквозным E2E-набором `rust-ui/tests/e2e_flows.rs` против живого `throne-core.exe`.

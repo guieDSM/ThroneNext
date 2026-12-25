@@ -61,9 +61,39 @@ pub enum Issue {
 
 pub type Checked<T> = Result<T, Issue>;
 
+pub(crate) fn is_bidi(c: char) -> bool {
+    matches!(
+        c,
+        '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{200e}' | '\u{200f}' | '\u{061c}'
+    )
+}
+
+pub(crate) fn is_zero_width(c: char) -> bool {
+    matches!(c, '\u{200b}'..='\u{200d}' | '\u{feff}' | '\u{2060}')
+}
+
+pub(crate) fn is_windows_reserved_name(segment: &str) -> bool {
+    let stem = segment
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_uppercase();
+    matches!(
+        stem.as_str(),
+        "CON" | "AUX" | "PRN" | "NUL" | "CLOCK$" | "CONIN$" | "CONOUT$"
+    ) || ["COM", "LPT"].iter().any(|prefix| {
+        stem.strip_prefix(prefix)
+            .is_some_and(|end| end.len() == 1 && end.as_bytes()[0].is_ascii_digit())
+    })
+}
+
 pub fn name(value: &str) -> Checked<String> {
     let value = value.trim();
-    if crate::core_client::dto::text(value, 256).is_err() || value.chars().count() > 128 {
+    if crate::core_client::dto::text(value, 256).is_err()
+        || value.chars().count() > 128
+        || value.chars().any(is_bidi)
+    {
         return Err(Issue::Name);
     }
     Ok(value.to_owned())
@@ -91,7 +121,9 @@ pub fn host(value: &str) -> Checked<String> {
     let value = value.trim().trim_end_matches('.');
     if value.is_empty()
         || value.contains(['/', '\\', '#', '?', '@', '%'])
-        || value.chars().any(char::is_whitespace)
+        || value
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || is_bidi(c) || is_zero_width(c))
     {
         return Err(Issue::Host);
     }
@@ -121,7 +153,9 @@ pub fn host(value: &str) -> Checked<String> {
 pub fn web_url(value: &str) -> Checked<Url> {
     let value = value.trim();
     if value.contains('\\')
-        || value.chars().any(|c| c.is_control() || c.is_whitespace())
+        || value
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || is_bidi(c) || is_zero_width(c))
         || !value.contains("://")
     {
         return Err(Issue::Url);
@@ -139,7 +173,11 @@ pub fn web_url(value: &str) -> Checked<Url> {
 }
 
 pub fn resolver(value: &str) -> Checked<()> {
-    if value.len() > 2048 {
+    if value.len() > 2048
+        || value
+            .chars()
+            .any(|c| c.is_control() || is_bidi(c) || is_zero_width(c))
+    {
         return Err(Issue::Dns);
     }
     if matches!(value, "local" | "localhost")
@@ -202,12 +240,18 @@ pub fn application(value: &str) -> Checked<String> {
         && path[1] == b':'
         && matches!(path[2], b'\\' | b'/')
         && value.to_ascii_lowercase().ends_with(".exe");
-    if !(windows || value.starts_with('/'))
+    if !(windows || (value.starts_with('/') && !value.starts_with("//")))
         || value.ends_with('/')
         || (windows && value[2..].contains(':'))
         || value.contains(['*', '?', '"', '|', '<', '>'])
-        || value.chars().any(char::is_control)
+        || value
+            .chars()
+            .any(|c| c.is_control() || is_bidi(c) || is_zero_width(c))
         || value.split(['/', '\\']).any(|s| matches!(s, ".." | "."))
+        || (windows
+            && value[3..]
+                .split(['/', '\\'])
+                .any(|seg| seg.ends_with([' ', '.']) || is_windows_reserved_name(seg)))
     {
         return Err(Issue::Application);
     }

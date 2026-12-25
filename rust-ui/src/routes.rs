@@ -37,6 +37,9 @@ impl TryFrom<Value> for Document {
         }
         if !raw || inner.get("rules").is_some() {
             let rules = inner["rules"].as_array().ok_or("expected route rules")?;
+            if rules.len() > dto::MAX_RULES {
+                return Err("too many rules");
+            }
             if !rules.iter().all(Value::is_object) {
                 return Err("invalid rule");
             }

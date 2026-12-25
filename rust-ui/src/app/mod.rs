@@ -141,14 +141,14 @@ impl App {
         tokens::install_fonts(ctx);
         tokens::install_style(ctx, prefs.theme, prefs.reduce_motion);
         let logo = image::load_from_memory(platform::LOGO)
-            .expect("bundled PNG")
-            .resize_exact(96, 96, image::imageops::FilterType::Lanczos3)
-            .to_rgba8();
-        let logo = ctx.load_texture(
-            "ThroneNext",
-            egui::ColorImage::from_rgba_unmultiplied([96, 96], &logo),
-            egui::TextureOptions::LINEAR,
-        );
+            .map(|img| {
+                let rgba = img
+                    .resize_exact(96, 96, image::imageops::FilterType::Lanczos3)
+                    .to_rgba8();
+                egui::ColorImage::from_rgba_unmultiplied([96, 96], &rgba)
+            })
+            .unwrap_or_else(|_| egui::ColorImage::filled([96, 96], Color32::TRANSPARENT));
+        let logo = ctx.load_texture("ThroneNext", logo, egui::TextureOptions::LINEAR);
         let mut shell = Shell::new(ctx, options.no_tray);
         if let Err(e) = shell.keys(prefs.hotkeys) {
             prefs.hotkeys = false;

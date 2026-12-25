@@ -436,11 +436,14 @@ impl App {
             ui.available_width(),
         );
         c::line(ui, 36., |ui| {
+            let tag_label = l.t("Метка для правил", "Tag for rules");
             ui.add_sized(
                 [ui.available_width() - 126., layout::CONTROL],
                 egui::TextEdit::singleline(&mut b.tag)
-                    .hint_text(l.t("Метка для правил", "Tag for rules")),
-            );
+                    .char_limit(96)
+                    .hint_text(tag_label),
+            )
+            .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::TextEdit, true, tag_label));
             c::trailing(ui, |ui| {
                 if c::plain(ui, l.add(), icon::PLUS).clicked() {
                     self.dialog_issue = b.add(route).err();

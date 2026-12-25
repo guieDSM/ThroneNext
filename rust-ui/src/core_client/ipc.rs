@@ -57,23 +57,13 @@ fn local(path: &Path) -> bool {
                 let Some(s) = s.to_str() else {
                     return false;
                 };
-                if s.contains([':', '\0']) || s.ends_with([' ', '.']) {
-                    return false;
-                }
-                let stem = s
-                    .split('.')
-                    .next()
-                    .unwrap_or_default()
-                    .trim()
-                    .to_ascii_uppercase();
-                if matches!(
-                    stem.as_str(),
-                    "CON" | "AUX" | "PRN" | "NUL" | "CLOCK$" | "CONIN$" | "CONOUT$"
-                ) || ["COM", "LPT"].iter().any(|prefix| {
-                    stem.strip_prefix(prefix).is_some_and(|end| {
-                        end.chars().count() == 1 && end.chars().all(char::is_numeric)
+                if s.contains([':', '\0'])
+                    || s.ends_with([' ', '.'])
+                    || s.chars().any(|ch| {
+                        crate::validation::is_bidi(ch) || crate::validation::is_zero_width(ch)
                     })
-                }) {
+                    || crate::validation::is_windows_reserved_name(s)
+                {
                     return false;
                 }
             }

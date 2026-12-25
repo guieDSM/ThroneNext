@@ -416,20 +416,25 @@ impl App {
                 });
             }
         });
-        let points: Vec<_> = self.store.rates.iter().copied().collect();
         let height = (bottom - ui.cursor().top() - 5.).clamp(70., 240.);
-        graph(ui, &points, l, height, running);
+        graph(ui, &self.store.rates, l, height, running);
     }
 }
 
 /// A shared linear scale keeps the two directions comparable. Long breaks in
 /// observation (e.g. time spent in the tray) are gaps, never interpolated.
-fn graph(ui: &mut Ui, points: &[Rate], l: Lang, height: f32, running: bool) {
+fn graph(
+    ui: &mut Ui,
+    points: &std::collections::VecDeque<Rate>,
+    l: Lang,
+    height: f32,
+    running: bool,
+) {
     let p = Palette::get(ui);
     let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
     let plot = Rect::from_min_max(rect.min + vec2(1., 10.), rect.max - vec2(1., 21.));
     let painter = ui.painter();
-    let last = points.last().map(|s| s.at).unwrap_or_default();
+    let last = points.back().map(|s| s.at).unwrap_or_default();
     let visible = points.iter().filter(|s| s.at > last - 60);
     let peak = visible
         .clone()
@@ -494,7 +499,7 @@ fn graph(ui: &mut Ui, points: &[Rate], l: Lang, height: f32, running: bool) {
             .min_by_key(|s| (x(s.at) - mouse.x).abs() as i32)
             .filter(|s| (x(s.at) - mouse.x).abs() <= plot.width() / 59.)
     });
-    if let Some(point) = hover.or(points.last()) {
+    if let Some(point) = hover.or(points.back()) {
         let x = x(point.at).clamp(plot.left() + 3., plot.right() - 3.);
         if hover.is_some() {
             painter.vline(x, plot.y_range(), Stroke::new(1_f32, p.subtle));

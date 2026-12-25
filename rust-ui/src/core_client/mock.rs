@@ -592,7 +592,9 @@ impl Peer {
                     return Err(Error::NotFound);
                 }
                 for id in ids {
-                    self.data.profiles.get_mut(&id).unwrap().0 = group_id;
+                    if let Some(entry) = self.data.profiles.get_mut(&id) {
+                        entry.0 = group_id;
+                    }
                     self.profile_order.remove(&id);
                 }
                 Reply::Ok
@@ -649,21 +651,22 @@ impl Peer {
                             .ok_or(Error::NotFound)
                     })
                     .collect::<Result<Vec<_>>>()?;
-                let links = || {
+                let links = || -> Result<String> {
                     items
                         .iter()
                         .map(|p| {
-                            format!("throne://add/{}", encode64(&serde_json::to_vec(p).unwrap()))
+                            let raw = serde_json::to_vec(p).map_err(|_| Error::InvalidProfile)?;
+                            Ok(format!("throne://add/{}", encode64(&raw)))
                         })
-                        .collect::<Vec<_>>()
-                        .join("\n")
+                        .collect::<Result<Vec<_>>>()
+                        .map(|v| v.join("\n"))
                 };
                 Reply::Export(Secret(match format {
                     ExportFormat::Json => {
                         serde_json::to_string_pretty(&items).map_err(|_| Error::InvalidProfile)?
                     }
-                    ExportFormat::Links => links(),
-                    ExportFormat::Base64 => encode64(links().as_bytes()),
+                    ExportFormat::Links => links()?,
+                    ExportFormat::Base64 => encode64(links()?.as_bytes()),
                 }))
             }
             Refresh { group_id } => {

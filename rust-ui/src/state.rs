@@ -513,7 +513,7 @@ impl Store {
                 if sequence <= self.sequence {
                     return Ok(());
                 }
-                if sequence != self.sequence + 1 {
+                if self.sequence.checked_add(1) != Some(sequence) {
                     self.dirty = true;
                     if !self.pending(Purpose::Status) {
                         self.queue(Command::Status {}, Purpose::Status);
@@ -545,7 +545,12 @@ impl Store {
                     }
                     _ => {}
                 }
-                self.effects.push_back(Effect::Event(event));
+                if matches!(
+                    event,
+                    Event::Capture(_) | Event::Log { .. } | Event::Finished { .. }
+                ) {
+                    self.effects.push_back(Effect::Event(event));
+                }
             }
             Frame::Response { id, result } => {
                 let (purpose, _) = self.pending.remove(&id).ok_or(Issue::Protocol)?;
@@ -738,7 +743,7 @@ impl Store {
                 let n = rows.len();
                 self.staged_connections.extend(rows);
                 if n == PAGE as usize && self.staged_connections.len() < 10_000 {
-                    let offset = offset + n as u32;
+                    let offset = offset.saturating_add(n as u32);
                     self.queue(
                         Command::Connections {
                             offset,

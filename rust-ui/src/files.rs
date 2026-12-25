@@ -38,7 +38,7 @@ pub enum FileResult {
     Saved,
 }
 
-fn qr_text(bytes: &[u8]) -> Checked<Secret> {
+pub fn qr_text(bytes: &[u8]) -> Checked<Secret> {
     let mut image = image::ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .map_err(|_| Issue::NoQr)?;
@@ -103,7 +103,7 @@ pub fn qr(data: &str) -> Checked<image::GrayImage> {
 
 /// Reduce the capture on the file worker. The UI only receives unique host
 /// names, never HAR headers, cookies, request paths or response bodies.
-fn har_hosts(data: &[u8]) -> Checked<Secret> {
+pub fn har_hosts(data: &[u8]) -> Checked<Secret> {
     let value =
         crate::core_client::dto::strict_json(data, MAX_DOCUMENT).map_err(|_| Issue::Json)?;
     let entries = value["log"]["entries"].as_array().ok_or(Issue::Json)?;
@@ -156,12 +156,19 @@ fn open_nofollow(path: &Path) -> std::io::Result<std::fs::File> {
     opts.open(path)
 }
 
-fn read(path: &Path, mut dest: Destination) -> Checked<FileResult> {
+pub fn read(path: &Path, mut dest: Destination) -> Checked<FileResult> {
     if dest == Destination::Application {
-        return Ok(FileResult::Read(
-            Secret(path.to_str().ok_or(Issue::Encoding)?.to_owned()),
-            dest,
-        ));
+        let text = path
+            .to_str()
+            .filter(|s| {
+                !s.chars().any(|c| {
+                    matches!(c, '\n' | '\r' | '\0')
+                        || crate::validation::is_bidi(c)
+                        || crate::validation::is_zero_width(c)
+                })
+            })
+            .ok_or(Issue::Encoding)?;
+        return Ok(FileResult::Read(Secret(text.to_owned()), dest));
     }
     let pre = std::fs::symlink_metadata(path).map_err(|_| Issue::File)?;
     if is_reparse(&pre) || !pre.is_file() || pre.len() > MAX_DOCUMENT as u64 {

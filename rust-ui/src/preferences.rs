@@ -231,8 +231,19 @@ impl Preferences {
         if is_reparse(&meta) || !meta.is_file() || meta.len() > MAX_PREFS_BYTES {
             return Err(Issue::Storage);
         }
-        let mut prefs: Self =
-            serde_json::from_reader(f.take(MAX_PREFS_BYTES + 1)).map_err(|_| Issue::Storage)?;
+        let mut raw = Vec::with_capacity(meta.len() as usize);
+        f.take(MAX_PREFS_BYTES + 1)
+            .read_to_end(&mut raw)
+            .map_err(|_| Issue::Storage)?;
+        if raw.len() as u64 > MAX_PREFS_BYTES {
+            return Err(Issue::Storage);
+        }
+        let value = crate::core_client::dto::strict_json(&raw, MAX_PREFS_BYTES as usize)
+            .map_err(|_| Issue::Storage)?;
+        if !value.is_object() {
+            return Err(Issue::Storage);
+        }
+        let mut prefs: Self = serde_json::from_value(value).map_err(|_| Issue::Storage)?;
         if prefs.favorites.len() > MAX_FAVORITES {
             return Err(Issue::Storage);
         }
