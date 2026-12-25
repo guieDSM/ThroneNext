@@ -18,7 +18,7 @@
 - **Название нового самостоятельного приложения:** **Vaelis** (`vaelis-core`, `vaelis-ui`, `vaelis-mcp`).
 - **Лицензия:** **`GPL-3.0-only`** (полноценный open-source VPN-клиент).
 - Новая Rust-версия написана полностью с нуля и **не является форком Throne/Nekoray**. Миграция старых баз/профилей `ThroneNext` сохраняется только как опциональный односторонний импорт.
-- **Концепты оригинального логотипа Vaelis готовы на выбор (чистая абстрактная геометрия, без букв):** см. витрину [docs/design/logo-concepts/vaelis-logo-showcase.png](design/logo-concepts/vaelis-logo-showcase.png) (5 вариантов: `1. Eclipse Portal`, `2. Stealth Aperture`, `3. Obsidian Star`, `4. Prism Crystal`, `5. Hex Monolith` + SVG-исходники и превью трея 32px/16px).
+- **Концепты оригинального логотипа Vaelis готовы на выбор (студийный 3D PBR / Liquid Glass / SVG, без букв):** см. витрину [docs/design/logo-concepts/vaelis-logo-showcase.png](design/logo-concepts/vaelis-logo-showcase.png) (5 вариантов от Gemini Carbon: `1. Obsidian Veil`, `2. Hidden Alcove`, `3. Möbius Vortex`, `4. Titanium Shutter`, `5. Obsidian Weave` + реальные превью трея 64px/32px/16px на тёмном и светлом фоне).
 - Подробный чеклист выделения: [docs/ROADMAP-STANDALONE.md](ROADMAP-STANDALONE.md) и автоматизация в [tools/rebrand/README.md](../tools/rebrand/README.md).
 
 ---
