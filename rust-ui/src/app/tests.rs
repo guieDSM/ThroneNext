@@ -154,6 +154,7 @@ fn compact_exception_keeps_confirmation_visible_and_can_cancel_restart() {
     w.size = layout::MIN.into();
     w.app.prefs.lang = Lang::Ru;
     w.app.prefs.theme = Appearance::Dark;
+    w.app.prefs.theme_preset = "apple-dark".into();
     w.app.toggle(&w.ctx);
     w.until(|a| a.store.link.phase == Phase::Online);
     w.app.exception(None, Some("music.example.net".into()));

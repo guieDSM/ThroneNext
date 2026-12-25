@@ -27,6 +27,7 @@ use crate::{
     core_client::{Backend, Client, Command as Op, Event, Reply, WireLevel, dto},
     design::{
         components as c,
+        themes::{self, CornerStyle, CustomThemeFile, Density, ThemeRuntime, ThemeWatcher},
         tokens::{self, Appearance, Palette, body, icon_font, layout, medium, size},
     },
     files::{self, Clipboard, Destination, FileJob, FileResult, Files},
@@ -86,13 +87,45 @@ pub fn run() -> eframe::Result {
     eframe::run_native("ThroneNext", native, create)
 }
 
+#[derive(Clone, PartialEq, Eq)]
+struct StyleKey {
+    lang: Lang,
+    theme: Appearance,
+    preset: String,
+    accent: Option<String>,
+    density: Density,
+    font_scale: u16,
+    corner_style: CornerStyle,
+    reduce_motion: bool,
+    custom_rev: usize,
+}
+
+impl StyleKey {
+    fn from_prefs(prefs: &Preferences, custom_rev: usize) -> Self {
+        Self {
+            lang: prefs.lang,
+            theme: prefs.theme,
+            preset: prefs.theme_preset.clone(),
+            accent: prefs.accent_override.clone(),
+            density: prefs.density,
+            font_scale: prefs.font_scale,
+            corner_style: prefs.corner_style,
+            reduce_motion: prefs.reduce_motion,
+            custom_rev,
+        }
+    }
+}
+
 struct App {
     backend: Backend,
     client: Option<Client>,
     store: Store,
     prefs: Preferences,
     prefs_path: Option<PathBuf>,
-    applied: (Lang, Appearance, bool),
+    custom_themes: Vec<CustomThemeFile>,
+    custom_rev: usize,
+    theme_watcher: ThemeWatcher,
+    applied: StyleKey,
     shell: Shell,
     files: Files,
     file_origin: u64,
@@ -133,13 +166,36 @@ impl App {
             prefs.lang = lang;
         }
         if let Some(theme) = options.theme {
-            prefs.theme = theme;
+            prefs.theme_preset = theme;
         }
         if options.preview.is_some() {
             prefs.reduce_motion = true;
         }
+        let custom_themes = themes::load_custom_themes(
+            prefs_path
+                .as_deref()
+                .and_then(|p| p.parent())
+                .map(|d| d.join("themes"))
+                .as_deref(),
+        );
+        themes::sync_appearance_base(&mut prefs, &custom_themes);
         tokens::install_fonts(ctx);
-        tokens::install_style(ctx, prefs.theme, prefs.reduce_motion);
+        let (light, dark, forced_dark) = themes::resolve_theme_pair(&prefs, &custom_themes);
+        let runtime = ThemeRuntime::from_parts(
+            light,
+            dark,
+            forced_dark,
+            prefs.density,
+            prefs.corner_style,
+            prefs.font_scale,
+        );
+        tokens::install_runtime(ctx, prefs.theme, runtime, prefs.reduce_motion);
+        let mut theme_watcher = ThemeWatcher::default();
+        let themes_dir = prefs_path
+            .as_deref()
+            .and_then(|p| p.parent())
+            .map(|d| d.join("themes"));
+        theme_watcher.seed(prefs_path.as_deref(), themes_dir.as_deref());
         let logo = image::load_from_memory(platform::LOGO)
             .map(|img| {
                 let rgba = img
@@ -154,17 +210,22 @@ impl App {
             prefs.hotkeys = false;
             store.issue = Some(e);
         }
+        let mut settings = settings::SettingsView::default();
+        settings.theme_editor.accent_input = prefs.accent_override.clone().unwrap_or_default();
         let mut app = Self {
             backend: options.backend,
             client: None,
             store,
-            applied: (prefs.lang, prefs.theme, prefs.reduce_motion),
+            applied: StyleKey::from_prefs(&prefs, 0),
             log: Journal::new(prefs.log_limit),
             activity: activity::Activity::default(),
-            settings: settings::SettingsView::default(),
+            settings,
             catalog: catalog::Catalog::default(),
             prefs,
             prefs_path,
+            custom_themes,
+            custom_rev: 0,
+            theme_watcher,
             shell,
             files: Files::default(),
             file_origin: 0,
@@ -399,12 +460,73 @@ impl App {
         }
     }
 
+    pub(super) fn themes_dir(&self) -> Option<PathBuf> {
+        self.prefs_path
+            .as_deref()
+            .and_then(|p| p.parent())
+            .map(|d| d.join("themes"))
+    }
+
+    pub(super) fn apply_theme_now(&mut self, ctx: &Context) {
+        self.custom_rev = self.custom_rev.wrapping_add(1);
+        let (light, dark, forced_dark) =
+            themes::resolve_theme_pair(&self.prefs, &self.custom_themes);
+        let runtime = ThemeRuntime::from_parts(
+            light,
+            dark,
+            forced_dark,
+            self.prefs.density,
+            self.prefs.corner_style,
+            self.prefs.font_scale,
+        );
+        tokens::install_runtime(ctx, self.prefs.theme, runtime, self.prefs.reduce_motion);
+        self.applied = StyleKey::from_prefs(&self.prefs, self.custom_rev);
+        self.set_title(ctx);
+    }
+
+    fn hot_reload_themes(&mut self, ctx: &Context) {
+        if self.prefs_path.is_none() || self.preview.is_some() {
+            return;
+        }
+        if ctx.input(|i| i.viewport().minimized == Some(true)) {
+            return;
+        }
+        let themes_dir = self.themes_dir();
+        let update =
+            self.theme_watcher
+                .poll(ctx, self.prefs_path.as_deref(), themes_dir.as_deref());
+        let mut changed = false;
+        if update.themes_changed {
+            self.custom_themes = themes::load_custom_themes(themes_dir.as_deref());
+            changed = true;
+        }
+        if update.prefs_changed
+            && let Ok(disk) = Preferences::load(self.prefs_path.as_deref())
+        {
+            self.prefs.theme = disk.theme;
+            self.prefs.theme_preset = disk.theme_preset;
+            self.prefs.accent_override = disk.accent_override;
+            self.prefs.density = disk.density;
+            self.prefs.font_scale = disk.font_scale;
+            self.prefs.corner_style = disk.corner_style;
+            self.prefs.compact_sidebar = disk.compact_sidebar;
+            self.prefs.show_speed_graph = disk.show_speed_graph;
+            self.prefs.lang = disk.lang;
+            self.prefs.reduce_motion = disk.reduce_motion;
+            self.settings.theme_editor.accent_input =
+                self.prefs.accent_override.clone().unwrap_or_default();
+            changed = true;
+        }
+        if changed {
+            themes::sync_appearance_base(&mut self.prefs, &self.custom_themes);
+            self.apply_theme_now(ctx);
+        }
+    }
+
     fn sync_shell(&mut self, ctx: &Context) {
-        let style = (self.prefs.lang, self.prefs.theme, self.prefs.reduce_motion);
+        let style = StyleKey::from_prefs(&self.prefs, self.custom_rev);
         if style != self.applied {
-            self.applied = style;
-            tokens::install_style(ctx, self.prefs.theme, self.prefs.reduce_motion);
-            self.set_title(ctx);
+            self.apply_theme_now(ctx);
         }
         let link = &self.store.link;
         let cap = &self.store.capabilities;
@@ -702,6 +824,8 @@ impl App {
             }
             if let Err(e) = self.prefs.save(path) {
                 self.store.issue = Some(e);
+            } else {
+                self.theme_watcher.record_prefs_saved(path);
             }
         }
     }
@@ -714,7 +838,12 @@ impl App {
         }
         if ctx.input(|i| i.viewport().close_requested()) {
             ctx.send_viewport_cmd(Window::CancelClose);
+            // Hide to tray only on an interactive close of a visible window.
+            // A close sent while already hidden (e.g. installer/Restart Manager)
+            // initiates a real shutdown so the core can restore network state.
             if self.prefs.close_to_tray
+                && !self.hidden.get()
+                && !self.quit_requested
                 && self.shell.available()
                 && self.store.link.phase != Phase::Closing
             {
@@ -739,6 +868,7 @@ impl App {
         self.observe(ctx);
         self.clipboard.tick(ctx);
         if !self.hidden.get() {
+            self.hot_reload_themes(ctx);
             if !self.quit_requested {
                 self.shortcuts(ctx);
             }

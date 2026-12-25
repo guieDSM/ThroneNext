@@ -2980,6 +2980,7 @@ dependencies = [
  "global-hotkey",
  "image",
  "ipnet",
+ "libc",
  "percent-encoding",
  "psl",
  "qrcode",

@@ -1,7 +1,11 @@
 //! Local presentation state. No URLs, form contents, credentials or logs.
 use crate::{
     core_client::Backend,
-    design::tokens::Appearance,
+    design::{
+        themes::{self, CornerStyle, Density},
+        tokens::Appearance,
+    },
+    files::{is_reparse, open_regular_nofollow},
     i18n::Lang,
     model::Id,
     validation::{Checked, Issue},
@@ -16,11 +20,35 @@ use std::{
     path::{Path, PathBuf},
 };
 
+fn default_theme_preset() -> String {
+    themes::SYSTEM_PRESET.into()
+}
+fn default_font_scale() -> u16 {
+    100
+}
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Preferences {
     pub lang: Lang,
     pub theme: Appearance,
+    #[serde(default = "default_theme_preset")]
+    pub theme_preset: String,
+    #[serde(default)]
+    pub accent_override: Option<String>,
+    #[serde(default)]
+    pub density: Density,
+    #[serde(default = "default_font_scale")]
+    pub font_scale: u16,
+    #[serde(default)]
+    pub corner_style: CornerStyle,
+    #[serde(default)]
+    pub compact_sidebar: bool,
+    #[serde(default = "default_true")]
+    pub show_speed_graph: bool,
     pub reduce_motion: bool,
     pub close_to_tray: bool,
     pub hotkeys: bool,
@@ -37,6 +65,13 @@ impl Default for Preferences {
         Self {
             lang: Lang::Ru,
             theme: Appearance::System,
+            theme_preset: themes::SYSTEM_PRESET.into(),
+            accent_override: None,
+            density: Density::Standard,
+            font_scale: 100,
+            corner_style: CornerStyle::Apple,
+            compact_sidebar: false,
+            show_speed_graph: true,
             reduce_motion: false,
             close_to_tray: true,
             hotkeys: false,
@@ -52,13 +87,13 @@ impl Default for Preferences {
 
 pub struct Options {
     pub backend: Backend,
-    pub theme: Option<Appearance>,
+    pub theme: Option<String>,
     pub lang: Option<Lang>,
     pub no_tray: bool,
     pub no_save: bool,
     pub preview: Option<PathBuf>,
 }
-pub const USAGE: &str = "throne-ui [--mock | --empty | --core ABSOLUTE_PATH [--data-dir ABSOLUTE_DIR] [--engine-dir ABSOLUTE_DIR]] [--lang ru|en] [--theme system|light|dark] [--no-tray] [--no-save] [--preview-dir DIRECTORY]";
+pub const USAGE: &str = "throne-ui [--mock | --empty | --core ABSOLUTE_PATH [--data-dir ABSOLUTE_DIR] [--engine-dir ABSOLUTE_DIR]] [--lang ru|en] [--theme system|light|dark|PRESET_ID|custom:ID] [--no-tray] [--no-save] [--preview-dir DIRECTORY]";
 
 impl Options {
     pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Self, &'static str> {
@@ -122,12 +157,11 @@ impl Options {
                     })
                 }
                 Some("--theme") => {
-                    theme = Some(match args.next().as_deref().and_then(|a| a.to_str()) {
-                        Some("system") => Appearance::System,
-                        Some("light") => Appearance::Light,
-                        Some("dark") => Appearance::Dark,
-                        _ => return Err(USAGE),
-                    })
+                    let raw = args.next().ok_or(USAGE)?;
+                    let Some(preset) = raw.to_str().and_then(themes::normalize_cli_theme) else {
+                        return Err(USAGE);
+                    };
+                    theme = Some(preset);
                 }
                 Some("--no-tray") => no_tray = true,
                 Some("--no-save") => no_save = true,
@@ -153,10 +187,14 @@ impl Options {
         })
     }
 
-    pub fn file(&self) -> Option<PathBuf> {
+    pub fn config_dir(&self) -> Option<PathBuf> {
         if self.no_save {
             return None;
         }
+        Self::default_config_dir()
+    }
+
+    pub fn default_config_dir() -> Option<PathBuf> {
         let root = if cfg!(windows) {
             env::var_os("LOCALAPPDATA").map(PathBuf::from)
         } else if cfg!(target_os = "macos") {
@@ -169,7 +207,11 @@ impl Options {
         if !root.is_absolute() {
             return None;
         }
-        Some(root.join("ThroneNext-UI").join(if self.backend.demo() {
+        Some(root.join("ThroneNext-UI"))
+    }
+
+    pub fn file(&self) -> Option<PathBuf> {
+        Some(self.config_dir()?.join(if self.backend.demo() {
             "demo.json"
         } else {
             "ui.json"
@@ -179,35 +221,6 @@ impl Options {
 
 const MAX_PREFS_BYTES: u64 = 512 * 1024;
 const MAX_FAVORITES: usize = 10_000;
-
-fn is_reparse(meta: &fs::Metadata) -> bool {
-    if meta.file_type().is_symlink() {
-        return true;
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        meta.file_attributes() & 0x0400 != 0
-    }
-    #[cfg(not(windows))]
-    false
-}
-
-fn open_regular_nofollow(path: &Path) -> std::io::Result<fs::File> {
-    let mut opts = fs::OpenOptions::new();
-    opts.read(true);
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        opts.custom_flags(0x0020_0000); // FILE_FLAG_OPEN_REPARSE_POINT
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(0x20000); // O_NOFOLLOW (checked via symlink_metadata below too)
-    }
-    opts.open(path)
-}
 
 impl Preferences {
     pub fn load(file: Option<&Path>) -> Checked<Self> {
@@ -240,13 +253,29 @@ impl Preferences {
         }
         let value = crate::core_client::dto::strict_json(&raw, MAX_PREFS_BYTES as usize)
             .map_err(|_| Issue::Storage)?;
-        if !value.is_object() {
+        let Some(obj) = value.as_object() else {
+            return Err(Issue::Storage);
+        };
+        let has_preset = obj.contains_key("theme_preset");
+        let mut prefs: Self = serde_json::from_value(value).map_err(|_| Issue::Storage)?;
+        if !has_preset {
+            prefs.theme_preset = match prefs.theme {
+                Appearance::System => themes::SYSTEM_PRESET.into(),
+                Appearance::Light => "apple-light".into(),
+                Appearance::Dark => "apple-dark".into(),
+            };
+        } else if !themes::valid_preset(&prefs.theme_preset) {
             return Err(Issue::Storage);
         }
-        let mut prefs: Self = serde_json::from_value(value).map_err(|_| Issue::Storage)?;
+        if let Some(hex) = &prefs.accent_override
+            && themes::parse_hex_color(hex).is_none()
+        {
+            return Err(Issue::Storage);
+        }
         if prefs.favorites.len() > MAX_FAVORITES {
             return Err(Issue::Storage);
         }
+        prefs.font_scale = prefs.font_scale.clamp(85, 130);
         prefs.log_limit = prefs.log_limit.clamp(200, 10000);
         if !prefs.remember_selection {
             prefs.selected = None;
@@ -307,6 +336,31 @@ mod tests {
         let options = parse("--preview-dir frames").unwrap();
         assert!(options.no_tray && options.file().is_none());
         assert!(parse("--lang fr").is_err());
+        assert_eq!(
+            parse("--theme midnight-oled").unwrap().theme.as_deref(),
+            Some("midnight-oled")
+        );
+        assert_eq!(
+            parse("--theme dark").unwrap().theme.as_deref(),
+            Some("apple-dark")
+        );
+        assert!(parse("--theme ../evil").is_err());
+    }
+
+    #[test]
+    fn legacy_ui_json_loads_with_theme_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("ui.json");
+        fs::write(&file, r#"{"lang":"en","theme":"dark","log_limit":500}"#).unwrap();
+        let loaded = Preferences::load(Some(&file)).unwrap();
+        assert_eq!(loaded.theme, Appearance::Dark);
+        assert_eq!(loaded.theme_preset, "apple-dark");
+        assert_eq!(loaded.density, Density::Standard);
+        assert_eq!(loaded.corner_style, CornerStyle::Apple);
+        assert_eq!(loaded.font_scale, 100);
+        assert!(loaded.show_speed_graph);
+        assert!(!loaded.compact_sidebar);
+        assert!(loaded.accent_override.is_none());
     }
 
     #[test]

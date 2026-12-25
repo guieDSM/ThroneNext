@@ -14,6 +14,8 @@ use std::{
 const PAGE: u16 = 128;
 // Match the v1 SDK window. Queued requests keep their correlation IDs.
 const MAX_PENDING: usize = 4;
+// Safe aggregate ceiling across all groups (MAX_PROFILES is enforced per group).
+const MAX_TOTAL_PROFILES: usize = 100_000;
 const TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -176,6 +178,8 @@ pub enum Effect {
 struct Loading {
     generation: u64,
     profiles: Vec<Profile>,
+    active_group: Option<Id>,
+    group_count: usize,
     groups: VecDeque<Id>,
     waiting: bool,
 }
@@ -539,7 +543,7 @@ impl Store {
                     }
                     Event::Test { result, .. }
                         if self.test_results.contains_key(&result.profile_id)
-                            || self.test_results.len() < MAX_PROFILES =>
+                            || self.test_results.len() < MAX_TOTAL_PROFILES =>
                     {
                         self.test_results.insert(result.profile_id, result.clone());
                     }
@@ -695,9 +699,16 @@ impl Store {
                     return Err(Issue::Protocol);
                 }
                 let n = items.len() as u32;
-                if self.loading.profiles.len().saturating_add(items.len()) > MAX_PROFILES {
+                if self.loading.active_group != Some(group) {
+                    self.loading.active_group = Some(group);
+                    self.loading.group_count = 0;
+                }
+                if self.loading.group_count.saturating_add(items.len()) > MAX_PROFILES
+                    || self.loading.profiles.len().saturating_add(items.len()) > MAX_TOTAL_PROFILES
+                {
                     return Err(Issue::Protocol);
                 }
+                self.loading.group_count = self.loading.group_count.saturating_add(items.len());
                 self.loading.profiles.extend(items.into_iter().map(|item| {
                     let favorite = self.favorites.contains(&item.id);
                     Profile::from_info(item, favorite)
@@ -1186,7 +1197,7 @@ mod tests {
     #[test]
     fn test_results_map_is_bounded_on_event_spam() {
         let mut store = Store::default();
-        for n in 0..=(MAX_PROFILES as Id + 25) {
+        for n in 0..=(MAX_TOTAL_PROFILES as Id + 25) {
             store
                 .accept(Frame::Event {
                     sequence: n as u64 + 1,
@@ -1200,6 +1211,103 @@ mod tests {
                 })
                 .unwrap();
         }
-        assert_eq!(store.test_results.len(), MAX_PROFILES);
+        assert_eq!(store.test_results.len(), MAX_TOTAL_PROFILES);
+    }
+
+    #[test]
+    fn profile_limit_is_enforced_per_group_with_total_ceiling() {
+        let mut store = Store {
+            loading: Loading {
+                generation: 1,
+                waiting: true,
+                groups: VecDeque::from([2]),
+                ..Loading::default()
+            },
+            ..Default::default()
+        };
+        store
+            .accept(Frame::Response {
+                id: 0,
+                result: Reply::Ok,
+            })
+            .ok();
+        let make_batch = |group_id: Id, start: Id, count: usize| {
+            (0..count)
+                .map(|i| ProfileInfo {
+                    id: start + i as Id,
+                    group_id,
+                    name: format!("N{}", start + i as Id),
+                    kind: Protocol::Socks,
+                    server: Some("example.org".into()),
+                    port: Some(1080),
+                    latency_ms: None,
+                    latency_at: 0,
+                    upload: 0,
+                    download: 0,
+                    country: None,
+                    exit_ip: None,
+                    download_bps: None,
+                    upload_bps: None,
+                })
+                .collect::<Vec<_>>()
+        };
+        store.groups = vec![
+            GroupInfo {
+                id: 1,
+                name: "G1".into(),
+                archived: false,
+                subscribed: false,
+                last_update: 0,
+                count: 6_000,
+                quota: Quota::default(),
+            },
+            GroupInfo {
+                id: 2,
+                name: "G2".into(),
+                archived: false,
+                subscribed: false,
+                last_update: 0,
+                count: 6_000,
+                quota: Quota::default(),
+            },
+        ];
+        // Load 6,000 profiles in group 1 and 6,000 in group 2 (12,000 total > MAX_PROFILES).
+        let mut next_id = 1;
+        for gid in [1, 2] {
+            let mut offset = 0u32;
+            while (offset as usize) < 6_000 {
+                let batch_len = (6_000 - offset as usize).min(PAGE as usize);
+                store
+                    .reply(
+                        1,
+                        Purpose::Profiles(1, gid, offset),
+                        Reply::Profiles(make_batch(gid, next_id, batch_len)),
+                    )
+                    .unwrap();
+                next_id += batch_len as Id;
+                offset += batch_len as u32;
+            }
+        }
+        assert_eq!(store.profiles.len(), 12_000);
+
+        // Exceeding MAX_PROFILES within a single group must fail with Protocol.
+        let mut store2 = Store {
+            loading: Loading {
+                generation: 1,
+                waiting: true,
+                active_group: Some(1),
+                group_count: MAX_PROFILES,
+                ..Loading::default()
+            },
+            ..Default::default()
+        };
+        assert_eq!(
+            store2.reply(
+                1,
+                Purpose::Profiles(1, 1, MAX_PROFILES as u32),
+                Reply::Profiles(make_batch(1, 50_000, 1)),
+            ),
+            Err(Issue::Protocol)
+        );
     }
 }

@@ -54,7 +54,7 @@ fn subscription(text: &str) -> Option<Secret> {
     if strip_scheme(text, "https://").is_some()
         && text.len() <= MAX_DOCUMENT / 4 * 3
         && !text.contains(['\n', '\r'])
-        && !text.contains('@')
+        && validation::web_url(text).is_ok()
     {
         return Some(Secret(format!(
             "throne://addsub/{}",
@@ -77,6 +77,7 @@ impl App {
         let l = self.prefs.lang;
         if let Some(result) = self.files.poll() {
             match result {
+                Ok(FileResult::Read(data, Destination::Theme)) => self.import_theme_json(ctx, data),
                 Ok(FileResult::Read(data, dest)) if self.file_origin == self.dialog_id => {
                     self.accept_input(data, dest)
                 }
@@ -509,5 +510,7 @@ mod tests {
         let path = strip_scheme(&link.0, "throne://addsub/").unwrap();
         assert_eq!(dto::decode64(path).unwrap(), address.as_bytes());
         assert!(subscription("HTTPS://example.org/list").is_some());
+        assert!(subscription("https://sub.example.org/api?account=user@domain.com").is_some());
+        assert!(subscription("https://user:pass@sub.example.org/api").is_none());
     }
 }

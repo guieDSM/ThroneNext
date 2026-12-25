@@ -23,6 +23,7 @@ pub enum Destination {
     RuleSet,
     Har,
     Otp,
+    Theme,
 }
 
 pub enum FileJob {
@@ -127,7 +128,7 @@ pub fn har_hosts(data: &[u8]) -> Checked<Secret> {
     Ok(Secret(hosts.into_iter().collect::<Vec<_>>().join("\n")))
 }
 
-fn is_reparse(meta: &std::fs::Metadata) -> bool {
+pub(crate) fn is_reparse(meta: &std::fs::Metadata) -> bool {
     if meta.file_type().is_symlink() {
         return true;
     }
@@ -140,7 +141,7 @@ fn is_reparse(meta: &std::fs::Metadata) -> bool {
     false
 }
 
-fn open_nofollow(path: &Path) -> std::io::Result<std::fs::File> {
+pub(crate) fn open_regular_nofollow(path: &Path) -> std::io::Result<std::fs::File> {
     let mut opts = std::fs::OpenOptions::new();
     opts.read(true);
     #[cfg(windows)]
@@ -151,46 +152,55 @@ fn open_nofollow(path: &Path) -> std::io::Result<std::fs::File> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(0x20000); // O_NOFOLLOW
+        opts.custom_flags(libc::O_NOFOLLOW);
     }
     opts.open(path)
 }
 
+fn sanitize_app_path(path: &Path) -> Checked<String> {
+    let text = path
+        .to_str()
+        .filter(|s| {
+            !s.chars().any(|c| {
+                matches!(c, '\n' | '\r' | '\0')
+                    || crate::validation::is_bidi(c)
+                    || crate::validation::is_zero_width(c)
+            })
+        })
+        .ok_or(Issue::Encoding)?;
+    Ok(text.to_owned())
+}
+
 pub fn read(path: &Path, mut dest: Destination) -> Checked<FileResult> {
     if dest == Destination::Application {
-        let text = path
-            .to_str()
-            .filter(|s| {
-                !s.chars().any(|c| {
-                    matches!(c, '\n' | '\r' | '\0')
-                        || crate::validation::is_bidi(c)
-                        || crate::validation::is_zero_width(c)
-                })
-            })
-            .ok_or(Issue::Encoding)?;
-        return Ok(FileResult::Read(Secret(text.to_owned()), dest));
+        return Ok(FileResult::Read(Secret(sanitize_app_path(path)?), dest));
     }
+    let max_bytes = if dest == Destination::Theme {
+        crate::design::themes::MAX_THEME_BYTES as usize
+    } else {
+        MAX_DOCUMENT
+    };
     let pre = std::fs::symlink_metadata(path).map_err(|_| Issue::File)?;
-    if is_reparse(&pre) || !pre.is_file() || pre.len() > MAX_DOCUMENT as u64 {
-        return Err(if pre.len() > MAX_DOCUMENT as u64 {
+    if is_reparse(&pre) || !pre.is_file() || pre.len() > max_bytes as u64 {
+        return Err(if pre.len() > max_bytes as u64 {
             Issue::TooLarge
         } else {
             Issue::File
         });
     }
-    let file = open_nofollow(path).map_err(|_| Issue::File)?;
+    let file = open_regular_nofollow(path).map_err(|_| Issue::File)?;
     let meta = file.metadata().map_err(|_| Issue::File)?;
     if is_reparse(&meta) || !meta.is_file() {
         return Err(Issue::File);
     }
-    if meta.len() > MAX_DOCUMENT as u64 {
+    if meta.len() > max_bytes as u64 {
         return Err(Issue::TooLarge);
     }
     let mut data = Zeroizing::new(Vec::with_capacity(meta.len() as usize));
-    file.take(MAX_DOCUMENT as u64 + 1)
+    file.take(max_bytes as u64 + 1)
         .read_to_end(&mut data)
         .map_err(|_| Issue::File)?;
-    if data.len() > MAX_DOCUMENT {
+    if data.len() > max_bytes {
         return Err(Issue::TooLarge);
     }
     let name = path
@@ -235,11 +245,7 @@ impl FileJob {
                 }
                 let paths = paths
                     .iter()
-                    .map(|p| {
-                        p.to_str()
-                            .filter(|s| !s.contains(['\n', '\r']))
-                            .ok_or(Issue::Encoding)
-                    })
+                    .map(|p| sanitize_app_path(p))
                     .collect::<Checked<Vec<_>>>()?;
                 Ok(FileResult::Read(
                     Secret(paths.join("\n")),
@@ -252,6 +258,7 @@ impl FileJob {
                         let picker = rfd::FileDialog::new();
                         let picker = match dest {
                             Destination::RuleSet => picker.add_filter("sing-box", &["srs"]),
+                            Destination::Theme => picker.add_filter("Theme JSON", &["json"]),
                             Destination::Route => picker
                                 .add_filter("ThroneNext", &["json", "txt", "png", "jpg", "jpeg"]),
                             Destination::Har => picker.add_filter("HAR", &["har", "json"]),
@@ -408,5 +415,35 @@ mod tests {
             read(&path, Destination::Auto),
             Err(Issue::Encoding)
         ));
+    }
+
+    #[test]
+    fn sanitize_app_path_rejects_control_bidi_and_zero_width() {
+        assert!(sanitize_app_path(Path::new(r"C:\Apps\player.exe")).is_ok());
+        for bad in [
+            "C:\\Apps\\bad\0.exe",
+            "C:\\Apps\\bad\n.exe",
+            "C:\\Apps\\bad\r.exe",
+            "C:\\Apps\\bad\u{202e}.exe",
+            "C:\\Apps\\bad\u{200b}.exe",
+        ] {
+            assert_eq!(sanitize_app_path(Path::new(bad)), Err(Issue::Encoding));
+        }
+    }
+
+    #[test]
+    fn nofollow_open_reads_regular_file_and_checks_platform_flag() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("ok.txt");
+        std::fs::write(&file, b"hello").unwrap();
+        let opened = open_regular_nofollow(&file).unwrap();
+        assert!(opened.metadata().unwrap().is_file());
+        #[cfg(unix)]
+        {
+            assert_ne!(libc::O_NOFOLLOW, 0);
+            let link = dir.path().join("link.txt");
+            std::os::unix::fs::symlink(&file, &link).unwrap();
+            assert!(open_regular_nofollow(&link).is_err());
+        }
     }
 }

@@ -511,12 +511,19 @@ impl Peer {
                 Reply::Id(id)
             }
             DeleteGroup { id } => {
+                if !self.data.groups.contains_key(&id) {
+                    return Err(Error::NotFound);
+                }
+                let has_selector_ref = self.data.profiles.values().any(|(_, p)| {
+                    p.kind == Protocol::Autoselector && p.settings["gid"].as_i64() == Some(id)
+                });
                 if self.data.groups.len() <= 1
                     || self.data.profiles.values().any(|(gid, _)| *gid == id)
+                    || has_selector_ref
                 {
                     return Err(Error::Conflict);
                 }
-                self.data.groups.remove(&id).ok_or(Error::NotFound)?;
+                self.data.groups.remove(&id);
                 self.group_order.remove(&id);
                 Reply::Ok
             }
@@ -562,7 +569,7 @@ impl Peer {
                 text(&profile.name, 256)?;
                 let id = valid_or_next(id, &self.data.profiles)?;
                 if self.runtime.profile_id == Some(id) {
-                    return Err(Error::Conflict);
+                    return Err(Error::Busy);
                 }
                 self.data.profiles.insert(id, (group_id, profile));
                 Reply::Id(id)
@@ -601,7 +608,7 @@ impl Peer {
             }
             DeleteProfiles { ids } => {
                 if self.runtime.profile_id.is_some_and(|id| ids.contains(&id)) {
-                    return Err(Error::Conflict);
+                    return Err(Error::Busy);
                 }
                 for id in ids {
                     self.forget_profile(id);
@@ -626,17 +633,90 @@ impl Peer {
             Import {
                 group_id,
                 data,
-                replace: false,
+                replace,
             } => {
                 if !self.data.groups.contains_key(&group_id) {
                     return Err(Error::NotFound);
                 }
-                let profiles = demo_data::import(&data.0)?;
+                let incoming = demo_data::import(&data.0)?;
+                let mut existing: BTreeMap<Id, Profile> = self
+                    .data
+                    .profiles
+                    .iter()
+                    .filter(|(_, (gid, _))| *gid == group_id)
+                    .map(|(&id, (_, p))| (id, p.clone()))
+                    .collect();
+                let mut seen_key = std::collections::HashSet::new();
                 let mut changes = Changes::default();
-                for profile in profiles {
-                    let id = valid_or_next(None, &self.data.profiles)?;
-                    self.data.profiles.insert(id, (group_id, profile));
-                    changes.added.push(id);
+                let mut new_order = Vec::new();
+                let mut staged = Vec::new();
+                for profile in incoming {
+                    let key = (profile.kind.as_str().to_owned(), profile.settings.clone());
+                    if !seen_key.insert(key.clone()) {
+                        continue;
+                    }
+                    let exact = existing
+                        .iter()
+                        .find(|(_, p)| p.kind == profile.kind && p.settings == profile.settings)
+                        .map(|(&id, p)| (id, replace && p.name != profile.name));
+                    let matched = exact.or_else(|| {
+                        if !replace {
+                            return None;
+                        }
+                        let matches: Vec<Id> = existing
+                            .iter()
+                            .filter(|(_, p)| p.kind == profile.kind && p.name == profile.name)
+                            .map(|(&id, _)| id)
+                            .collect();
+                        (matches.len() == 1).then(|| (matches[0], true))
+                    });
+                    if let Some((id, needs_update)) = matched {
+                        existing.remove(&id);
+                        if needs_update && self.runtime.profile_id == Some(id) {
+                            return Err(Error::Busy);
+                        }
+                        staged.push((Some(id), needs_update, profile));
+                    } else {
+                        staged.push((None, true, profile));
+                    }
+                }
+                if replace
+                    && self
+                        .runtime
+                        .profile_id
+                        .is_some_and(|active| existing.contains_key(&active))
+                {
+                    return Err(Error::Busy);
+                }
+                for (matched_id, needs_update, profile) in staged {
+                    let id = match matched_id {
+                        Some(id) if !needs_update => {
+                            changes.unchanged += 1;
+                            id
+                        }
+                        Some(id) => {
+                            self.data.profiles.insert(id, (group_id, profile));
+                            changes.updated.push(id);
+                            id
+                        }
+                        None => {
+                            let id = valid_or_next(None, &self.data.profiles)?;
+                            self.data.profiles.insert(id, (group_id, profile));
+                            changes.added.push(id);
+                            id
+                        }
+                    };
+                    new_order.push(id);
+                }
+                if replace {
+                    for id in existing.into_keys() {
+                        self.forget_profile(id);
+                        changes.removed.push(id);
+                    }
+                    changes.removed.sort_unstable();
+                    for (pos, id) in new_order.into_iter().enumerate() {
+                        self.profile_order.insert(id, pos);
+                    }
                 }
                 Reply::Changes(changes)
             }
@@ -717,8 +797,8 @@ impl Peer {
                 Reply::Id(id)
             }
             DeleteRoute { id } => {
-                if self.data.routes.len() <= 1 || self.runtime.route_id == Some(id) {
-                    return Err(Error::Conflict);
+                if self.runtime.route_id == Some(id) {
+                    return Err(Error::Busy);
                 }
                 self.data.routes.remove(&id).ok_or(Error::NotFound)?;
                 Reply::Ok
@@ -1080,5 +1160,123 @@ mod tests {
         assert_eq!(peer.data.routes[&1].rules.len(), before[&1].rules.len() + 1);
         peer.exceptions(vec![1, 2], &lines, true).unwrap();
         assert_eq!(peer.data.routes, before);
+    }
+
+    #[test]
+    fn mock_matches_core_error_precedence_selector_refs_last_route_and_replace_import() {
+        let mut peer = Peer::new(false);
+        // DeleteGroup checks NotFound before Conflict.
+        assert_eq!(
+            peer.execute(Command::DeleteGroup { id: 999 }).err(),
+            Some(Error::NotFound)
+        );
+        // Empty group referenced by an AutoSelector returns Conflict.
+        let Reply::Id(empty_gid) = peer
+            .execute(Command::SaveGroup {
+                id: None,
+                group: Group {
+                    name: "SelectorTarget".into(),
+                    ..Default::default()
+                },
+            })
+            .unwrap()
+        else {
+            panic!()
+        };
+        let Reply::Id(sel_id) = peer
+            .execute(Command::SaveProfile {
+                id: None,
+                group_id: 1,
+                profile: Profile {
+                    name: "Auto".into(),
+                    kind: Protocol::Autoselector,
+                    settings: serde_json::json!(crate::core_client::dto::Selector {
+                        gid: empty_gid,
+                        ..Default::default()
+                    }),
+                },
+            })
+            .unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(
+            peer.execute(Command::DeleteGroup { id: empty_gid }).err(),
+            Some(Error::Conflict)
+        );
+        peer.execute(Command::DeleteProfiles { ids: vec![sel_id] })
+            .unwrap();
+        peer.execute(Command::DeleteGroup { id: empty_gid })
+            .unwrap();
+
+        // Active profile save/delete and active route delete return Busy.
+        peer.runtime.profile_id = Some(1);
+        peer.runtime.route_id = Some(1);
+        let p = peer.data.profiles[&1].1.clone();
+        assert_eq!(
+            peer.execute(Command::SaveProfile {
+                id: Some(1),
+                group_id: 2,
+                profile: p
+            })
+            .err(),
+            Some(Error::Busy)
+        );
+        assert_eq!(
+            peer.execute(Command::DeleteProfiles { ids: vec![1] }).err(),
+            Some(Error::Busy)
+        );
+        assert_eq!(
+            peer.execute(Command::DeleteRoute { id: 1 }).err(),
+            Some(Error::Busy)
+        );
+
+        // Deleting the last remaining route is allowed once inactive.
+        peer.runtime.route_id = None;
+        for id in peer.data.routes.keys().copied().collect::<Vec<_>>() {
+            peer.execute(Command::DeleteRoute { id }).unwrap();
+        }
+        assert!(peer.data.routes.is_empty());
+
+        // Import { replace: true } replaces group contents cleanly.
+        peer.runtime.profile_id = None;
+        let Reply::Id(g) = peer
+            .execute(Command::SaveGroup {
+                id: None,
+                group: Group {
+                    name: "Sub".into(),
+                    ..Default::default()
+                },
+            })
+            .unwrap()
+        else {
+            panic!()
+        };
+        let Reply::Changes(c1) = peer
+            .execute(Command::Import {
+                group_id: g,
+                data: Secret("socks5://a.example.org:1080#A\nsocks5://b.example.org:1080#B".into()),
+                replace: false,
+            })
+            .unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(c1.added.len(), 2);
+        let Reply::Changes(c2) = peer
+            .execute(Command::Import {
+                group_id: g,
+                data: Secret(
+                    "socks5://a.example.org:1080#A-Renamed\nsocks5://c.example.org:1080#C".into(),
+                ),
+                replace: true,
+            })
+            .unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(c2.updated, vec![c1.added[0]]);
+        assert_eq!(c2.added.len(), 1);
+        assert_eq!(c2.removed, vec![c1.added[1]]);
     }
 }

@@ -288,8 +288,11 @@ fn e2e_01_catalog_groups_profiles_and_persistence() {
     assert_eq!(added.added.len(), 5);
     h.refresh_catalog();
 
-    // UI guards non-empty group deletion via group.count > 0; core also returns Missing for unknown IDs.
+    // XUI-11: verify DeleteGroup returns Conflict on a non-empty group and Missing on an unknown ID.
+    // Requires the Wave 4A/5A delete_group guard in throne-core (base commit 34e9ae4 still has ON DELETE CASCADE).
     assert_eq!(h.store.group(group_a).unwrap().count, 5);
+    let err_non_empty = h.call_expect_err(Op::DeleteGroup { id: group_a }, Purpose::Mutate);
+    assert_eq!(err_non_empty, Issue::Conflict);
     let err = h.call_expect_err(Op::DeleteGroup { id: 999_999 }, Purpose::Mutate);
     assert_eq!(err, Issue::Missing);
     assert!(h.store.link.ready());
