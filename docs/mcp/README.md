@@ -123,14 +123,14 @@ args = ["--mode", "full"]
 ### Themes & UI Appearance (8)
 | Tool | Mode Required | Description |
 | --- | --- | --- |
-| `themes_list` | `read-only` | List all 12 built-in themes + custom `<ui_dir>/themes/*.json` + current `ui.json` preferences. |
-| `theme_schema` | `read-only` | Full specification of the 24 palette tokens, UI layout options, and WCAG 2.1 requirements. |
-| `theme_get` | `read-only` | Full hex palette + WCAG 2.1 `contrast_report` for any built-in or custom theme. |
-| `theme_save` | `themes` | Validate, inherit missing tokens from `base`, check WCAG 2.1 contrast, atomically write `<ui_dir>/themes/<id>.json`, and optionally `apply: true` in `ui.json` for instant live hot-reload. |
+| `themes_list` | `read-only` | List all 14 built-in themes (including pure monochrome `obsidian-mono` and `alabaster-mono`) + custom `<ui_dir>/themes/*.json` + current `ui.json` preferences. |
+| `theme_schema` | `read-only` | Full specification of the 24 `colors` tokens (matching `rust-ui` `CustomThemeFile` v1), UI layout options, and WCAG 2.1 requirements. |
+| `theme_get` | `read-only` | Full hex `colors` palette + WCAG 2.1 `contrast_report` for any built-in or custom theme. |
+| `theme_save` | `themes` | Validate, inherit missing tokens from `inherit_from` (e.g. `obsidian-mono`), check WCAG 2.1 contrast across all 28 pairs, atomically write `<ui_dir>/themes/<id>.json` (`schema_version: 1`, `deny_unknown_fields`-compatible with `rust-ui`), and optionally `apply: true` in `ui.json` for instant live hot-reload. |
 | `theme_delete` | `themes` | Delete `<ui_dir>/themes/<id>.json`; safely reverts `theme_preset` to `"system"` if active. |
-| `theme_apply` | `themes` | Switch active theme (`"system"`, built-in ID, or `"custom:<id>"`) and/or update `accent_override`, `density`, `font_scale`, `corner_style`, `compact_sidebar`, `show_speed_graph`, `lang`. |
+| `theme_apply` | `themes` | Switch active theme (`"system"`, any of the 14 built-in IDs, or `"custom:<id>"`) and/or update `accent_override`, `density`, `font_scale`, `corner_style`, `compact_sidebar`, `show_speed_graph`, `lang`. |
 | `ui_prefs_get` | `read-only` | Read `<ui_dir>/ui.json`. |
-| `ui_prefs_update` | `themes` | Validate and atomically update allowed keys in `<ui_dir>/ui.json`, preserving all UI-managed fields. |
+| `ui_prefs_update` | `themes` | Validate and atomically update allowed keys in `<ui_dir>/ui.json`, preserving all UI-managed fields (`selected`, `route`, `favorites`). |
 
 ---
 
@@ -141,57 +141,81 @@ args = ["--mode", "full"]
 - `throne://diagnostics` — Full redacted diagnostics snapshot JSON.
 - `throne://theme/schema` — Theme token and UI customization schema JSON.
 - `throne://theme/current` — Active theme preset, resolved palette + WCAG report, and `ui.json` preferences.
-- `throne://themes` — Catalog of all 12 built-in and custom themes.
+- `throne://themes` — Catalog of all 14 built-in and custom themes.
 - `throne://logs/recent` — Last 100 redacted session log entries.
 
 ### Prompts (`prompts/list`, `prompts/get`)
 - `diagnose-connection` — Step-by-step troubleshooting playbook for VPN, DNS, and routing.
-- `create-custom-theme` (`mood` / `style`) — Guided workflow to craft a WCAG-compliant theme and live-apply it.
+- `create-custom-theme` (`mood` / `style`) — Guided workflow to craft a WCAG-compliant theme (referencing `obsidian-mono` for pure pitch-black monochrome and `alabaster-mono` for pure light monochrome) and live-apply it.
 - `configure-routing` (`goal`) — Safe inspect → backup → update → verify routing playbook.
 
 ---
 
 ## 6. Custom Theme Format v1 (`<ui_dir>/themes/<id>.json`)
 
-- **ID rules:** `^[a-z0-9][a-z0-9_-]{0,47}$` (lowercase ASCII, digits, `-`, `_`; cannot shadow built-in IDs, `"system"`, or Windows reserved device names).
-- **Max size:** `32 KiB`, atomic write, symlinks/reparse points strictly rejected.
-- **12 Built-in IDs:** `apple-light`, `apple-dark`, `midnight-oled`, `graphite`, `nord-frost`, `warm-paper`, `catppuccin-mocha`, `emerald-night`, `rose-pine`, `solarized-light`, `high-contrast-light`, `high-contrast-dark`.
-- **24 Palette Tokens:** `canvas`, `rail`, `panel`, `field`, `line`, `outline`, `text`, `subtle`, `tint`, `primary`, `on_primary`, `hovered`, `pressed`, `selected`, `positive`, `positive_bg`, `warning`, `error`, `danger`, `up`, `down`, `track`, `knob` (`#RRGGBB`) and `shadow_alpha` (`0..=255`).
+`throne-mcp` writes the exact `CustomThemeFile` schema v1 consumed by `rust-ui` (`#[serde(deny_unknown_fields)]`):
+
+- **ID rules:** `^[a-z0-9][a-z0-9_-]{0,47}$` (lowercase ASCII, digits, `-`, `_`; cannot shadow any of the 14 built-in IDs, `"system"`, or Windows reserved device names).
+- **Max size:** `32 KiB` (up to `64` custom themes), atomic write, symlinks/reparse points strictly rejected.
+- **14 Built-in IDs:**
+  - `apple-light` (*Светлая Apple*), `apple-dark` (*Тёмная Apple*)
+  - `midnight-oled` (*Полночь OLED*), `graphite` (*Графит*), `nord-frost` (*Северный лёд*), `warm-paper` (*Тёплая бумага*)
+  - `catppuccin-mocha` (*Мокко*), `emerald-night` (*Изумрудная ночь*), `rose-pine` (*Розовая сосна*), `solarized-light` (*Солярис (светлая)*)
+  - `high-contrast-light` (*Высокий контраст (светлая)*), `high-contrast-dark` (*Высокий контраст (тёмная)*)
+  - `obsidian-mono` (*Обсидиан*) — pure monochrome pitch-black OLED (`#000000`) with matte off-white accent (`#f2f2f3`) and zero color cast
+  - `alabaster-mono` (*Алебастр*) — pure monochrome off-white paper (`#ffffff`) and ink (`#141416`) with matte charcoal accent (`#18181b`)
+- **24 Color Tokens (`colors`):** `canvas`, `rail`, `panel`, `field`, `line`, `outline`, `text`, `subtle`, `tint`, `primary`, `on_primary`, `hovered`, `pressed`, `selected`, `positive`, `positive_bg`, `warning`, `error`, `danger`, `up`, `down`, `track`, `knob` (`#RRGGBB`) and `shadow_alpha` (`0..=255`).
+- **Optional Layout Metadata:** `name_ru`, `author`, `description`, `density` (`compact` | `standard` | `comfortable`), `corner_style` (`sharp` | `apple` | `soft`), `font_scale` (`85..=130`).
 
 ```json
 {
   "schema_version": 1,
-  "id": "aurora-night",
-  "name": "Aurora Night",
-  "description": "Northern lights dark theme",
+  "id": "obsidian-ink",
+  "name": "Obsidian Ink",
+  "name_ru": "Обсидиан (чернила)",
   "author": "AI Agent",
-  "mode": "dark",
-  "base": "apple-dark",
-  "palette": {
-    "canvas": "#0d131a",
-    "rail": "#15171b",
-    "panel": "#24272d",
-    "field": "#2c3036",
-    "line": "#373b43",
-    "outline": "#474d58",
-    "text": "#f1f3f6",
-    "subtle": "#b0b8c4",
-    "tint": "#7ec4ff",
-    "primary": "#1d6fe2",
-    "on_primary": "#fefeff",
-    "hovered": "#30353d",
-    "pressed": "#3a414c",
-    "selected": "#213e62",
-    "positive": "#62d8a0",
-    "positive_bg": "#173f32",
-    "warning": "#ffc174",
-    "error": "#ff8e92",
-    "danger": "#b92c38",
-    "up": "#67d2c0",
-    "down": "#80b8ff",
-    "track": "#727b89",
-    "knob": "#fefefe",
-    "shadow_alpha": 88
-  }
+  "base": "dark",
+  "description": "Pure black monochrome OLED variant based on Obsidian",
+  "colors": {
+    "canvas": "#000000",
+    "rail": "#060606",
+    "panel": "#0e0e10",
+    "field": "#161619",
+    "line": "#222226",
+    "outline": "#34343a",
+    "text": "#f4f4f5",
+    "subtle": "#9898a0",
+    "tint": "#d4d4d8",
+    "primary": "#f2f2f3",
+    "on_primary": "#09090b",
+    "hovered": "#1a1a1e",
+    "pressed": "#242429",
+    "selected": "#212126",
+    "positive": "#6ee7b7",
+    "positive_bg": "#10281f",
+    "warning": "#f3c97c",
+    "error": "#f59b9e",
+    "danger": "#e5636b",
+    "up": "#d4d4d8",
+    "down": "#a1a1aa",
+    "track": "#52525b",
+    "knob": "#f4f4f5",
+    "shadow_alpha": 112
+  },
+  "density": "standard",
+  "corner_style": "sharp",
+  "font_scale": 100
 }
 ```
+
+---
+
+## 7. Ready-to-Use Prompt Example
+
+> **Пользователь → AI-агенту (с подключённым `throne-mcp --mode themes`):**
+>
+> «Сделай мне чисто-чёрную тему на базе Обсидиана: фон `#000000`, карточки чуть темнее (`#0c0c0e`), острые скругления (`sharp`), без цветного оттенка, сохрани как `obsidian-pure` и сразу примени в интерфейсе.»
+
+Агент выполнит цепочку MCP-вызовов:
+1. `theme_get({ "id": "obsidian-mono" })` — получит эталонную чисто-монохромную палитру «Обсидиан» и проверит её WCAG-контраст.
+2. `theme_save({ "id": "obsidian-pure", "name": "Obsidian Pure", "name_ru": "Чистый Обсидиан", "base": "dark", "inherit_from": "obsidian-mono", "colors": { "panel": "#0c0c0e", "rail": "#050505" }, "corner_style": "sharp", "apply": true })` — провалидирует все 28 WCAG 2.1 пар, атомарно запишет `<ui_dir>/themes/obsidian-pure.json` и обновит `<ui_dir>/ui.json`, после чего открытое окно `throne-ui` мгновенно применит новую тему.

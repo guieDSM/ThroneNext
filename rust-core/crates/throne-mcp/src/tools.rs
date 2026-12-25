@@ -4,7 +4,8 @@ use crate::{
     core_bridge::{BridgeError, CoreBridge},
     redact::{redact_group_info, redact_profile_info, redact_route, redact_settings, redact_value},
     themes::{
-        PartialPalette, SaveThemeRequest, ThemeMode, ThemeStore, builtin_themes, theme_schema_json,
+        CornerStyle, Density, PartialPalette, SaveThemeRequest, ThemeMode, ThemeStore,
+        builtin_themes, theme_schema_json,
     },
 };
 use serde_json::{Map, Value, json};
@@ -411,14 +412,14 @@ pub fn list_tools() -> Value {
         // --- Themes & UI Appearance (8) ---
         tool_def(
             "themes_list",
-            "List all 12 built-in themes and all custom themes in <ui_dir>/themes/*.json along with the currently active theme and UI preferences.",
+            "List all 14 built-in themes (including pure monochrome 'obsidian-mono' and 'alabaster-mono') and all custom themes in <ui_dir>/themes/*.json along with the currently active theme and UI preferences.",
             json!({ "type": "object", "properties": {}, "additionalProperties": false }),
             true,
             false
         ),
         tool_def(
             "theme_schema",
-            "Get the complete theme token specification (24 palette tokens), UI customization options (density, corner_style, font_scale), and WCAG 2.1 contrast rules.",
+            "Get the complete theme token specification (24 colors tokens matching rust-ui CustomThemeFile v1), UI customization options (density, corner_style, font_scale), and WCAG 2.1 contrast rules.",
             json!({ "type": "object", "properties": {}, "additionalProperties": false }),
             true,
             false
@@ -439,18 +440,24 @@ pub fn list_tools() -> Value {
         ),
         tool_def(
             "theme_save",
-            "Create or update a custom theme in <ui_dir>/themes/<id>.json, inheriting omitted tokens from 'base', computing a full WCAG 2.1 contrast report, and optionally activating it immediately in ui.json for live UI hot-reload.",
+            "Create or update a custom theme in <ui_dir>/themes/<id>.json (schema v1 compatible with rust-ui), inheriting omitted tokens from 'inherit_from' (or 'base' theme ID, e.g. 'obsidian-mono'), computing a full WCAG 2.1 contrast report, and optionally activating it immediately in ui.json for live UI hot-reload.",
             json!({
                 "type": "object",
-                "required": ["id", "name", "mode"],
+                "required": ["id", "name"],
                 "properties": {
                     "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{0,47}$" },
-                    "name": { "type": "string", "minLength": 1, "maxLength": 80 },
-                    "description": { "type": "string", "maxLength": 240 },
-                    "author": { "type": "string", "maxLength": 80 },
-                    "mode": { "type": "string", "enum": ["light", "dark"] },
-                    "base": { "type": "string", "maxLength": 64 },
+                    "name": { "type": "string", "minLength": 1, "maxLength": 64 },
+                    "name_ru": { "type": "string", "minLength": 1, "maxLength": 64 },
+                    "description": { "type": "string", "maxLength": 256 },
+                    "author": { "type": "string", "maxLength": 64 },
+                    "base": { "type": "string", "maxLength": 64, "description": "'light', 'dark', or a built-in/custom theme ID to inherit from (e.g. 'obsidian-mono')." },
+                    "mode": { "type": "string", "enum": ["light", "dark"], "description": "Optional alias for base mode ('light' or 'dark')." },
+                    "inherit_from": { "type": "string", "maxLength": 64, "description": "Optional built-in or custom theme ID to inherit omitted color tokens from." },
+                    "colors": palette_input_schema(),
                     "palette": palette_input_schema(),
+                    "density": { "type": "string", "enum": ["compact", "standard", "comfortable"] },
+                    "corner_style": { "type": "string", "enum": ["sharp", "apple", "soft"] },
+                    "font_scale": { "type": "integer", "minimum": 85, "maximum": 130 },
                     "apply": { "type": "boolean", "default": false }
                 },
                 "additionalProperties": false
@@ -1606,23 +1613,27 @@ pub fn build_themes_list(themes: &ThemeStore) -> Result<Value, ToolError> {
         "builtin": builtins.iter().map(|t| json!({
             "id": t.id,
             "name": t.name,
+            "name_ru": t.name_ru,
             "description": t.description,
-            "mode": t.mode,
-            "primary": t.palette.primary,
-            "canvas": t.palette.canvas,
-            "text": t.palette.text,
+            "base": t.base,
+            "primary": t.colors.primary,
+            "canvas": t.colors.canvas,
+            "text": t.colors.text,
         })).collect::<Vec<_>>(),
         "custom": custom.iter().map(|t| json!({
             "id": t.id,
             "ref": format!("custom:{}", t.id),
             "name": t.name,
+            "name_ru": t.name_ru,
             "description": t.description,
             "author": t.author,
-            "mode": t.mode,
             "base": t.base,
-            "primary": t.palette.primary,
-            "canvas": t.palette.canvas,
-            "text": t.palette.text,
+            "primary": t.colors.primary,
+            "canvas": t.colors.canvas,
+            "text": t.colors.text,
+            "density": t.density,
+            "corner_style": t.corner_style,
+            "font_scale": t.font_scale,
         })).collect::<Vec<_>>(),
         "ui_prefs": prefs,
     }))
@@ -1656,33 +1667,97 @@ fn handle_theme_save(args: &Map<String, Value>, themes: &ThemeStore) -> Result<V
         .get("name")
         .and_then(Value::as_str)
         .ok_or_else(|| ToolError::invalid("name is required"))?;
-    let mode = match args.get("mode").and_then(Value::as_str) {
-        Some("light") => ThemeMode::Light,
-        Some("dark") => ThemeMode::Dark,
-        _ => return Err(ToolError::invalid("mode must be 'light' or 'dark'")),
-    };
+    let name_ru = args
+        .get("name_ru")
+        .and_then(Value::as_str)
+        .map(String::from);
     let description = args
         .get("description")
         .and_then(Value::as_str)
         .map(String::from);
     let author = args.get("author").and_then(Value::as_str).map(String::from);
-    let base = args.get("base").and_then(Value::as_str);
-    let apply = args.get("apply").and_then(Value::as_bool).unwrap_or(false);
-    let overlay: PartialPalette = match args.get("palette") {
+    let explicit_mode = match args.get("mode") {
+        Some(v) => match v.as_str() {
+            Some("light") => Some(ThemeMode::Light),
+            Some("dark") => Some(ThemeMode::Dark),
+            _ => return Err(ToolError::invalid("mode must be 'light' or 'dark'")),
+        },
+        None => None,
+    };
+    let raw_base = args.get("base").and_then(Value::as_str);
+    let explicit_inherit = args.get("inherit_from").and_then(Value::as_str);
+
+    let (base, inherit_from) = match (explicit_mode, raw_base) {
+        (Some(m), Some("light" | "dark")) | (Some(m), None) => (m, explicit_inherit),
+        (Some(m), Some(preset_id)) => (m, explicit_inherit.or(Some(preset_id))),
+        (None, Some("light")) => (ThemeMode::Light, explicit_inherit),
+        (None, Some("dark")) => (ThemeMode::Dark, explicit_inherit),
+        (None, Some(preset_id)) => {
+            let (def, _, _) = themes
+                .get_theme(preset_id)
+                .map_err(|e| ToolError::from_model(e, "resolve base theme"))?;
+            (def.base, explicit_inherit.or(Some(preset_id)))
+        }
+        (None, None) => {
+            return Err(ToolError::invalid(
+                "provide 'base' ('light', 'dark', or a theme ID) or 'mode' ('light' or 'dark')",
+            ));
+        }
+    };
+
+    let colors_val = args.get("colors");
+    let palette_val = args.get("palette");
+    if colors_val.is_some() && palette_val.is_some() {
+        return Err(ToolError::invalid(
+            "provide either 'colors' or 'palette', not both",
+        ));
+    }
+    let overlay: PartialPalette = match colors_val.or(palette_val) {
         Some(v) => serde_json::from_value(v.clone())
-            .map_err(|e| ToolError::invalid(format!("invalid palette: {e}")))?,
+            .map_err(|e| ToolError::invalid(format!("invalid colors: {e}")))?,
         None => PartialPalette::default(),
     };
+
+    let density = match args.get("density") {
+        Some(v) => Some(
+            serde_json::from_value::<Density>(v.clone())
+                .map_err(|_| ToolError::invalid("invalid density"))?,
+        ),
+        None => None,
+    };
+    let corner_style = match args.get("corner_style") {
+        Some(v) => Some(
+            serde_json::from_value::<CornerStyle>(v.clone())
+                .map_err(|_| ToolError::invalid("invalid corner_style"))?,
+        ),
+        None => None,
+    };
+    let font_scale = match args.get("font_scale") {
+        Some(v) => {
+            let n = v
+                .as_u64()
+                .and_then(|n| u16::try_from(n).ok())
+                .filter(|n| (85..=130).contains(n))
+                .ok_or_else(|| ToolError::invalid("font_scale must be an integer in 85..=130"))?;
+            Some(n)
+        }
+        None => None,
+    };
+    let apply = args.get("apply").and_then(Value::as_bool).unwrap_or(false);
 
     let (saved, report, path) = themes
         .save_custom(SaveThemeRequest {
             id,
             name,
+            name_ru,
             description,
             author,
-            mode,
             base,
-            palette: &overlay,
+            inherit_from,
+            colors: &overlay,
+            density,
+            corner_style,
+            font_scale,
             apply,
         })
         .map_err(|e| ToolError::from_model(e, "save custom theme"))?;

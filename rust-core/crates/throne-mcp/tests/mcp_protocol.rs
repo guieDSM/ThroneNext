@@ -252,7 +252,10 @@ fn mcp_protocol_themes_resources_prompts_and_security() {
         .as_str()
         .unwrap();
     let schema_val: Value = serde_json::from_str(schema_text).unwrap();
-    assert_eq!(schema_val["builtin_ids"].as_array().unwrap().len(), 12);
+    let builtin_ids = schema_val["builtin_ids"].as_array().unwrap();
+    assert_eq!(builtin_ids.len(), 14);
+    assert!(builtin_ids.iter().any(|v| v == "obsidian-mono"));
+    assert!(builtin_ids.iter().any(|v| v == "alabaster-mono"));
 
     let prompts_list = mcp.request("prompts/list", json!({}));
     let prompts = prompts_list["result"]["prompts"].as_array().unwrap();
@@ -266,14 +269,55 @@ fn mcp_protocol_themes_resources_prompts_and_security() {
         .as_str()
         .unwrap();
     assert!(prompt_text.contains("nordic twilight"));
+    assert!(prompt_text.contains("obsidian-mono"));
     assert!(prompt_text.contains("theme_save"));
 
-    // 2. Full custom theme lifecycle: list -> schema -> save(apply=true) -> verify files -> get -> delete -> verify revert.
+    // 2. Built-in 14-theme catalog + obsidian-mono / alabaster-mono verification.
     let (err, list) = mcp.call_tool("themes_list", json!({}));
     assert!(!err);
-    assert_eq!(list["builtin_count"], 12);
+    assert_eq!(list["builtin_count"], 14);
     assert_eq!(list["custom_count"], 0);
+    let builtins = list["builtin"].as_array().unwrap();
+    assert_eq!(builtins.len(), 14);
+    assert!(builtins.iter().any(|t| t["id"] == "obsidian-mono"));
+    assert!(builtins.iter().any(|t| t["id"] == "alabaster-mono"));
 
+    let (err, obs) = mcp.call_tool("theme_get", json!({ "id": "obsidian-mono" }));
+    assert!(!err, "theme_get(obsidian-mono) failed: {obs}");
+    assert_eq!(obs["is_custom"], false);
+    assert_eq!(obs["theme"]["name"], "Obsidian");
+    assert_eq!(obs["theme"]["name_ru"], "Обсидиан");
+    assert_eq!(obs["theme"]["base"], "dark");
+    assert_eq!(obs["theme"]["colors"]["canvas"], "#000000");
+    assert_eq!(obs["theme"]["colors"]["primary"], "#f2f2f3");
+    assert_eq!(obs["theme"]["colors"]["on_primary"], "#09090b");
+    assert_eq!(obs["theme"]["colors"]["shadow_alpha"], 112);
+    assert_eq!(obs["contrast_report"]["aa_passed"], true);
+    let obs_checks = obs["contrast_report"]["checks"].as_array().unwrap();
+    assert_eq!(obs_checks.len(), 28);
+    assert!(
+        obs_checks.iter().all(|c| c["aa_pass"] == json!(true)),
+        "expected every WCAG check in obsidian-mono to pass: {obs_checks:?}"
+    );
+
+    let (err, ala) = mcp.call_tool("theme_get", json!({ "id": "alabaster-mono" }));
+    assert!(!err, "theme_get(alabaster-mono) failed: {ala}");
+    assert_eq!(ala["is_custom"], false);
+    assert_eq!(ala["theme"]["name"], "Alabaster");
+    assert_eq!(ala["theme"]["name_ru"], "Алебастр");
+    assert_eq!(ala["theme"]["base"], "light");
+    assert_eq!(ala["theme"]["colors"]["canvas"], "#ffffff");
+    assert_eq!(ala["theme"]["colors"]["primary"], "#18181b");
+    assert_eq!(ala["contrast_report"]["aa_passed"], true);
+    assert!(
+        ala["contrast_report"]["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|c| c["aa_pass"] == json!(true))
+    );
+
+    // 3. Full custom theme lifecycle: schema -> save(apply=true) -> verify files -> get -> delete -> verify revert.
     let (err, schema) = mcp.call_tool("theme_schema", json!({}));
     assert!(!err);
     assert_eq!(schema["schema_version"], 1);
@@ -283,15 +327,21 @@ fn mcp_protocol_themes_resources_prompts_and_security() {
         json!({
             "id": "aurora-night",
             "name": "Aurora Night",
+            "name_ru": "Северная ночь",
             "description": "Northern lights dark theme",
             "author": "AI Agent",
-            "mode": "dark",
-            "base": "apple-dark",
-            "palette": {
+            "base": "dark",
+            "inherit_from": "obsidian-mono",
+            "colors": {
                 "canvas": "#0d131a",
                 "primary": "#1d6fe2",
-                "tint": "#7ec4ff"
+                "on_primary": "#fefeff",
+                "tint": "#7ec4ff",
+                "danger": "#b92c38"
             },
+            "density": "compact",
+            "corner_style": "soft",
+            "font_scale": 105,
             "apply": true
         }),
     );
@@ -300,7 +350,7 @@ fn mcp_protocol_themes_resources_prompts_and_security() {
     assert_eq!(saved["theme_preset"], "custom:aurora-night");
     assert_eq!(saved["contrast_report"]["aa_passed"], true);
 
-    // Verify files created on disk and ui.json updated with unknown fields preserved.
+    // Verify files created on disk and ui.json updated with existing fields preserved.
     let theme_file = ui_dir.path().join("themes").join("aurora-night.json");
     assert!(theme_file.is_file());
     let prefs_on_disk: Value =
@@ -313,7 +363,8 @@ fn mcp_protocol_themes_resources_prompts_and_security() {
     let (err, fetched) = mcp.call_tool("theme_get", json!({ "id": "aurora-night" }));
     assert!(!err);
     assert_eq!(fetched["is_custom"], true);
-    assert_eq!(fetched["theme"]["palette"]["canvas"], "#0d131a");
+    assert_eq!(fetched["theme"]["colors"]["canvas"], "#0d131a");
+    assert_eq!(fetched["theme"]["base"], "dark");
     assert_eq!(fetched["contrast_report"]["aa_passed"], true);
 
     // Read throne://theme/current resource and verify active custom theme resolves.
@@ -507,7 +558,7 @@ fn mcp_with_real_throne_core_redacts_secrets_and_enforces_read_only() {
         mcp.close();
     }
 
-    // 2. Read-only mode MUST reject ALL mutations while still allowing diagnostics.
+    // 2. Read-only mode MUST allow read/diagnostics/themes_list/theme_get and reject ALL mutations.
     {
         let mut mcp = McpHarness::spawn(&[
             "--core",
@@ -523,6 +574,12 @@ fn mcp_with_real_throne_core_redacts_secrets_and_enforces_read_only() {
 
         let (err, status) = mcp.call_tool("status_get", json!({}));
         assert!(!err, "read-only status_get should succeed: {status}");
+        let (err, list) = mcp.call_tool("themes_list", json!({}));
+        assert!(!err, "read-only themes_list should succeed: {list}");
+        assert_eq!(list["builtin_count"], 14);
+        let (err, obs) = mcp.call_tool("theme_get", json!({ "id": "obsidian-mono" }));
+        assert!(!err, "read-only theme_get should succeed: {obs}");
+        assert_eq!(obs["theme"]["colors"]["canvas"], "#000000");
 
         for (tool, args) in [
             ("exception_add", json!({ "entries": ["example.com"] })),
@@ -532,9 +589,10 @@ fn mcp_with_real_throne_core_redacts_secrets_and_enforces_read_only() {
             ("connection_control", json!({ "action": "disconnect" })),
             (
                 "theme_save",
-                json!({ "id": "blocked-theme", "name": "Blocked", "mode": "dark" }),
+                json!({ "id": "blocked-theme", "name": "Blocked", "base": "dark" }),
             ),
-            ("theme_apply", json!({ "theme_preset": "apple-dark" })),
+            ("theme_apply", json!({ "theme_preset": "obsidian-mono" })),
+            ("theme_delete", json!({ "id": "blocked-theme" })),
             ("ui_prefs_update", json!({ "font_scale": 110 })),
         ] {
             let (err, payload) = mcp.call_tool(tool, args);
@@ -544,4 +602,271 @@ fn mcp_with_real_throne_core_redacts_secrets_and_enforces_read_only() {
 
         mcp.close();
     }
+
+    // 3. Themes mode MUST allow diagnostics + theme/UI writes, while denying ALL core mutations.
+    {
+        let mut mcp = McpHarness::spawn(&[
+            "--core",
+            core_str,
+            "--data-dir",
+            data_str,
+            "--ui-dir",
+            ui_str,
+            "--mode",
+            "themes",
+        ]);
+        mcp.initialize();
+
+        // Allowed read/diagnostics tools:
+        let (err, status) = mcp.call_tool("status_get", json!({}));
+        assert!(!err, "themes-mode status_get should succeed: {status}");
+        let (err, diag) = mcp.call_tool("diagnostics_snapshot", json!({}));
+        assert!(
+            !err,
+            "themes-mode diagnostics_snapshot should succeed: {diag}"
+        );
+        assert_eq!(diag["access_mode"], "themes");
+        let (err, list) = mcp.call_tool("themes_list", json!({}));
+        assert!(!err, "themes-mode themes_list should succeed: {list}");
+        assert_eq!(list["builtin_count"], 14);
+
+        // Allowed UI theme & prefs write tools:
+        let (err, saved) = mcp.call_tool(
+            "theme_save",
+            json!({
+                "id": "pitch-ink",
+                "name": "Pitch Ink",
+                "name_ru": "Чернила",
+                "base": "dark",
+                "inherit_from": "obsidian-mono",
+                "colors": { "panel": "#0f0f12" },
+                "density": "standard",
+                "corner_style": "sharp",
+                "font_scale": 100,
+                "apply": true
+            }),
+        );
+        assert!(!err, "themes-mode theme_save should succeed: {saved}");
+        assert_eq!(saved["contrast_report"]["aa_passed"], true);
+
+        let (err, applied) = mcp.call_tool(
+            "theme_apply",
+            json!({ "theme_preset": "obsidian-mono", "density": "compact" }),
+        );
+        assert!(!err, "themes-mode theme_apply should succeed: {applied}");
+
+        let (err, updated) = mcp.call_tool(
+            "ui_prefs_update",
+            json!({ "font_scale": 105, "compact_sidebar": true }),
+        );
+        assert!(
+            !err,
+            "themes-mode ui_prefs_update should succeed: {updated}"
+        );
+
+        let (err, deleted) = mcp.call_tool("theme_delete", json!({ "id": "pitch-ink" }));
+        assert!(!err, "themes-mode theme_delete should succeed: {deleted}");
+
+        // Denied core mutation tools:
+        for (tool, args) in [
+            ("exception_add", json!({ "entries": ["example.com"] })),
+            ("exception_remove", json!({ "entries": ["example.com"] })),
+            ("settings_update", json!({ "stats": false })),
+            ("backup_create", json!({})),
+            ("connection_control", json!({ "action": "disconnect" })),
+        ] {
+            let (err, payload) = mcp.call_tool(tool, args);
+            assert!(err, "themes mode MUST deny core mutation {tool}: {payload}");
+            assert_eq!(payload["error"], "permission_denied");
+        }
+
+        mcp.close();
+    }
+}
+
+#[test]
+fn persisted_ui_json_and_theme_files_have_zero_unknown_fields_for_rust_ui() {
+    // Exact field allowlists mirroring `#[serde(deny_unknown_fields)]` in:
+    // - `rust-ui/src/preferences.rs::Preferences`
+    // - `rust-ui/src/design/themes.rs::CustomThemeFile` and `ThemeColors`
+    const UI_JSON_ALLOWED: &[&str] = &[
+        "lang",
+        "theme",
+        "theme_preset",
+        "accent_override",
+        "density",
+        "font_scale",
+        "corner_style",
+        "compact_sidebar",
+        "show_speed_graph",
+        "reduce_motion",
+        "close_to_tray",
+        "hotkeys",
+        "clipboard_timeout",
+        "remember_selection",
+        "selected",
+        "route",
+        "favorites",
+        "log_limit",
+    ];
+    const THEME_FILE_ALLOWED: &[&str] = &[
+        "schema_version",
+        "id",
+        "name",
+        "name_ru",
+        "author",
+        "base",
+        "description",
+        "colors",
+        "density",
+        "corner_style",
+        "font_scale",
+    ];
+    const COLOR_TOKEN_ALLOWED: &[&str] = &[
+        "canvas",
+        "rail",
+        "panel",
+        "field",
+        "line",
+        "outline",
+        "text",
+        "subtle",
+        "tint",
+        "primary",
+        "on_primary",
+        "hovered",
+        "pressed",
+        "selected",
+        "positive",
+        "positive_bg",
+        "warning",
+        "error",
+        "danger",
+        "up",
+        "down",
+        "track",
+        "knob",
+        "shadow_alpha",
+    ];
+
+    let ui_dir = tempfile::tempdir().unwrap();
+    let ui_str = ui_dir.path().to_str().unwrap();
+
+    // Seed a valid rust-ui ui.json with UI-managed fields (selected, route, favorites).
+    fs::write(
+        ui_dir.path().join("ui.json"),
+        r#"{"lang":"ru","selected":42,"route":1,"favorites":[7,11]}"#,
+    )
+    .unwrap();
+
+    let mut mcp = McpHarness::spawn(&["--ui-dir", ui_str, "--mode", "themes"]);
+    mcp.initialize();
+
+    // Exercise theme_save (with both legacy mode+palette and canonical base+colors forms),
+    // theme_apply, and ui_prefs_update.
+    let (err, saved_canon) = mcp.call_tool(
+        "theme_save",
+        json!({
+            "id": "obsidian-custom",
+            "name": "Obsidian Custom",
+            "name_ru": "Мой Обсидиан",
+            "description": "Pitch black custom monochrome",
+            "author": "Test Agent",
+            "base": "dark",
+            "inherit_from": "obsidian-mono",
+            "colors": { "panel": "#0d0d10", "line": "#202024" },
+            "density": "compact",
+            "corner_style": "apple",
+            "font_scale": 100,
+            "apply": true
+        }),
+    );
+    assert!(!err, "canonical theme_save failed: {saved_canon}");
+
+    let (err, saved_compat) = mcp.call_tool(
+        "theme_save",
+        json!({
+            "id": "alabaster-custom",
+            "name": "Alabaster Custom",
+            "mode": "light",
+            "base": "alabaster-mono",
+            "palette": { "panel": "#f5f5f7" },
+            "apply": false
+        }),
+    );
+    assert!(!err, "compat theme_save failed: {saved_compat}");
+
+    let (err, applied) = mcp.call_tool(
+        "theme_apply",
+        json!({
+            "theme_preset": "custom:obsidian-custom",
+            "accent_override": null,
+            "density": "comfortable",
+            "corner_style": "sharp",
+            "font_scale": 110,
+            "compact_sidebar": true,
+            "show_speed_graph": false,
+            "lang": "en"
+        }),
+    );
+    assert!(!err, "theme_apply failed: {applied}");
+
+    let (err, updated) = mcp.call_tool(
+        "ui_prefs_update",
+        json!({
+            "reduce_motion": true,
+            "close_to_tray": false,
+            "hotkeys": true,
+            "clipboard_timeout": false,
+            "remember_selection": true,
+            "log_limit": 4000
+        }),
+    );
+    assert!(!err, "ui_prefs_update failed: {updated}");
+
+    // 1. Validate ui.json has ZERO unknown keys and preserves rust-ui fields.
+    let ui_raw = fs::read_to_string(ui_dir.path().join("ui.json")).unwrap();
+    let ui_val: Value = serde_json::from_str(&ui_raw).unwrap();
+    let ui_obj = ui_val.as_object().unwrap();
+    for key in ui_obj.keys() {
+        assert!(
+            UI_JSON_ALLOWED.contains(&key.as_str()),
+            "ui.json contains key '{key}' rejected by rust-ui Preferences (#[serde(deny_unknown_fields)])"
+        );
+    }
+    assert_eq!(ui_obj["theme_preset"], "custom:obsidian-custom");
+    assert_eq!(ui_obj["theme"], "dark");
+    assert_eq!(ui_obj["selected"], 42);
+    assert_eq!(ui_obj["route"], 1);
+    assert_eq!(ui_obj["favorites"], json!([7, 11]));
+
+    // 2. Validate every saved themes/<id>.json has ZERO unknown keys and matches CustomThemeFile v1.
+    for (id, expected_base) in [("obsidian-custom", "dark"), ("alabaster-custom", "light")] {
+        let raw =
+            fs::read_to_string(ui_dir.path().join("themes").join(format!("{id}.json"))).unwrap();
+        let val: Value = serde_json::from_str(&raw).unwrap();
+        let obj = val.as_object().unwrap();
+        for key in obj.keys() {
+            assert!(
+                THEME_FILE_ALLOWED.contains(&key.as_str()),
+                "themes/{id}.json contains key '{key}' rejected by rust-ui CustomThemeFile (#[serde(deny_unknown_fields)])"
+            );
+        }
+        assert_eq!(obj["schema_version"], 1);
+        assert_eq!(obj["id"], id);
+        assert_eq!(obj["base"], expected_base);
+
+        let colors = obj["colors"]
+            .as_object()
+            .expect("themes/<id>.json must contain 'colors' object");
+        assert_eq!(colors.len(), 24);
+        for ckey in colors.keys() {
+            assert!(
+                COLOR_TOKEN_ALLOWED.contains(&ckey.as_str()),
+                "themes/{id}.json colors contains unknown token '{ckey}'"
+            );
+        }
+    }
+
+    mcp.close();
 }

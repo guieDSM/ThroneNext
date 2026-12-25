@@ -319,10 +319,10 @@ impl McpServer {
                                 "type": "text",
                                 "text": format!(
                                     "Create a custom ThroneNext UI theme matching the requested style/mood: \"{mood}\".\n\
-                    1. Call `theme_schema` and `themes_list` to review all 24 palette tokens and existing themes.\n\
-                    2. Choose an appropriate `mode` ('light' or 'dark') and `base` built-in theme to inherit from.\n\
-                    3. Design a cohesive `#RRGGBB` palette where every text/subtle/tint/positive/warning/error foreground achieves >= 4.5:1 WCAG 2.1 AA contrast over canvas, rail, panel, field, and primary/danger fills.\n\
-                    4. Call `theme_save` with a clean lowercase `id` (`^[a-z0-9][a-z0-9_-]{{0,47}}$`) and `apply: true` so the desktop UI hot-reloads it immediately.\n\
+                    1. Call `theme_schema` and `themes_list` to review all 24 color tokens and all 14 built-in themes (use `obsidian-mono` as the reference pure pitch-black monochrome theme with zero color cast, or `alabaster-mono` for pure light monochrome).\n\
+                    2. Choose `base` ('light' or 'dark') and an optional `inherit_from` built-in theme (e.g. `obsidian-mono`, `alabaster-mono`, `apple-dark`) to inherit omitted tokens from.\n\
+                    3. Design a cohesive `#RRGGBB` `colors` map where every text/subtle/tint/positive/warning/error foreground achieves >= 4.5:1 WCAG 2.1 AA contrast over canvas, rail, panel, field, and primary/danger fills.\n\
+                    4. Call `theme_save` with a clean lowercase `id` (`^[a-z0-9][a-z0-9_-]{{0,47}}$`), `base`, `colors`, optional `density`/`corner_style`/`font_scale`, and `apply: true` so the desktop UI hot-reloads it immediately.\n\
                     5. Inspect `contrast_report` in the tool response; if any warning appears, refine the colors and save again until `aa_passed` is true."
                                 )
                             }
@@ -390,7 +390,7 @@ fn list_resources() -> Value {
         {
             "uri": "throne://themes",
             "name": "All Available Themes",
-            "description": "Catalog of all 12 built-in themes and all custom themes from <ui_dir>/themes/*.json.",
+            "description": "Catalog of all 14 built-in themes (including pure monochrome obsidian-mono and alabaster-mono) and all custom themes from <ui_dir>/themes/*.json.",
             "mimeType": "application/json"
         },
         {
@@ -415,7 +415,7 @@ fn list_prompts() -> Value {
             "arguments": [
                 {
                     "name": "mood",
-                    "description": "Desired aesthetic, color palette mood, or style (e.g. 'cyberpunk neon dark', 'warm minimalist light').",
+                    "description": "Desired aesthetic, color palette mood, or style (e.g. 'pure black monochrome based on obsidian-mono', 'warm minimalist light').",
                     "required": false
                 },
                 {
