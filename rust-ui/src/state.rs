@@ -515,8 +515,12 @@ impl Store {
                 }
                 if sequence != self.sequence + 1 {
                     self.dirty = true;
-                    self.queue(Command::Status {}, Purpose::Status);
-                    self.queue(Command::Settings {}, Purpose::Settings);
+                    if !self.pending(Purpose::Status) {
+                        self.queue(Command::Status {}, Purpose::Status);
+                    }
+                    if !self.pending(Purpose::Settings) {
+                        self.queue(Command::Settings {}, Purpose::Settings);
+                    }
                 }
                 self.sequence = sequence;
                 match &event {
@@ -533,7 +537,10 @@ impl Store {
                             self.issue = Some((*error).into());
                         }
                     }
-                    Event::Test { result, .. } => {
+                    Event::Test { result, .. }
+                        if self.test_results.contains_key(&result.profile_id)
+                            || self.test_results.len() < MAX_PROFILES =>
+                    {
                         self.test_results.insert(result.profile_id, result.clone());
                     }
                     _ => {}
@@ -574,7 +581,11 @@ impl Store {
                         self.link.phase = Phase::Loading;
                         self.queue(Command::Status {}, Purpose::Status);
                     }
-                    Purpose::Groups(_) | Purpose::Profiles(..) => self.loading.waiting = false,
+                    Purpose::Groups(g) | Purpose::Profiles(g, ..)
+                        if g == self.loading.generation =>
+                    {
+                        self.loading.waiting = false;
+                    }
                     _ => {}
                 }
                 if matches!(issue, Issue::Conflict | Issue::Missing) {
@@ -679,12 +690,18 @@ impl Store {
                     return Err(Issue::Protocol);
                 }
                 let n = items.len() as u32;
+                if self.loading.profiles.len().saturating_add(items.len()) > MAX_PROFILES {
+                    return Err(Issue::Protocol);
+                }
                 self.loading.profiles.extend(items.into_iter().map(|item| {
                     let favorite = self.favorites.contains(&item.id);
                     Profile::from_info(item, favorite)
                 }));
-                let more = n > 0 && self.group(group).is_some_and(|v| offset + n < v.count);
-                self.next_page(more.then_some((group, offset + n)));
+                let next_offset = offset.checked_add(n);
+                let more = n > 0
+                    && next_offset
+                        .is_some_and(|off| self.group(group).is_some_and(|v| off < v.count));
+                self.next_page(more.then(|| (group, next_offset.unwrap_or(offset))));
             }
             (Purpose::Routes(g), Reply::Routes(routes)) => {
                 if self.loading.generation != g {
@@ -1141,6 +1158,16 @@ mod tests {
             })
             .unwrap();
         assert!(store.pending(Purpose::Status));
+        // Repeated sequence gaps must not multiply queued resync commands.
+        for seq in (6..200).step_by(2) {
+            store
+                .accept(Frame::Event {
+                    sequence: seq,
+                    event: Event::Catalog,
+                })
+                .unwrap();
+        }
+        assert_eq!(store.queue.len(), 2);
         for at in 1..=100 {
             store.sample(Stats {
                 at,
@@ -1149,5 +1176,25 @@ mod tests {
         }
         assert_eq!(store.rates.len(), 60);
         assert_eq!(store.rates.front().unwrap().at, 41);
+    }
+
+    #[test]
+    fn test_results_map_is_bounded_on_event_spam() {
+        let mut store = Store::default();
+        for n in 0..=(MAX_PROFILES as Id + 25) {
+            store
+                .accept(Frame::Event {
+                    sequence: n as u64 + 1,
+                    event: Event::Test {
+                        job_id: 1,
+                        result: TestResult {
+                            profile_id: n,
+                            ..Default::default()
+                        },
+                    },
+                })
+                .unwrap();
+        }
+        assert_eq!(store.test_results.len(), MAX_PROFILES);
     }
 }

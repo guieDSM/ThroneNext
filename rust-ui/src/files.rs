@@ -56,15 +56,32 @@ fn qr_text(bytes: &[u8]) -> Checked<Secret> {
     let mut prepared = rqrr::PreparedImage::prepare_from_greyscale(w, h, |x, y| {
         luma.get_pixel(x as u32, y as u32)[0]
     });
-    let codes = prepared
-        .detect_grids()
-        .into_iter()
-        .filter_map(|grid| grid.decode().ok().map(|(_, text)| text))
-        .collect::<Vec<_>>();
-    if codes.is_empty() {
+    let mut out = Secret::default();
+    let mut count = 0usize;
+    for grid in prepared.detect_grids() {
+        if count >= 32 {
+            return Err(Issue::TooLarge);
+        }
+        if let Ok((_, text)) = grid.decode() {
+            let text = Zeroizing::new(text);
+            if text.is_empty() {
+                continue;
+            }
+            let added = text.len() + usize::from(!out.0.is_empty());
+            if out.0.len().saturating_add(added) > MAX_DOCUMENT {
+                return Err(Issue::TooLarge);
+            }
+            if !out.0.is_empty() {
+                out.0.push('\n');
+            }
+            out.0.push_str(&text);
+            count += 1;
+        }
+    }
+    if out.0.is_empty() {
         return Err(Issue::NoQr);
     }
-    Ok(Secret(codes.join("\n")))
+    Ok(out)
 }
 
 pub fn qr(data: &str) -> Checked<image::GrayImage> {
@@ -91,7 +108,7 @@ fn har_hosts(data: &[u8]) -> Checked<Secret> {
         crate::core_client::dto::strict_json(data, MAX_DOCUMENT).map_err(|_| Issue::Json)?;
     let entries = value["log"]["entries"].as_array().ok_or(Issue::Json)?;
     let mut hosts = std::collections::BTreeSet::new();
-    for entry in entries {
+    for entry in entries.iter().take(10_000) {
         let Some(request) = entry["request"]["url"].as_str() else {
             continue;
         };
@@ -110,6 +127,35 @@ fn har_hosts(data: &[u8]) -> Checked<Secret> {
     Ok(Secret(hosts.into_iter().collect::<Vec<_>>().join("\n")))
 }
 
+fn is_reparse(meta: &std::fs::Metadata) -> bool {
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        meta.file_attributes() & 0x0400 != 0
+    }
+    #[cfg(not(windows))]
+    false
+}
+
+fn open_nofollow(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        opts.custom_flags(0x0020_0000); // FILE_FLAG_OPEN_REPARSE_POINT
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(0x20000); // O_NOFOLLOW
+    }
+    opts.open(path)
+}
+
 fn read(path: &Path, mut dest: Destination) -> Checked<FileResult> {
     if dest == Destination::Application {
         return Ok(FileResult::Read(
@@ -117,9 +163,17 @@ fn read(path: &Path, mut dest: Destination) -> Checked<FileResult> {
             dest,
         ));
     }
-    let file = std::fs::File::open(path).map_err(|_| Issue::File)?;
+    let pre = std::fs::symlink_metadata(path).map_err(|_| Issue::File)?;
+    if is_reparse(&pre) || !pre.is_file() || pre.len() > MAX_DOCUMENT as u64 {
+        return Err(if pre.len() > MAX_DOCUMENT as u64 {
+            Issue::TooLarge
+        } else {
+            Issue::File
+        });
+    }
+    let file = open_nofollow(path).map_err(|_| Issue::File)?;
     let meta = file.metadata().map_err(|_| Issue::File)?;
-    if !meta.is_file() {
+    if is_reparse(&meta) || !meta.is_file() {
         return Err(Issue::File);
     }
     if meta.len() > MAX_DOCUMENT as u64 {

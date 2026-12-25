@@ -22,14 +22,62 @@ impl Drop for Owner {
     }
 }
 
+fn is_reparse(meta: &std::fs::Metadata) -> bool {
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        meta.file_attributes() & 0x0400 != 0
+    }
+    #[cfg(not(windows))]
+    false
+}
+
 fn local(path: &Path) -> bool {
-    if !path.is_absolute() || path.components().any(|p| matches!(p, Component::ParentDir)) {
+    if !path.is_absolute()
+        || path
+            .components()
+            .any(|p| matches!(p, Component::ParentDir | Component::CurDir))
+        || path
+            .to_str()
+            .is_some_and(|s| s.split(['\\', '/']).any(|seg| matches!(seg, "." | "..")))
+    {
         return false;
     }
     #[cfg(windows)]
-    if !matches!(path.components().next(),Some(Component::Prefix(p)) if matches!(p.kind(),std::path::Prefix::Disk(_)))
     {
-        return false;
+        if !matches!(path.components().next(), Some(Component::Prefix(p)) if matches!(p.kind(), std::path::Prefix::Disk(_)))
+        {
+            return false;
+        }
+        for c in path.components() {
+            if let Component::Normal(s) = c {
+                let Some(s) = s.to_str() else {
+                    return false;
+                };
+                if s.contains([':', '\0']) || s.ends_with([' ', '.']) {
+                    return false;
+                }
+                let stem = s
+                    .split('.')
+                    .next()
+                    .unwrap_or_default()
+                    .trim()
+                    .to_ascii_uppercase();
+                if matches!(
+                    stem.as_str(),
+                    "CON" | "AUX" | "PRN" | "NUL" | "CLOCK$" | "CONIN$" | "CONOUT$"
+                ) || ["COM", "LPT"].iter().any(|prefix| {
+                    stem.strip_prefix(prefix).is_some_and(|end| {
+                        end.chars().count() == 1 && end.chars().all(char::is_numeric)
+                    })
+                }) {
+                    return false;
+                }
+            }
+        }
     }
     true
 }
@@ -50,6 +98,14 @@ pub(super) fn spawn(
     if !local(path) {
         return Err(Issue::File);
     }
+    let meta = path.symlink_metadata().map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => Issue::Missing,
+        std::io::ErrorKind::PermissionDenied => Issue::Permission,
+        _ => Issue::File,
+    })?;
+    if !meta.is_file() || is_reparse(&meta) {
+        return Err(Issue::Permission);
+    }
     let mut command = Command::new(path);
     command
         .arg("serve")
@@ -60,6 +116,11 @@ pub(super) fn spawn(
         if let Some(dir) = value {
             if !local(dir) {
                 return Err(Issue::File);
+            }
+            if let Ok(meta) = dir.symlink_metadata()
+                && (!meta.is_dir() || is_reparse(&meta))
+            {
+                return Err(Issue::Permission);
             }
             command.arg(flag).arg(dir);
         }
@@ -252,7 +313,14 @@ mod tests {
         assert!(local(&root));
         assert!(!local(&root.join("..").join("elsewhere")));
         #[cfg(windows)]
-        assert!(!local(Path::new(r"\\server\share\throne-core.exe")));
+        {
+            assert!(!local(Path::new(r"\\server\share\throne-core.exe")));
+            assert!(!local(Path::new(r"C:\dir\CLOCK$.exe")));
+            assert!(!local(Path::new(r"C:\dir\CON.exe")));
+            assert!(!local(Path::new(r"C:\dir\app.exe:ads")));
+            assert!(!local(Path::new(r"C:\dir.\app.exe")));
+            assert!(!local(Path::new(r"C:\dir\.\app.exe")));
+        }
     }
 
     #[test]

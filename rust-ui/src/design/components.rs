@@ -333,6 +333,7 @@ pub fn search(
                 let mut r = ui.add(
                     TextEdit::singleline(value)
                         .id(id)
+                        .char_limit(1024)
                         .desired_width((ui.available_width() - 25.).max(32.))
                         .margin(Margin::ZERO)
                         .frame(false)

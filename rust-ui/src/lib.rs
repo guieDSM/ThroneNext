@@ -1,4 +1,5 @@
 //! State, protocol and desktop views of ThroneNext.
+#![forbid(unsafe_code)]
 mod app;
 pub use app::run;
 pub mod core_client;

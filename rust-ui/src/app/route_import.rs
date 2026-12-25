@@ -186,11 +186,12 @@ impl App {
                 match &form.preview {
                     None => {
                         let text = form.data.0.trim();
+                        let is_http = strip_scheme(text, "https://").is_some()
+                            || strip_scheme(text, "http://").is_some();
                         if strip_scheme(text, "throne://remoteroute/").is_some()
-                            || text.starts_with("https://")
-                            || text.starts_with("http://")
+                            || (is_http && text.len() <= dto::MAX_DOCUMENT / 4 * 3)
                         {
-                            let data = if text.starts_with("http") {
+                            let data = if is_http {
                                 Secret(format!(
                                     "throne://remoteroute/{}",
                                     dto::encode64(text.as_bytes())

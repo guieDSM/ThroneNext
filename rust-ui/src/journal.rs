@@ -59,10 +59,12 @@ pub struct Journal {
     level: Option<Level>,
 }
 
+const MAX_LOG_LIMIT: usize = 10_000;
+
 impl Journal {
     pub fn new(limit: usize) -> Self {
         Self {
-            limit: limit.max(1),
+            limit: limit.clamp(1, MAX_LOG_LIMIT),
             start: 0,
             lines: VecDeque::new(),
             visible: VecDeque::new(),
@@ -81,7 +83,7 @@ impl Journal {
     }
 
     pub fn set_limit(&mut self, count: usize) {
-        self.limit = count.max(1);
+        self.limit = count.clamp(1, MAX_LOG_LIMIT);
         self.trim();
     }
 
@@ -164,22 +166,41 @@ fn scrub(text: &str) -> String {
     let lower = text.to_ascii_lowercase();
     if [
         "authorization",
+        "proxy-authorization",
         "password",
+        "passwd",
         "passphrase",
+        "pass=",
+        "pwd=",
         "private_key",
         "private-key",
         "private key",
+        "privatekey",
         "api_key",
         "api-key",
         "apikey",
+        "x-api-key",
         "preshared",
+        "pre-shared",
+        "pre_shared",
         "psk=",
+        "psk:",
         "cookie",
+        "set-cookie",
+        "session=",
         "otpauth",
+        "otp=",
+        "otp:",
+        "totp",
+        "hotp",
         "secret",
         "token",
         "hwid",
         "bearer ",
+        "bearer\t",
+        "bearer:",
+        "bearer=",
+        "credential",
         "uuid",
     ]
     .iter()
@@ -189,12 +210,14 @@ fn scrub(text: &str) -> String {
     }
     text.split_whitespace()
         .map(|s| {
-            if s.contains("://") || s.contains('@') || is_uuid_token(s) {
-                "[...]"
+            let clean: String = s.chars().filter(|c| !c.is_control()).collect();
+            if clean.contains("://") || clean.contains('@') || is_uuid_token(&clean) {
+                "[...]".to_owned()
             } else {
-                s
+                clean
             }
         })
+        .filter(|s| !s.is_empty())
         .collect::<Vec<_>>()
         .join(" ")
 }
@@ -276,25 +299,51 @@ mod tests {
     fn redacts_extended_secret_markers_and_raw_uuids() {
         for raw in [
             "private-key=abc",
+            "PrivateKey=WGPrivKeyValue",
+            "PresharedKey=WGPreSharedVal",
+            "pre-shared=wgpsk1",
+            "psk:deadbeef",
             "passphrase: demo",
+            "passwd=hunter2",
+            "pwd=secretval",
             "api_key=123",
             "cookie: sid=xyz",
+            "Set-Cookie: sid=xyz",
+            "Authorization: Bearer tok123",
+            "bearer:tok456",
             "otpauth://totp/a?secret=JBSWY3DPEHPK3PXP",
-            "psk=abcd",
+            "otp=654321",
+            "totp=111222",
+            "vless://id@host:443#srv",
+            "vmess://eyJhIjoiMSJ9",
+            "trojan://pw@host:443",
+            "ss://YWVzOjEyMw==@host:8388",
+            "ssr://aG9zdDox",
+            "hysteria2://pw@host:443",
+            "tuic://id:pw@host:443",
+            "wireguard://pk@host:51820",
+            "ssh://user:pw@host:22",
+            "http://user:pw@proxy:8080",
             "id 550e8400-e29b-41d4-a716-446655440000",
         ] {
             let out = scrub(raw);
-            assert!(
-                !out.contains("abc")
-                    && !out.contains("demo")
-                    && !out.contains("123")
-                    && !out.contains("xyz")
-                    && !out.contains("JBSWY3DPEHPK3PXP")
-                    && !out.contains("abcd")
-                    && !out.contains("550e8400"),
-                "leaked secret in {raw:?} -> {out:?}"
-            );
+            if raw == "id 550e8400-e29b-41d4-a716-446655440000" {
+                assert_eq!(out, "id [...]");
+            } else {
+                assert_eq!(
+                    out, "[...]",
+                    "leaked or missed redaction in {raw:?} -> {out:?}"
+                );
+            }
         }
+        assert_eq!(
+            scrub("Подключение\x1b[31m установлено"),
+            "Подключение[31m установлено"
+        );
         assert_eq!(scrub("Подключение установлено"), "Подключение установлено");
+        let mut bounded = Journal::new(usize::MAX);
+        assert_eq!(bounded.limit, MAX_LOG_LIMIT);
+        bounded.set_limit(usize::MAX);
+        assert_eq!(bounded.limit, MAX_LOG_LIMIT);
     }
 }

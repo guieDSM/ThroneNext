@@ -51,7 +51,11 @@ fn subscription(text: &str) -> Option<Secret> {
     if strip_scheme(text, "throne://addsub/").is_some() {
         return Some(Secret(text.into()));
     }
-    if text.starts_with("https://") && !text.contains(['\n', '\r']) && !text.contains('@') {
+    if strip_scheme(text, "https://").is_some()
+        && text.len() <= MAX_DOCUMENT / 4 * 3
+        && !text.contains(['\n', '\r'])
+        && !text.contains('@')
+    {
         return Some(Secret(format!(
             "throne://addsub/{}",
             dto::encode64(text.as_bytes())
@@ -504,5 +508,6 @@ mod tests {
         let link = subscription(address).unwrap();
         let path = strip_scheme(&link.0, "throne://addsub/").unwrap();
         assert_eq!(dto::decode64(path).unwrap(), address.as_bytes());
+        assert!(subscription("HTTPS://example.org/list").is_some());
     }
 }

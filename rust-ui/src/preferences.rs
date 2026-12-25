@@ -177,18 +177,65 @@ impl Options {
     }
 }
 
+const MAX_PREFS_BYTES: u64 = 512 * 1024;
+const MAX_FAVORITES: usize = 10_000;
+
+fn is_reparse(meta: &fs::Metadata) -> bool {
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        meta.file_attributes() & 0x0400 != 0
+    }
+    #[cfg(not(windows))]
+    false
+}
+
+fn open_regular_nofollow(path: &Path) -> std::io::Result<fs::File> {
+    let mut opts = fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        opts.custom_flags(0x0020_0000); // FILE_FLAG_OPEN_REPARSE_POINT
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(0x20000); // O_NOFOLLOW (checked via symlink_metadata below too)
+    }
+    opts.open(path)
+}
+
 impl Preferences {
     pub fn load(file: Option<&Path>) -> Checked<Self> {
         let Some(file) = file else {
             return Ok(Self::default());
         };
-        let f = match fs::File::open(file) {
+        let pre = match fs::symlink_metadata(file) {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(_) => return Err(Issue::Storage),
+        };
+        if is_reparse(&pre) || !pre.is_file() || pre.len() > MAX_PREFS_BYTES {
+            return Err(Issue::Storage);
+        }
+        let f = match open_regular_nofollow(file) {
             Ok(f) => f,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
             Err(_) => return Err(Issue::Storage),
         };
+        let meta = f.metadata().map_err(|_| Issue::Storage)?;
+        if is_reparse(&meta) || !meta.is_file() || meta.len() > MAX_PREFS_BYTES {
+            return Err(Issue::Storage);
+        }
         let mut prefs: Self =
-            serde_json::from_reader(f.take(512 * 1024)).map_err(|_| Issue::Storage)?;
+            serde_json::from_reader(f.take(MAX_PREFS_BYTES + 1)).map_err(|_| Issue::Storage)?;
+        if prefs.favorites.len() > MAX_FAVORITES {
+            return Err(Issue::Storage);
+        }
         prefs.log_limit = prefs.log_limit.clamp(200, 10000);
         if !prefs.remember_selection {
             prefs.selected = None;
@@ -199,15 +246,36 @@ impl Preferences {
 
     pub fn save(&self, file: &Path) -> Checked<()> {
         let dir = file.parent().ok_or(Issue::File)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            let mut builder = fs::DirBuilder::new();
+            builder.recursive(true).mode(0o700);
+            builder.create(dir).map_err(|_| Issue::Storage)?;
+        }
+        #[cfg(not(unix))]
         fs::create_dir_all(dir).map_err(|_| Issue::Storage)?;
         let data = serde_json::to_vec_pretty(self).map_err(|_| Issue::Storage)?;
+        if data.len() as u64 > MAX_PREFS_BYTES {
+            return Err(Issue::TooLarge);
+        }
         atomic_write(file, &data).map_err(|_| Issue::Storage)
     }
 }
 
 pub fn atomic_write(file: &Path, data: &[u8]) -> Checked<()> {
-    let mut tmp = tempfile::NamedTempFile::new_in(file.parent().ok_or(Issue::File)?)
-        .map_err(|_| Issue::File)?;
+    let parent = file.parent().ok_or(Issue::File)?;
+    let parent_meta = fs::symlink_metadata(parent).map_err(|_| Issue::File)?;
+    if is_reparse(&parent_meta) || !parent_meta.is_dir() {
+        return Err(Issue::File);
+    }
+    match fs::symlink_metadata(file) {
+        Ok(meta) if is_reparse(&meta) || !meta.is_file() => return Err(Issue::File),
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return Err(Issue::File),
+    }
+    let mut tmp = tempfile::NamedTempFile::new_in(parent).map_err(|_| Issue::File)?;
     tmp.write_all(data)
         .and_then(|()| tmp.as_file().sync_all())
         .map_err(|_| Issue::File)?;
@@ -246,5 +314,14 @@ mod tests {
         assert_eq!(Preferences::load(Some(&file)).unwrap().selected, None);
         fs::write(&file, b"bad").unwrap();
         assert_eq!(Preferences::load(Some(&file)).unwrap_err(), Issue::Storage);
+        fs::write(&file, vec![b' '; (MAX_PREFS_BYTES + 1) as usize]).unwrap();
+        assert_eq!(Preferences::load(Some(&file)).unwrap_err(), Issue::Storage);
+        let too_many = (0..=MAX_FAVORITES as Id)
+            .map(|n| n.to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+        fs::write(&file, format!("{{\"favorites\":[{too_many}]}}")).unwrap();
+        assert_eq!(Preferences::load(Some(&file)).unwrap_err(), Issue::Storage);
+        assert_eq!(atomic_write(dir.path(), b"x"), Err(Issue::File));
     }
 }

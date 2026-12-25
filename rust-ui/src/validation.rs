@@ -204,6 +204,7 @@ pub fn application(value: &str) -> Checked<String> {
         && value.to_ascii_lowercase().ends_with(".exe");
     if !(windows || value.starts_with('/'))
         || value.ends_with('/')
+        || (windows && value[2..].contains(':'))
         || value.contains(['*', '?', '"', '|', '<', '>'])
         || value.chars().any(char::is_control)
         || value.split(['/', '\\']).any(|s| matches!(s, ".." | "."))
@@ -505,6 +506,7 @@ mod tests {
             "C:/a/bat.cmd",
             "C:/../cmd.exe",
             "C:/bin/*.exe",
+            "C:/dir:ads/app.exe",
             "",
         ] {
             assert!(application(bad).is_err());

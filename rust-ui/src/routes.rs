@@ -74,7 +74,9 @@ impl Document {
         data["rules"] = Value::Array(route.rules.iter().map(compact_rule).collect());
         let root = if route.raw {
             data["final"] = data["default_outbound"].take();
-            data.as_object_mut().unwrap().remove("default_outbound");
+            data.as_object_mut()
+                .ok_or(Issue::InvalidRoute)?
+                .remove("default_outbound");
             json!({"kind":KIND,"v":1,"name":route.name,"raw":true,"prevent_modifications":route.prevent_modifications,"route":data})
         } else {
             data["kind"] = json!(KIND);

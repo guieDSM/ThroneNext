@@ -294,6 +294,7 @@ impl App {
             ui.add(
                 egui::TextEdit::multiline(&mut form.link.0)
                     .password(!form.reveal)
+                    .char_limit(dto::MAX_DOCUMENT)
                     .desired_width(ui.available_width())
                     .desired_rows(3)
                     .margin(egui::Margin::same(8))

@@ -261,6 +261,8 @@ mod desktop {
         fn drop(&mut self) {
             let _ = self.keys(false);
             MenuEvent::set_event_handler(None);
+            TrayIconEvent::set_event_handler::<fn(TrayIconEvent)>(None);
+            GlobalHotKeyEvent::set_event_handler::<fn(GlobalHotKeyEvent)>(None);
         }
     }
 }
