@@ -24,7 +24,7 @@ serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
 tempfile = "3"
 time = { version = "0.3", default-features = false }
-throne-ipc = { path = "vendor/throne-ipc" }
+throne-ipc = { path = "../rust-core/crates/throne-ipc" }
 tokio = { version = "1", features = ["rt", "sync", "time"] }
 url = "2"
 uuid = { version = "1", default-features = false }
