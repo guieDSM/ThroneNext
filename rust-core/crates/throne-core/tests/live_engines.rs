@@ -34,9 +34,7 @@ fn engine_dir() -> PathBuf {
     dir
 }
 
-// ---------------------------------------------------------------------------
 // IPC harness for talking to real throne-core daemon
-// ---------------------------------------------------------------------------
 
 struct Ui {
     child: Child,
@@ -234,9 +232,7 @@ fn wait_port_closed(port: u16, timeout: Duration) {
     }
 }
 
-// ---------------------------------------------------------------------------
 // Local loopback mock servers (HTTP target, SOCKS5 proxy, HTTP CONNECT proxy)
-// ---------------------------------------------------------------------------
 
 struct HttpTarget {
     port: u16,
@@ -687,9 +683,7 @@ fn pid_alive(pid: u32) -> bool {
     String::from_utf8_lossy(&out.stdout).trim() == "ALIVE"
 }
 
-// ---------------------------------------------------------------------------
-// 1. Live sing-box End-to-End Proxy Flow + Stats
-// ---------------------------------------------------------------------------
+// Live sing-box end-to-end proxy flow and stats
 
 #[test]
 #[ignore = "requires THRONE_TEST_ENGINES with sing-box and Xray"]
@@ -816,9 +810,7 @@ fn live_sing_box_proxy_flow_and_stats() {
     ui.exit();
 }
 
-// ---------------------------------------------------------------------------
-// 2. Live Xray Bridge + sing-box End-to-End Flow
-// ---------------------------------------------------------------------------
+// Live Xray bridge and sing-box end-to-end flow
 
 #[test]
 #[ignore = "requires THRONE_TEST_ENGINES with sing-box and Xray"]
@@ -928,9 +920,7 @@ fn live_xray_bridge_and_sing_box_flow() {
     ui.exit();
 }
 
-// ---------------------------------------------------------------------------
-// 3. Live Routing, Exceptions & Local SRS Rule-Set
-// ---------------------------------------------------------------------------
+// Live routing, exceptions, and local SRS rule-set
 
 #[test]
 #[ignore = "requires THRONE_TEST_ENGINES with sing-box and Xray"]
@@ -1097,9 +1087,7 @@ fn live_routing_exceptions_and_local_srs_ruleset() {
     ui.exit();
 }
 
-// ---------------------------------------------------------------------------
-// 4. Live Proxy Chain (2-hop detour)
-// ---------------------------------------------------------------------------
+// Live proxy chain (2-hop detour)
 
 #[test]
 #[ignore = "requires THRONE_TEST_ENGINES with sing-box and Xray"]
@@ -1196,9 +1184,7 @@ fn live_proxy_chain_two_hop_detour() {
     ui.exit();
 }
 
-// ---------------------------------------------------------------------------
-// 5. Live URL-Test / Latency Probe & AutoSelector Ranking + Switching
-// ---------------------------------------------------------------------------
+// Live URL-test / latency probe and AutoSelector ranking + switching
 
 #[test]
 #[ignore = "requires THRONE_TEST_ENGINES with sing-box and Xray"]
@@ -1432,9 +1418,7 @@ fn live_latency_probe_and_autoselector_ranking() {
     ui.exit();
 }
 
-// ---------------------------------------------------------------------------
-// 6. Live Crash / Parent-Exit & Orphan Cleanup Test
-// ---------------------------------------------------------------------------
+// Live crash / parent-exit and orphan cleanup
 
 #[test]
 #[ignore = "requires THRONE_TEST_ENGINES with sing-box and Xray"]

@@ -161,7 +161,7 @@ fn subscription_rotation_protection_and_rollup() {
         ..Quota::default()
     };
     let import = |nodes, protected: &HashSet<Id>| db.import(gid, nodes, true, protected, Some(&q));
-    let diff = import(vec![a.clone(), b.clone(), a.clone()], &HashSet::new()).unwrap();
+    let diff = import(vec![a.clone(), b, a.clone()], &HashSet::new()).unwrap();
     let id = diff.added[0];
     assert_eq!(diff.added.len(), 2);
     assert_eq!(db.groups().unwrap()[0].quota, q);

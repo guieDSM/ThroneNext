@@ -207,6 +207,40 @@ flowchart LR
 
 ---
 
-## 6. Заключение
+## 6. Дополнения Волны 3A (Deep Hardening, 2026-12-25)
 
-Ядро `rust-core/` спроектировано по принципу defense-in-depth и имеет высокий базовый уровень безопасности. В рамках формального аудита выявлено и устранено **10 находок** (2 High, 5 Medium, 3 Low), критических уязвимостей не обнаружено. Все исправления подтверждены регрессионными тестами, `cargo clippy --locked --all-targets -- -D warnings` и `cargo test --locked`.
+### SEC-12 [Medium] — Устранение отказа Windows `MAX_PATH` (>= 248/260 символов), обхода `.` в `Path::components()` и directory-TOCTOU
+- **Статус:** Исправлено
+- **Файлы:** `rust-core/crates/throne-model/src/input.rs`, `rust-core/crates/throne-sys/src/files.rs`, `rust-core/crates/throne-sys/src/windows/{mod,private}.rs`, `rust-core/crates/throne-storage/src/{lib,snapshot,migration}.rs`, `rust-core/crates/throne-engine/src/{assets,lib}.rs`, `rust-core/crates/throne-ipc/src/client.rs`
+- **Описание:**
+  1. На Windows передача `--data-dir` длиной ≥ 248–253 символа приводила к отказу `CreateDirectoryW`/`GetNamedSecurityInfoW`/`MoveFileExW`/`std::fs`/SQLite `win32` VFS и возврату ложного `"permission_denied"` из `StateDir::open`.
+  2. `Path::components()` в Rust стандартно опускает внутренние сегменты `.` (например, `C:\foo\.\bar`), из-за чего прежняя проверка `Component::CurDir` пропускала внутренние точки.
+  3. `windows::private::check_private(path, true)` использовала путевой `GetNamedSecurityInfoW(path)` вместо дескрипторного `GetSecurityInfo(handle)` (остаточное окно directory-TOCTOU).
+- **Исправление:**
+  - Введена единая чистая функция `throne_model::host_path(path)` (без `unsafe`), которая строго валидирует путь (отклоняет внешние `\\?\`, `\\.\`, UNC, `..`, сырые внутренние `.`, двоеточия/ADS, NUL, хвостовые пробелы/точки, зарезервированные имена устройств Windows, компоненты > 255 UTF-16 и пути > 32 000 UTF-16 с `LimitExceeded`) и **только после прохождения всех проверок** нормализует длинные пути Windows (≥ 180 UTF-16) к `\\?\<canonical>`.
+  - `throne-storage` открывает длинные пути через встроенный SQLite VFS `"win32-longpath"`.
+  - `windows::private::check_private(path, true)` переведена на `CreateFileW(..., READ_CONTROL, ..., FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)` + `GetFileInformationByHandle` + `GetSecurityInfo(handle, ...)`, полностью устраняя directory-TOCTOU и обеспечивая поддержку длинных путей.
+- **Регрессионные тесты:** `throne-model::input::tests::host_path_validates_and_handles_long_windows_paths`, `throne-sys::files::tests::long_data_dir_full_lifecycle`, `throne-core/tests/daemon.rs::long_data_dir_cli_and_ipc_roundtrip`.
+
+### SEC-13 [Low] — Углублённый аудит Windows WinINet Proxy / Multi-Interface DNS (`throne-sys`)
+- **Статус:** Исправлено
+- **Файлы:** `rust-core/crates/throne-sys/src/windows/{dns,proxy}.rs`
+- **Описание:**
+  1. `dns.rs` использовал IPv4-only `GetBestInterface(1.1.1.1)` и не проверял `IF_TYPE_SOFTWARE_LOOPBACK`, что могло пропустить отдельный IPv6-интерфейс (split Wi-Fi/Ethernet или IPv6-only сеть) либо ошибочно выбрать loopback.
+  2. `dns.rs::nameservers()` не обрабатывал `ERROR_PATH_NOT_FOUND` (отсутствующий подраздел `Tcpip6\Parameters\Interfaces\{GUID}`), не расширял буфер при `ERROR_MORE_DATA` (до лимита 64 KiB) и искал NUL по всему массиву без ограничения возвращённым `bytes`.
+  3. `dns.rs::write()` не проверял соответствие семейства IP-адресов (`ipv6`) перед вызовом `SetInterfaceDnsSettings`.
+  4. `proxy.rs::read_proxy()` не проверял `query.dwOptionError == 0`.
+- **Исправление:** Переведено на `GetBestInterfaceEx` (IPv4 + IPv6) с фильтрацией `IF_TYPE_SOFTWARE_LOOPBACK` по `NET_LUID_LH`, поддержкой нескольких дефолтных интерфейсов (дедуплицированный план), корректной обработкой `ERROR_PATH_NOT_FOUND`/`ERROR_MORE_DATA`/границ `bytes`, валидацией семейства IP в `dns::write` и проверкой `dwOptionError == 0` в `read_proxy`. Добавлены юнит-тесты корпоративных PAC/AutoDetect/manual/empty-bypass и multi-interface DNS сценариев.
+
+### Adversarial Fuzz / Mutation Security Test Suite (Волна 3A)
+Добавлены 4 детерминированных набора враждебных тестов, покрывающие все недоверенные границы входа:
+- `throne-subscription/tests/adversarial_parsers.rs` — 660+ мутаций share-ссылок по 12 протоколам, матрица SSRF-байпасов (octal/hex/decimal/IPv4-mapped IPv6/CGNAT/IMDS/ULA/`.onion`/`.local`/`.localhost`/trailing-dot/punycode), Clash YAML-бомбы (`&a`/`*a`, `<<`, теги, глубина, дубликаты, `skip-cert-verify`, `external-ui`/`tproxy-port`), WireGuard INI shell-hooks, `strict_json` лимиты (глубина 33+, > 250 000 узлов, дубликаты, trailing, ключи > 1024, непарные суррогаты).
+- `throne-storage/tests/adversarial_storage.rs` — побайтовые bit-flips и усечения AEAD proof, подмена AAD (`scope`/`at`/key), bit-flips/усечение/дописывание/sidecar WAL файла снапшота с проверкой сохранности `core.db`, враждебные legacy SQLite БД (VIEW/TRIGGER, отрицательные ID, циклические proxy-chains, SQL-инъекции, битый JSON, BLOB, > `MAX_DOCUMENT`), 200 мутаций protobuf `otpauth-migration://`.
+- `throne-ipc/tests/adversarial_ipc.rs` — враждебный фрейминг (`0`, `MAX_FRAME + 1`, `u32::MAX`, обрывы, битый UTF-8/JSON, неизвестные поля/команды, 250 мутированных кадров), replay/дублирующий `Hello`/немонотонные ID и серия из 500 последовательных команд.
+- `throne-config/tests/adversarial_config.rs` — ReDoS-паттерны в `domain_regex` (проверка линейного времени и лимитов), гигантские CIDR/правила/вложенность, циклические и вложенные proxy-chains/группы, инъекции `\r\n\0`/заголовков/опасных опций и защита зарезервированных тегов `direct`/`block`/`dns-out`/`proxy`.
+
+---
+
+## 7. Заключение
+
+Ядро `rust-core/` спроектировано по принципу defense-in-depth и имеет высокий базовый уровень безопасности. В рамках формального аудита и глубокого харденинга (Волна 3A) выявлено и устранено **12 находок** (`SEC-01`–`SEC-10`, `SEC-12`, `SEC-13`), критических уязвимостей не обнаружено. Все исправления подтверждены регрессионными и adversarial-тестами, `cargo clippy --locked --all-targets -- -D warnings`, проверкой контракта IPC v1 и `cargo test --locked`.
