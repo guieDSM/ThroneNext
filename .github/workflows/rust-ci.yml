@@ -2,9 +2,9 @@ name: Rust CI
 
 on:
   push:
-    branches: [rust]
+    branches: [rust, main]
   pull_request:
-    branches: [rust]
+    branches: [rust, main]
   workflow_dispatch:
 
 permissions:
@@ -73,6 +73,15 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+      - name: Upload Linux throne-core binary
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: throne-core-linux-x64
+          path: rust-core/target/release/throne-core
+          if-no-files-found: error
+          retention-days: 1
+
   rust-ui:
     name: rust-ui (${{ matrix.os }})
     needs: rust-core
@@ -133,6 +142,22 @@ jobs:
           name: throne-core-windows-x64
           path: ${{ runner.temp }}/throne-core-bin
 
+      - name: Download Linux throne-core binary
+        if: runner.os == 'Linux'
+        uses: actions/download-artifact@v4
+        with:
+          name: throne-core-linux-x64
+          path: ${{ runner.temp }}/throne-core-bin
+
+      - name: Run live_core and e2e_flows integration tests against built Linux throne-core
+        if: runner.os == 'Linux'
+        env:
+          THRONE_TEST_CORE: ${{ runner.temp }}/throne-core-bin/throne-core
+        run: |
+          chmod +x "$THRONE_TEST_CORE"
+          cargo test --locked --test live_core -- --ignored --nocapture
+          cargo test --locked --test e2e_flows -- --ignored --nocapture
+
       - name: Run live_core and e2e_flows integration tests against built throne-core.exe
         if: runner.os == 'Windows'
         shell: pwsh
@@ -141,3 +166,24 @@ jobs:
         run: |
           cargo test --locked --test live_core -- --ignored --nocapture
           cargo test --locked --test e2e_flows -- --ignored --nocapture
+
+      - name: Smoke-test packaging and rebrand tooling
+        if: runner.os == 'Windows'
+        shell: pwsh
+        working-directory: .
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP ('portable-smoke-' + [guid]::NewGuid().ToString('N'))
+          $rebrand = Join-Path $env:RUNNER_TEMP ('rebrand-smoke-' + [guid]::NewGuid().ToString('N'))
+          try {
+            & ./packaging/rust-windows/build-portable.ps1 `
+              -UiExe rust-ui/target/release/throne-ui.exe `
+              -CoreExe (Join-Path $env:RUNNER_TEMP 'throne-core-bin\throne-core.exe') `
+              -OutputDir $out `
+              -AllowMissingEngines | Out-Null
+            if (-not (Get-ChildItem -LiteralPath $out -Filter '*.zip')) { throw 'Portable zip missing' }
+            & ./tools/rebrand/audit-brand-refs.ps1
+            & ./tools/rebrand/extract-standalone.ps1 -AppName SmokeApp -CratePrefix smoke -TargetDir $rebrand -DryRun
+          }
+          finally {
+            if (Test-Path -LiteralPath $out) { Remove-Item -LiteralPath $out -Recurse -Force }
+          }

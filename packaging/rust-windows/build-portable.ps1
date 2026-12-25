@@ -49,9 +49,22 @@ function Assert-RegularDirectory {
 }
 
 function Test-ForbiddenFileName {
-    param([string]$Name)
+    param(
+        [string]$Name,
+        [string]$RelativePath,
+        [string]$EnginesDirName,
+        [string]$RulesSubdir = 'rules'
+    )
     $lower = $Name.ToLowerInvariant()
-    $forbiddenExt = @('.db', '.db-wal', '.db-shm', '.sqlite', '.sqlite3', '.log', '.key', '.pem', '.pfx', '.p12', '.har', '.srs', '.env')
+    $relNorm = if ($RelativePath) { $RelativePath.Replace('\', '/').ToLowerInvariant() } else { $lower }
+    if ($lower.EndsWith('.srs')) {
+        $allowedPrefix = "$($EnginesDirName.ToLowerInvariant())/$($RulesSubdir.ToLowerInvariant())/"
+        if ($relNorm.StartsWith($allowedPrefix) -and -not $lower.StartsWith('managed-')) {
+            return $false
+        }
+        return $true
+    }
+    $forbiddenExt = @('.db', '.db-wal', '.db-shm', '.sqlite', '.sqlite3', '.log', '.key', '.pem', '.pfx', '.p12', '.har', '.env')
     foreach ($ext in $forbiddenExt) {
         if ($lower.EndsWith($ext)) { return $true }
     }
@@ -155,6 +168,39 @@ try {
         }
     }
 
+    $rulesSubdir = if ($config.PSObject.Properties['bundledRulesSubdir'] -and $config.bundledRulesSubdir) {
+        [string]$config.bundledRulesSubdir
+    } else {
+        'rules'
+    }
+    if ($rulesSubdir -match '["\r\n\\/:*?<>|]' -or $rulesSubdir -in @('.', '..')) {
+        throw "Invalid bundledRulesSubdir in package config: '$rulesSubdir'"
+    }
+    $copiedRules = @()
+    if ($EnginesDir) {
+        $srcRulesDir = Join-Path $EnginesDir $rulesSubdir
+        if (Test-Path -LiteralPath $srcRulesDir) {
+            $srcRulesFull = Assert-RegularDirectory -Path $srcRulesDir -Label 'bundled rules directory'
+            $dstRulesDir = Join-Path $enginesStage $rulesSubdir
+            $ruleItems = Get-ChildItem -LiteralPath $srcRulesFull -File -Force | Sort-Object Name
+            foreach ($ruleItem in $ruleItems) {
+                if ($ruleItem.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+                    throw "Refusing reparse point in bundled rules: $($ruleItem.FullName)"
+                }
+                $rName = $ruleItem.Name.ToLowerInvariant()
+                if (-not $rName.EndsWith('.srs')) {
+                    throw "Refusing non-SRS file in bundled rules directory: $($ruleItem.Name)"
+                }
+                if ($rName.StartsWith('managed-')) {
+                    throw "Refusing managed-*.srs file in bundled rules directory: $($ruleItem.Name)"
+                }
+                [IO.Directory]::CreateDirectory($dstRulesDir) | Out-Null
+                Copy-Item -LiteralPath $ruleItem.FullName -Destination (Join-Path $dstRulesDir $ruleItem.Name) -Force
+                $copiedRules += "$rulesSubdir/$($ruleItem.Name)"
+            }
+        }
+    }
+
     $enginesReadme = @"
 $($config.displayName) — External Engine Directory
 ================================================
@@ -168,6 +214,7 @@ Build them reproducibly from the repository using:
 
 Status in this archive:
   Included: $(if ($copiedEngines.Count -gt 0) { $copiedEngines -join ', ' } else { '(none)' })
+  Bundled rules: $(if ($copiedRules.Count -gt 0) { $copiedRules -join ', ' } else { '(none)' })
   Missing required: $(if ($missingEngines.Count -gt 0) { $missingEngines -join ', ' } else { '(none)' })
 "@
     Write-Utf8NoBom -Path (Join-Path $enginesStage 'README.txt') -Content $enginesReadme
@@ -200,10 +247,10 @@ Integrity:
         if ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) {
             throw "Unexpected reparse point in staging: $($file.FullName)"
         }
-        if (Test-ForbiddenFileName -Name $file.Name) {
-            throw "Forbidden file detected in staging directory: $($file.Name)"
-        }
         $relative = $file.FullName.Substring($stageDir.Length + 1).Replace('\', '/')
+        if (Test-ForbiddenFileName -Name $file.Name -RelativePath $relative -EnginesDirName $config.enginesDir -RulesSubdir $rulesSubdir) {
+            throw "Forbidden file detected in staging directory: $relative"
+        }
         $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $file.FullName).Hash.ToLowerInvariant()
         $sumLines.Add("$hash  $relative")
     }

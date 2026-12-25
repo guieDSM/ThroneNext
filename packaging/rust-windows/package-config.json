@@ -24,6 +24,7 @@
     "libcronet.dll",
     "cronet-LICENSE"
   ],
+  "bundledRulesSubdir": "rules",
   "licenseFile": "LICENSE",
   "iconFile": ""
 }

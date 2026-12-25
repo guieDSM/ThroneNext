@@ -87,7 +87,7 @@ DisableProgramGroupPage=auto
 UninstallDisplayIcon={app}\{#UiExe}
 UninstallDisplayName={#DisplayName}
 CloseApplications=force
-CloseApplicationsFilter={#UiExe},{#CoreExe},sing-box.exe,xray.exe
+CloseApplicationsFilter={#UiExe},{#CoreExe}
 RestartApplications=no
 VersionInfoVersion={#VersionInfo}
 VersionInfoCompany={#Publisher}
@@ -134,49 +134,77 @@ Type: filesandordirs; Name: "{app}\{#EnginesDir}"
 Type: dirifempty; Name: "{app}"
 
 [Code]
-function StopProcess(const ExeName: string; const Required: Boolean): Boolean;
-var
-  Code: Integer;
-  TaskKill: string;
+function EscapePsSingleQuoted(const S: string): string;
 begin
-  Result := True;
-  TaskKill := ExpandConstant('{sys}\taskkill.exe');
-  if not Exec(TaskKill, '/IM "' + ExeName + '"', '', SW_HIDE, ewWaitUntilTerminated, Code) then
+  Result := S;
+  StringChangeEx(Result, '''', '''''', True);
+end;
+
+procedure RecoverCoreNetwork;
+var
+  CorePath, DataDir, Params: string;
+  Code: Integer;
+begin
+  CorePath := ExpandConstant('{app}\{#CoreExe}');
+  DataDir := ExpandConstant('{localappdata}\{#CoreDataDirName}');
+  if FileExists(CorePath) and DirExists(DataDir) then
   begin
-    Log('taskkill graceful launch failed for ' + ExeName);
-    Result := not Required;
-    Exit;
-  end;
-  { taskkill exit code 128 means the process is not running. }
-  if Code = 128 then
-    Exit;
-  if Code = 0 then
-    Sleep(500)
-  else
-    Log('taskkill graceful returned ' + IntToStr(Code) + ' for ' + ExeName + '; retrying with /F /T');
-  { Apps minimized to the tray intercept WM_CLOSE; force-stop the remaining process tree. }
-  if not Exec(TaskKill, '/F /T /IM "' + ExeName + '"', '', SW_HIDE, ewWaitUntilTerminated, Code) then
-  begin
-    Log('taskkill force launch failed for ' + ExeName);
-    Result := not Required;
-    Exit;
-  end;
-  if (Code <> 0) and (Code <> 128) then
-  begin
-    Log('taskkill /F /T failed with code ' + IntToStr(Code) + ' for ' + ExeName);
-    Result := not Required;
+    Params := 'recover --data-dir "' + DataDir + '"';
+    if not Exec(CorePath, Params, '', SW_HIDE, ewWaitUntilTerminated, Code) then
+      Log('throne-core recover launch failed')
+    else
+      Log('throne-core recover exited with code ' + IntToStr(Code));
   end;
 end;
 
 function StopRunningApp: Boolean;
 var
-  OkUi, OkCore: Boolean;
+  AppDir, EscDir, PowerShell, Script, Params: string;
+  Code: Integer;
 begin
-  OkUi := StopProcess('{#UiExe}', True);
-  OkCore := StopProcess('{#CoreExe}', True);
-  StopProcess('sing-box.exe', False);
-  StopProcess('xray.exe', False);
-  Result := OkUi and OkCore;
+  Result := False;
+  AppDir := RemoveBackslashUnlessRoot(ExpandConstant('{app}'));
+  if (AppDir = '') or (not DirExists(AppDir)) then
+  begin
+    Result := True;
+    Exit;
+  end;
+  EscDir := EscapePsSingleQuoted(AppDir + '\');
+  PowerShell := ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe');
+  { Stop ONLY executables residing inside this installation directory; never kill unrelated sing-box/xray instances. }
+  Script :=
+    '$prefix = ''' + EscDir + '''; ' +
+    '$self = $PID; ' +
+    'function Get-AppProcs { ' +
+      '@(Get-CimInstance Win32_Process | Where-Object { ' +
+        '$_.ProcessId -ne $self -and $_.ExecutablePath -and ' +
+        '$_.ExecutablePath.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase) ' +
+      '}) ' +
+    '}; ' +
+    '$procs = Get-AppProcs; ' +
+    'if ($procs.Count -eq 0) { exit 0 }; ' +
+    'foreach ($p in $procs) { ' +
+      'if ($p.Name -ieq ''' + EscapePsSingleQuoted('{#UiExe}') + ''') { ' +
+        'try { $gp = Get-Process -Id $p.ProcessId -ErrorAction Stop; $null = $gp.CloseMainWindow() } catch {} ' +
+      '} ' +
+    '}; ' +
+    'Start-Sleep -Milliseconds 1200; ' +
+    '$procs = Get-AppProcs; ' +
+    'foreach ($p in $procs) { ' +
+      'try { Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue } catch {} ' +
+    '}; ' +
+    'Start-Sleep -Milliseconds 500; ' +
+    'if ((Get-AppProcs).Count -gt 0) { exit 1 } else { exit 0 }';
+  Params := '-NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "' + Script + '"';
+  if not Exec(PowerShell, Params, '', SW_HIDE, ewWaitUntilTerminated, Code) then
+  begin
+    Log('Failed to invoke PowerShell to stop processes under ' + AppDir);
+    Exit;
+  end;
+  if Code = 0 then
+    Result := True
+  else
+    Log('Processes under ' + AppDir + ' could not all be stopped (exit ' + IntToStr(Code) + ')');
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
@@ -184,12 +212,22 @@ begin
   if not StopRunningApp then
     Result := CustomMessage('CannotStopRunning')
   else
+  begin
+    RecoverCoreNetwork;
     Result := '';
+  end;
 end;
 
 function InitializeUninstall: Boolean;
 begin
-  StopRunningApp;
+  if not StopRunningApp then
+  begin
+    MsgBox(CustomMessage('CannotStopRunning'), mbError, MB_OK);
+    Result := False;
+    Exit;
+  end;
+  { Restore Windows system proxy/DNS before removing binaries or %LOCALAPPDATA%. }
+  RecoverCoreNetwork;
   Result := True;
 end;
 

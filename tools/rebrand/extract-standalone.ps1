@@ -19,7 +19,8 @@ param(
     [string]$IconIco,
     [string]$RepoRoot,
     [switch]$Apply,
-    [switch]$DryRun
+    [switch]$DryRun,
+    [switch]$RegenerateLockfile
 )
 
 Set-StrictMode -Version Latest
@@ -78,6 +79,10 @@ function Write-Utf8NoBom {
 
 function Copy-CleanTree {
     param([string]$SrcDir, [string]$DstDir)
+    $srcItem = Get-Item -LiteralPath $SrcDir -Force
+    if ($srcItem.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+        throw "Refusing reparse point directory: $SrcDir"
+    }
     $srcFull = [IO.Path]::GetFullPath($SrcDir).TrimEnd('\', '/')
     $items = Get-ChildItem -LiteralPath $srcFull -Recurse -File -Force
     $copied = 0
@@ -85,10 +90,23 @@ function Copy-CleanTree {
         $rel = $item.FullName.Substring($srcFull.Length + 1)
         $parts = $rel -split '[\\/]'
         $skip = $false
-        foreach ($part in $parts[0..([Math]::Max(0, $parts.Length - 2))]) {
+        $dirParts = if ($parts.Length -gt 1) { $parts[0..($parts.Length - 2)] } else { @() }
+        foreach ($part in $dirParts) {
             if ($excludedDirNames -contains $part) { $skip = $true; break }
         }
         if ($skip) { continue }
+        # Check the file and every intermediate directory for reparse points.
+        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            throw "Refusing reparse point file: $($item.FullName)"
+        }
+        $checkPath = $srcFull
+        foreach ($part in $dirParts) {
+            $checkPath = Join-Path $checkPath $part
+            $dItem = Get-Item -LiteralPath $checkPath -Force
+            if ($dItem.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+                throw "Refusing reparse point directory: $checkPath"
+            }
+        }
         $lowerName = $item.Name.ToLowerInvariant()
         if ($excludedExts | Where-Object { $lowerName.EndsWith($_) }) { continue }
         if ($lowerName -in @('ui.json', 'demo.json', 'storage.key', 'network.journal')) { continue }
@@ -253,6 +271,32 @@ foreach ($file in $codeFiles) {
     }
 }
 Write-Output ("  [rebrand] updated {0} source/config files" -f $editedCount)
+
+# 2b. Regenerate Cargo.lock offline so alphabetical package ordering matches the new prefix under --locked.
+$cargoCmd = Get-Command -Name 'cargo' -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+if ($cargoCmd -or $RegenerateLockfile) {
+    if (-not $cargoCmd) {
+        throw 'cargo not found in PATH for -RegenerateLockfile.'
+    }
+    foreach ($ws in @('rust-core', 'rust-ui')) {
+        $wsPath = Join-Path $target $ws
+        if (Test-Path -LiteralPath (Join-Path $wsPath 'Cargo.toml') -PathType Leaf) {
+            Push-Location $wsPath
+            try {
+                & $cargoCmd.Source generate-lockfile --offline
+                if ($LASTEXITCODE -ne 0) {
+                    throw "cargo generate-lockfile --offline failed in $ws (exit $LASTEXITCODE)"
+                }
+                Write-Output "  [lockfile] regenerated $ws/Cargo.lock offline"
+            }
+            finally {
+                Pop-Location
+            }
+        }
+    }
+} else {
+    Write-Warning 'cargo not found in PATH; Cargo.lock ordering was not regenerated. Run `cargo generate-lockfile --offline` in rust-core and rust-ui before `cargo build --locked`.'
+}
 
 # 3. Update packaging/rust-windows/package-config.json with fresh Inno GUID
 $pkgCfgPath = Join-Path $target 'packaging\rust-windows\package-config.json'
