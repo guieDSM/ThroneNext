@@ -91,6 +91,7 @@ fn shape(src: &Value) -> Result<()> {
             "grpc-opts" => "grpc-service-name",
             "h2-opts" | "http-opts" => "path host method headers",
             "xhttp-opts" => "path host mode extra",
+            "smux" => "enabled protocol max-connections min-streams max-streams padding",
             "reserved" | "alpn" | "allowed-ips" | "host-key" | "host-key-algorithms"
                 if value
                     .as_array()
@@ -348,13 +349,41 @@ fn convert(src: Value) -> Result<Profile> {
     }
     for k in ["up", "down"] {
         if let Some(raw) = get(k) {
-            v[format!("{k}_mbps")] = json!(
-                raw.split_ascii_whitespace()
-                    .next()
-                    .ok_or(BAD)?
-                    .parse::<u32>()
-                    .map_err(|_| BAD)?
-            );
+            v[format!("{k}_mbps")] = json!(parse_mbps(raw)?);
+        }
+    }
+    if let Some(smux) = src["smux"].as_object() {
+        let mut m = json!({});
+        if let Some(enabled) = smux.get("enabled").and_then(Value::as_str) {
+            m["enabled"] = match enabled {
+                "true" | "1" => true,
+                "false" | "0" => false,
+                _ => return Err(BAD),
+            }
+            .into();
+        }
+        if let Some(proto) = smux.get("protocol").and_then(Value::as_str) {
+            m["protocol"] = json!(proto);
+        }
+        for (src_k, dst_k) in [
+            ("max-connections", "max_connections"),
+            ("min-streams", "min_streams"),
+            ("max-streams", "max_streams"),
+        ] {
+            if let Some(val) = smux.get(src_k).and_then(Value::as_str) {
+                m[dst_k] = json!(val.parse::<u32>().map_err(|_| BAD)?);
+            }
+        }
+        if let Some(pad) = smux.get("padding").and_then(Value::as_str) {
+            m["padding"] = match pad {
+                "true" | "1" => true,
+                "false" | "0" => false,
+                _ => return Err(BAD),
+            }
+            .into();
+        }
+        if !m.as_object().is_none_or(Map::is_empty) {
+            v["multiplex"] = m;
         }
     }
     let network = get("network").unwrap_or("tcp");
@@ -460,4 +489,26 @@ fn convert(src: Value) -> Result<Profile> {
         v["tls"] = tls;
     }
     profile(v, name)
+}
+
+fn parse_mbps(raw: &str) -> Result<u32> {
+    let trimmed = raw.trim();
+    let split = trimmed
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(trimmed.len());
+    if split == 0 {
+        return Err(BAD);
+    }
+    let number = trimmed[..split].parse::<u64>().map_err(|_| BAD)?;
+    let unit = trimmed[split..].trim();
+    let mbps = match unit {
+        "" | "mbps" | "Mbps" | "MBPS" | "M" | "m" => number,
+        "MBps" | "MB/s" => number.checked_mul(8).ok_or(BAD)?,
+        "gbps" | "Gbps" | "GBPS" | "G" | "g" => number.checked_mul(1000).ok_or(BAD)?,
+        "GBps" | "GB/s" => number.checked_mul(8000).ok_or(BAD)?,
+        "kbps" | "Kbps" | "KBPS" | "K" | "k" => number / 1000,
+        "KBps" | "KB/s" => number.checked_mul(8).ok_or(BAD)? / 1000,
+        _ => return Err(BAD),
+    };
+    u32::try_from(mbps).map_err(|_| BAD)
 }

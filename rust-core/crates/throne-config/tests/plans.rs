@@ -223,6 +223,7 @@ fn advanced_dns_plan() -> Plan {
 fn local_answers_precede_fake_ip_and_bootstrap_stays_independent() {
     let plan = advanced_dns_plan().sing;
     assert_eq!(plan["dns"]["final"], "dns-direct");
+    assert_eq!(plan["dns"]["independent_cache"], true);
     assert!(plan["dns"].get("strategy").is_none());
     assert_eq!(plan["dns"]["rules"][0]["domain"][0], "first.example");
     assert_eq!(plan["dns"]["rules"][1]["answer"], "*. 60 IN A 127.0.0.1");
@@ -230,6 +231,48 @@ fn local_answers_precede_fake_ip_and_bootstrap_stays_independent() {
     assert_eq!(plan["dns"]["rules"][3]["server"], "fake");
     assert_eq!(plan["ntp"]["write_to_system"], false);
     assert_eq!(plan["certificate"]["store"], "mozilla");
+}
+
+#[test]
+fn direct_dns_route_rules_precede_fake_ip_catch_all() {
+    let mut settings = Settings::default();
+    settings.dns.fake_ip = true;
+    settings.dns.route_rules = true;
+    let route = Route {
+        name: "Split".into(),
+        rules: vec![
+            Rule {
+                domain_suffix: vec!["direct.example".into()],
+                outbound: Some(Target::DIRECT),
+                ..Default::default()
+            },
+            Rule {
+                domain_suffix: vec!["proxy.example".into()],
+                outbound: Some(Target::PROXY),
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+    let built = compile(
+        &chain(),
+        &mut Ports(15000),
+        &settings,
+        &Start {
+            profile_id: 1,
+            ..Default::default()
+        },
+        &route,
+    )
+    .unwrap();
+    let rules = built.sing["dns"]["rules"].as_array().unwrap();
+    let direct_pos = rules
+        .iter()
+        .position(|r| r["domain_suffix"][0] == "direct.example")
+        .unwrap();
+    let fake_pos = rules.iter().position(|r| r["server"] == "fake").unwrap();
+    assert!(direct_pos < fake_pos);
+    assert_eq!(built.sing["dns"]["independent_cache"], true);
 }
 
 #[test]

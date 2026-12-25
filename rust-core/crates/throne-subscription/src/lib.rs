@@ -80,9 +80,15 @@ fn check_remote(v: &Value) -> Result<()> {
                         Ok(ip) if !public_ip(ip) => return Err(BAD),
                         Err(_)
                             if !name.contains('.')
-                                || [".localhost", ".local", ".internal", ".home.arpa"]
-                                    .iter()
-                                    .any(|s| name.ends_with(s)) =>
+                                || [
+                                    ".localhost",
+                                    ".local",
+                                    ".internal",
+                                    ".home.arpa",
+                                    ".onion",
+                                ]
+                                .iter()
+                                .any(|s| name.ends_with(s)) =>
                         {
                             return Err(BAD);
                         }
@@ -211,34 +217,34 @@ pub fn export(profiles: &[Profile], links: bool, base64: bool) -> Result<Secret>
     if profiles.is_empty() || profiles.len() > MAX_PROFILES {
         return Err(BAD);
     }
-    let mut data = String::new();
+    let mut data = Secret(String::new());
     if !links {
-        data.push('[');
+        data.0.push('[');
     }
     for (i, p) in profiles.iter().enumerate() {
         if i > 0 {
-            data.push(if links { '\n' } else { ',' });
+            data.0.push(if links { '\n' } else { ',' });
         }
         if links {
-            data.push_str(&export::link(p)?);
+            data.0.push_str(&export::link(p)?);
         } else {
-            data.push_str(&serde_json::to_string(p).map_err(|_| BAD)?);
+            data.0.push_str(&serde_json::to_string(p).map_err(|_| BAD)?);
         }
-        if data.len() >= MAX_DOCUMENT {
+        if data.0.len() >= MAX_DOCUMENT {
             return Err(Error::LimitExceeded);
         }
     }
     if !links {
-        data.push(']');
+        data.0.push(']');
     }
     if base64 {
         use base64::{Engine, engine::general_purpose::STANDARD};
-        data = STANDARD.encode(data);
+        data = Secret(STANDARD.encode(&data.0));
     }
-    if data.len() > MAX_DOCUMENT {
+    if data.0.len() > MAX_DOCUMENT {
         return Err(Error::LimitExceeded);
     }
-    Ok(Secret(data))
+    Ok(data)
 }
 
 /// Parse a deep link without performing network requests or changing storage.

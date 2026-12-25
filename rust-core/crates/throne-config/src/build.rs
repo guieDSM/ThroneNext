@@ -264,11 +264,7 @@ pub fn compile(
     if !b.endpoints.is_empty() {
         config["endpoints"] = Value::Array(b.endpoints);
     }
-    if serde_json::to_vec(&config)
-        .map_err(|_| Error::InvalidConfig)?
-        .len()
-        > MAX_FRAME
-    {
+    if json_size(&config).map_err(|_| Error::InvalidConfig)? > MAX_FRAME {
         return Err(Error::LimitExceeded);
     }
     b.plan.sing = config;
@@ -287,11 +283,7 @@ impl Builder<'_> {
         normalize(&mut p)?;
         self.remaining = self
             .remaining
-            .checked_sub(
-                serde_json::to_vec(&p)
-                    .map_err(|_| Error::InvalidProfile)?
-                    .len(),
-            )
+            .checked_sub(json_size(&p).map_err(|_| Error::InvalidProfile)?)
             .ok_or(Error::LimitExceeded)?;
         self.plan.profiles.insert(id);
         Ok((gid, p))

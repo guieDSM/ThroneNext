@@ -703,7 +703,7 @@ fn full(v: &Value, xray: bool) -> Result<()> {
 
 pub fn normalize(p: &mut Profile) -> Result<()> {
     text(&p.name, 256)?;
-    if serde_json::to_vec(&p.settings).map_err(|_| BAD)?.len() > MAX_PROFILE {
+    if json_size(&p.settings).map_err(|_| BAD)? > MAX_PROFILE {
         return Err(Error::LimitExceeded);
     }
     if p.kind == Protocol::Autoselector

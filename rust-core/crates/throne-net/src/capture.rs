@@ -121,7 +121,11 @@ fn parse_header(buf: &[u8]) -> Result<Option<Header>> {
             return Err(bad);
         }
     } else if get("x-throne-capture") != Some("1")
-        || !get("content-type").is_some_and(|s| s.split(';').next() == Some("text/plain"))
+        || !get("content-type").is_some_and(|s| {
+            s.split(';')
+                .next()
+                .is_some_and(|m| m.trim().eq_ignore_ascii_case("text/plain"))
+        })
         || !(1..=MAX_BODY).contains(&length)
     {
         return Err(bad);

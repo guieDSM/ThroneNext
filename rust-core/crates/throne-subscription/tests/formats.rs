@@ -226,3 +226,52 @@ fn refresh_does_not_storm_after_clock_changes() {
     assert!(refresh_due(1900, 100, 30, Some(Duration::from_secs(301))));
     assert!(!refresh_due(1899, 100, 30, None));
 }
+
+#[test]
+fn real_world_reality_ws_early_data_hy2_pin_and_clash_smux() {
+    let reality = format!(
+        "vless://{UUID}@node.example?encryption=none&flow=xtls-rprx-vision&security=reality&sni=www.example.com&fp=chrome&pbk={KEY}&sid=ab12&spx=%2F&type=tcp&headerType=none#Panel"
+    );
+    let p = parse_link(&reality).unwrap();
+    assert_eq!(p.kind, Protocol::Vless);
+    assert_eq!(p.settings["server_port"], 443);
+    assert_eq!(p.settings["tls"]["reality"]["short_id"], "ab12");
+
+    let ws_ed = format!(
+        "vless://{UUID}@node.example:443?security=tls&type=ws&headerType=none&path=%2Fws%3Fed%3D2048&host=cdn.example#WS"
+    );
+    let p = parse_link(&ws_ed).unwrap();
+    assert_eq!(p.settings["transport"]["path"], "/ws");
+    assert_eq!(p.settings["transport"]["max_early_data"], 2048);
+    assert_eq!(
+        p.settings["transport"]["early_data_header_name"],
+        "Sec-WebSocket-Protocol"
+    );
+
+    let grpc = format!(
+        "vless://{UUID}@node.example:443?security=tls&type=grpc&serviceName=svc&mode=gun&authority=api.example#GRPC"
+    );
+    let p = parse_link(&grpc).unwrap();
+    assert_eq!(p.settings["transport"]["service_name"], "svc");
+
+    let pin_hex = "ab".repeat(32);
+    let hy2 = format!("hy2://pw@node.example:443?obfs=none&pinSHA256={pin_hex}&sni=node.example");
+    let p = parse_link(&hy2).unwrap();
+    assert_eq!(p.kind, Protocol::Hysteria2);
+    assert!(p.settings.get("obfs").is_none());
+    assert!(
+        p.settings["tls"]["certificate_public_key_sha256"][0]
+            .as_str()
+            .is_some()
+    );
+
+    let clash = "proxies:\n  - name: Hy\n    type: hysteria2\n    server: node.example\n    port: 443\n    password: pw\n    up: 100Mbps\n    down: 1 Gbps\n  - name: Mux\n    type: trojan\n    server: node.example\n    port: 443\n    password: pw\n    smux:\n      enabled: true\n      protocol: h2mux\n      max-connections: 4\n";
+    let entries = parse(clash).unwrap();
+    assert_eq!(entries[0].settings["up_mbps"], 100);
+    assert_eq!(entries[0].settings["down_mbps"], 1000);
+    assert_eq!(entries[1].settings["multiplex"]["enabled"], true);
+    assert_eq!(entries[1].settings["multiplex"]["protocol"], "h2mux");
+
+    // Remote subscription must reject .onion targets too.
+    assert!(parse_remote("socks5://hidden.onion:1080").is_err());
+}

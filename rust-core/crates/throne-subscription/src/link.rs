@@ -241,8 +241,8 @@ fn fields(scheme: &str, url: &Url, q: &Query) -> Result<Profile> {
         .port_or_known_default()
         .or(match scheme {
             "ssh" => Some(22),
-            "hy2" | "hysteria2" | "tt" | "juicity" | "tuic" | "shadowtls" | "anytls"
-            | "naive+https" | "naive+quic" => Some(443),
+            "hy2" | "hysteria" | "hysteria2" | "tt" | "juicity" | "tuic" | "shadowtls"
+            | "anytls" | "naive+https" | "naive+quic" | "vless" | "vmess" | "trojan" => Some(443),
             "mierus" => Some(1),
             _ => None,
         })
@@ -494,6 +494,8 @@ fn fields(scheme: &str, url: &Url, q: &Query) -> Result<Profile> {
                 if let Some(password) = q.get("obfs-password") {
                     v["obfs"] =
                         json!({"type":q.get("obfs").unwrap_or("salamander"),"password":password});
+                } else if !matches!(q.get("obfs"), None | Some("" | "none")) {
+                    return Err(BAD);
                 }
             } else {
                 q.put("auth", "auth_str", &mut v);
@@ -546,6 +548,9 @@ fn fields(scheme: &str, url: &Url, q: &Query) -> Result<Profile> {
         }
         if security == "reality" {
             tls["reality"] = json!({"enabled":true,"public_key":q.get("pbk").ok_or(BAD)?,"short_id":q.get("sid").unwrap_or("")});
+            if let Some(spx) = q.get("spx") {
+                text(spx, 256)?;
+            }
         }
         for (k, key) in [
             ("tls_fragment", "fragment"),
@@ -570,6 +575,12 @@ fn fields(scheme: &str, url: &Url, q: &Query) -> Result<Profile> {
             if let Some(s) = q.get(&format!("tls_{key}")) {
                 tls[key] = json!(s.split(',').collect::<Vec<_>>());
             }
+        }
+        if let Some(pin) = q.get("pinSHA256") {
+            if tls.get("certificate_public_key_sha256").is_some() {
+                return Err(BAD);
+            }
+            tls["certificate_public_key_sha256"] = json!([normalize_sha256_pin(pin)?]);
         }
         if q.flag("ech_enabled")? {
             let mut ech = json!({"enabled":true});
@@ -632,17 +643,44 @@ fn parse_headers(raw: &str, separator: char) -> Result<Value> {
     Ok(Value::Object(headers))
 }
 
+fn normalize_sha256_pin(raw: &str) -> Result<String> {
+    let stripped = raw.strip_prefix("sha256/").unwrap_or(raw);
+    if decode64(stripped).is_ok_and(|b| b.len() == 32) {
+        return Ok(stripped.to_owned());
+    }
+    let hex: String = stripped.chars().filter(|&c| c != ':').collect();
+    if hex.len() != 64 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(BAD);
+    }
+    let mut bytes = [0u8; 32];
+    for (slot, chunk) in bytes.iter_mut().zip(hex.as_bytes().as_chunks::<2>().0) {
+        let pair = std::str::from_utf8(chunk).map_err(|_| BAD)?;
+        *slot = u8::from_str_radix(pair, 16).map_err(|_| BAD)?;
+    }
+    Ok(standard64(&bytes))
+}
+
 fn transport(q: &Query, network: &str, v: &mut Value) -> Result<()> {
+    let header_type = q.get("headerType");
     let network = match network {
-        "tcp" if q.get("headerType") == Some("http") => "http",
-        "tcp" if !matches!(q.get("headerType"), None | Some("" | "none")) => return Err(BAD),
-        "" | "tcp" | "raw" | "none" => return Ok(()),
-        "h2" => "http",
-        other => other,
+        "tcp" if header_type == Some("http") => "http",
+        "" | "tcp" | "raw" | "none" if matches!(header_type, None | Some("" | "none")) => {
+            return Ok(());
+        }
+        "tcp" | "raw" | "none" | "" => return Err(BAD),
+        "h2" if matches!(header_type, None | Some("" | "none")) => "http",
+        other if matches!(header_type, None | Some("" | "none")) => other,
+        _ => return Err(BAD),
     };
     let mut t = json!({"type":network});
     if network == "grpc" {
         q.put("serviceName", "service_name", &mut t);
+        if !matches!(q.get("mode"), None | Some("" | "gun" | "multi")) {
+            return Err(BAD);
+        }
+        if let Some(auth) = q.get("authority").filter(|s| !s.is_empty()) {
+            host(auth)?;
+        }
     } else {
         q.put("path", "path", &mut t);
         if let Some(h) = q.get("host").filter(|s| !s.is_empty()) {
@@ -674,6 +712,17 @@ fn transport(q: &Query, network: &str, v: &mut Value) -> Result<()> {
     if network == "ws" {
         q.number("max_early_data", "max_early_data", &mut t)?;
         q.put("early_data_header_name", "early_data_header_name", &mut t);
+        if t.get("max_early_data").is_none()
+            && let Some(raw_path) = t["path"].as_str().map(str::to_owned)
+            && let Some((base, ed)) = raw_path.rsplit_once("?ed=")
+        {
+            let early = ed.parse::<u32>().map_err(|_| BAD)?;
+            t["path"] = json!(base);
+            t["max_early_data"] = json!(early);
+            if t.get("early_data_header_name").is_none() {
+                t["early_data_header_name"] = json!("Sec-WebSocket-Protocol");
+            }
+        }
     }
     if matches!(network, "http" | "grpc") {
         for k in ["idle_timeout", "ping_timeout"] {

@@ -139,6 +139,9 @@ fn covers(old: &Rule, new: &Rule) -> bool {
 }
 
 pub fn apply_exceptions(route: &mut Route, lines: &[String], remove: bool) -> Result<usize> {
+    if route.prevent_modifications {
+        return Err(Error::Conflict);
+    }
     if lines.is_empty() || lines.len() > 256 {
         return Err(Error::LimitExceeded);
     }

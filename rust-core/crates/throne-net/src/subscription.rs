@@ -75,11 +75,55 @@ pub fn download_asset(source: &Secret, cancel: &AtomicBool) -> Result<Vec<u8>> {
     Ok(data)
 }
 
+fn truthy(value: &str) -> bool {
+    let v = value.trim();
+    v == "1" || v.eq_ignore_ascii_case("true") || v.eq_ignore_ascii_case("yes")
+}
+
+fn percent_decode(raw: &str) -> Option<String> {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let hex = std::str::from_utf8(bytes.get(i + 1..i + 3)?).ok()?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+fn content_disposition_title(raw: &str) -> Option<String> {
+    for part in raw.split(';').skip(1) {
+        let (k, v) = part.split_once('=')?;
+        let key = k.trim();
+        let val = v.trim();
+        if key.eq_ignore_ascii_case("filename*") {
+            let encoded = val
+                .strip_prefix("UTF-8''")
+                .or_else(|| val.strip_prefix("utf-8''"))?;
+            let decoded = percent_decode(encoded)?;
+            let name = decoded.rsplit(['/', '\\']).next()?.trim();
+            return text(name, 256).ok().map(str::to_owned);
+        }
+        if key.eq_ignore_ascii_case("filename") {
+            let unquoted = val.trim_matches('"');
+            let name = unquoted.rsplit(['/', '\\']).next()?.trim();
+            return text(name, 256).ok().map(str::to_owned);
+        }
+    }
+    None
+}
+
 pub fn download(source: &Secret, hwid: Option<&Secret>, cancel: &AtomicBool) -> Result<Downloaded> {
     let response = fetch(source, hwid, cancel)?;
     let header = |key: &str| response.headers().get(key).and_then(|h| h.to_str().ok());
-    if header("x-hwid-limit").is_some_and(|s| matches!(s, "1" | "true"))
-        || header("x-hwid-not-supported").is_some_and(|s| matches!(s, "1" | "true"))
+    if header("x-hwid-limit").is_some_and(truthy)
+        || header("x-hwid-not-supported").is_some_and(truthy)
     {
         return Err(Error::InvalidSubscription);
     }
@@ -87,15 +131,18 @@ pub fn download(source: &Secret, hwid: Option<&Secret>, cancel: &AtomicBool) -> 
         .map(quota)
         .transpose()?
         .unwrap_or_default();
-    let title = header("profile-title").and_then(|raw| {
-        let plain = if let Some(v) = raw.strip_prefix("base64:") {
-            String::from_utf8(decode64(v).ok()?).ok()?
-        } else {
-            raw.into()
-        };
-        text(&plain, 256).ok()?;
-        Some(plain)
-    });
+    let title = header("profile-title")
+        .and_then(|raw| {
+            let trimmed = raw.trim();
+            let plain = if trimmed.len() > 7 && trimmed[..7].eq_ignore_ascii_case("base64:") {
+                String::from_utf8(decode64(&trimmed[7..]).ok()?).ok()?
+            } else {
+                trimmed.into()
+            };
+            text(&plain, 256).ok()?;
+            Some(plain)
+        })
+        .or_else(|| header("content-disposition").and_then(content_disposition_title));
     let data =
         String::from_utf8(body(response, MAX_DOCUMENT)?).map_err(|_| Error::InvalidSubscription)?;
     if cancel.load(Ordering::Relaxed) {
@@ -145,5 +192,18 @@ mod tests {
             ),
             Err(Error::Cancelled)
         ));
+    }
+    #[test]
+    fn content_disposition_and_truthy_headers() {
+        assert!(truthy("TRUE") && truthy("yes") && truthy(" 1 ") && !truthy("false"));
+        assert_eq!(
+            content_disposition_title("attachment; filename*=UTF-8''My%20Sub.txt").as_deref(),
+            Some("My Sub.txt")
+        );
+        assert_eq!(
+            content_disposition_title("attachment; filename=\"../evil/Name.yaml\"").as_deref(),
+            Some("Name.yaml")
+        );
+        assert!(content_disposition_title("attachment; filename=\"bad\x00name\"").is_none());
     }
 }

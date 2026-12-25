@@ -112,16 +112,32 @@ pub fn dns_rules(route: &Route) -> Vec<Value> {
             || r.source_ip_is_private
             || !r.ip_cidr.is_empty()
             || r.ip_is_private
-            || !r.rule_set.is_empty()
+            || r.rule_set.iter().any(|s| !s.starts_with("geosite-"))
             || !r.wifi_ssid.is_empty()
             || !r.wifi_bssid.is_empty()
         {
             continue;
         }
+        let server = if r.outbound == Some(Target::DIRECT) {
+            "dns-direct"
+        } else {
+            "dns-remote"
+        };
         let mut rule = rule_json(r, false, false);
         let Some(m) = rule.as_object_mut() else {
             continue;
         };
+        if let Some(sets) = m.remove("rule_set") {
+            let has_process = m.keys().any(|k| {
+                matches!(
+                    k.as_str(),
+                    "process_name" | "process_path" | "process_path_regex"
+                )
+            });
+            if !has_process {
+                out.push(json!({"rule_set": sets, "server": server}));
+            }
+        }
         m.retain(|key, _| {
             matches!(
                 key.as_str(),
@@ -137,15 +153,7 @@ pub fn dns_rules(route: &Route) -> Vec<Value> {
         if m.is_empty() {
             continue;
         }
-        m.insert(
-            "server".into(),
-            if r.outbound == Some(Target::DIRECT) {
-                "dns-direct"
-            } else {
-                "dns-remote"
-            }
-            .into(),
-        );
+        m.insert("server".into(), server.into());
         out.push(rule);
     }
     out
@@ -284,6 +292,11 @@ pub fn tun_exclusions(route: &Route, tun: &Tun) -> Result<Vec<IpNet>> {
             "224.0.0.0/4",
         ] {
             candidates.push(s.parse().map_err(|_| Error::InvalidConfig)?);
+        }
+        if tun.ipv6.is_some() {
+            for s in ["fe80::/10", "ff00::/8"] {
+                candidates.push(s.parse().map_err(|_| Error::InvalidConfig)?);
+            }
         }
     }
     let addresses: Vec<IpNet> = std::iter::once(&tun.ipv4)

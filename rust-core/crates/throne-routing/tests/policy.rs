@@ -227,3 +227,37 @@ fn capture_is_suggestions_only() {
         payload
     );
 }
+
+#[test]
+fn locked_raw_route_rejects_exceptions_and_geosite_projects_to_dns() {
+    let raw = r#"{"final":"proxy","rules":[{"rule_set":["geosite-ru"],"outbound":"direct"},{"rule_set":["geoip-ru"],"outbound":"direct"}]}"#;
+    let mut policy = from_share(raw).unwrap();
+    policy.prevent_modifications = true;
+    assert_eq!(
+        apply_exceptions(&mut policy, &["example.org".into()], false),
+        Err(Error::Conflict)
+    );
+    let dns = dns_rules(&policy);
+    assert_eq!(dns.len(), 1);
+    assert_eq!(dns[0]["rule_set"][0], "geosite-ru");
+    assert_eq!(dns[0]["server"], "dns-direct");
+
+    let excluded = tun_exclusions(
+        &Route::default(),
+        &Tun {
+            ipv6: Some("fd00::1/64".into()),
+            ..Tun::default()
+        },
+    )
+    .unwrap();
+    assert!(
+        excluded
+            .iter()
+            .any(|n| n.contains(&"fe80::1".parse::<std::net::IpAddr>().unwrap()))
+    );
+    assert!(
+        excluded
+            .iter()
+            .any(|n| n.contains(&"ff02::1".parse::<std::net::IpAddr>().unwrap()))
+    );
+}

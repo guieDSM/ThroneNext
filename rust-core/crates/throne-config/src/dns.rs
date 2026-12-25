@@ -180,12 +180,21 @@ pub(super) fn build(
         rules.push(json!({"domain":domains,"server":"dns-direct"}));
     }
     rules.extend(throne_routing::answer_rules(&s.dns.answers, Some(route))?);
+    let route_dns = if s.dns.route_rules {
+        throne_routing::dns_rules(route)
+    } else {
+        Vec::new()
+    };
     if s.dns.fake_ip {
+        let (direct_rules, remote_rules): (Vec<_>, Vec<_>) = route_dns
+            .into_iter()
+            .partition(|rule| rule["server"] == "dns-direct");
+        rules.extend(direct_rules);
         servers.push(json!({"type":"fakeip","tag":"fake","inet4_range":"198.18.0.0/15","inet6_range":"fc00::/18"}));
         rules.push(json!({"query_type":["A","AAAA"],"server":"fake"}));
-    }
-    if s.dns.route_rules {
-        rules.extend(throne_routing::dns_rules(route));
+        rules.extend(remote_rules);
+    } else {
+        rules.extend(route_dns);
     }
     let final_server = match s.dns.final_server {
         DnsFinal::Direct => "dns-direct",
@@ -193,6 +202,9 @@ pub(super) fn build(
     };
     let mut output = json!({"servers":servers,"rules":rules,"final":final_server,
         "reverse_mapping":s.dns.reverse_mapping,"disable_expire":s.dns.disable_expire});
+    if s.dns.fake_ip {
+        output["independent_cache"] = true.into();
+    }
     if s.dns.strategy != DnsStrategy::Auto {
         output["strategy"] = json!(s.dns.strategy);
     }
