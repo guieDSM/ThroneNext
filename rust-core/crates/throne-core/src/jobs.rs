@@ -258,6 +258,7 @@ impl Jobs {
         if settings.refresh_minutes == 0 && settings.route_refresh_minutes == 0 {
             return Ok(());
         }
+        let mut last_error = None;
         for (route, id) in db.due_sources(
             now(),
             settings.refresh_minutes,
@@ -272,9 +273,12 @@ impl Jobs {
             {
                 continue;
             }
-            self.refresh(db, route, id)?;
+            if let Err(e) = self.refresh(db, route, id) {
+                self.attempts.insert((route, id), Instant::now());
+                last_error = Some(e);
+            }
         }
-        Ok(())
+        last_error.map_or(Ok(()), Err)
     }
 
     pub fn test(
@@ -457,7 +461,9 @@ impl Jobs {
             job.cancel.store(true, Ordering::Release);
         }
         self.stop_recheck();
-        self.sweep = None;
+        if let Some(sweep) = self.sweep.take() {
+            let _ = sweep.worker.join();
+        }
         for f in &self.downloads {
             f.cancel.store(true, Ordering::Release);
         }

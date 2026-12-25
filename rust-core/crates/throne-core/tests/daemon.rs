@@ -614,3 +614,61 @@ fn long_data_dir_cli_and_ipc_roundtrip() {
         String::from_utf8_lossy(&out.stderr)
     );
 }
+
+#[test]
+fn delete_group_ipc_contract_enforces_not_found_and_conflict() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ui = Ui::launch(dir.path(), false);
+    ui.hello();
+    let Reply::Groups(groups) = ui.ok(C::Groups {}) else {
+        panic!()
+    };
+    let default_id = groups[0].id;
+
+    // Nonexistent group returns NotFound even when only one group exists.
+    assert!(matches!(
+        ui.call(C::DeleteGroup { id: 999_999 }),
+        Err(Error::NotFound)
+    ));
+    // Sole remaining group cannot be deleted.
+    assert!(matches!(
+        ui.call(C::DeleteGroup { id: default_id }),
+        Err(Error::Conflict)
+    ));
+
+    let Reply::Id(second_id) = ui.ok(C::SaveGroup {
+        id: None,
+        group: Group {
+            name: "Second".into(),
+            ..Group::default()
+        },
+    }) else {
+        panic!()
+    };
+    let Reply::Changes(added) = ui.ok(C::Import {
+        group_id: second_id,
+        data: Secret("socks://127.0.0.1:1080#One".into()),
+        replace: false,
+    }) else {
+        panic!()
+    };
+
+    // Non-empty group returns Conflict and keeps its profile intact.
+    assert!(matches!(
+        ui.call(C::DeleteGroup { id: second_id }),
+        Err(Error::Conflict)
+    ));
+    let Reply::Profiles(still) = ui.ok(C::Profiles {
+        group_id: second_id,
+        offset: 0,
+        limit: 10,
+    }) else {
+        panic!()
+    };
+    assert_eq!(still.len(), 1);
+
+    // Deleting profiles makes the group removable.
+    ui.ok(C::DeleteProfiles { ids: added.added });
+    assert!(matches!(ui.ok(C::DeleteGroup { id: second_id }), Reply::Ok));
+    ui.exit();
+}

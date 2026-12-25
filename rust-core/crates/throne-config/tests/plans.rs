@@ -384,6 +384,124 @@ fn selectors_filter_rank_and_pin() {
 }
 
 #[test]
+fn cross_group_autoselector_uses_target_group_front_and_landing_proxies() {
+    struct MultiGroup {
+        groups: BTreeMap<Id, Group>,
+        profiles: BTreeMap<Id, (Id, Profile)>,
+    }
+    impl Catalog for MultiGroup {
+        fn profile(&self, id: Id) -> Result<(Id, Profile)> {
+            self.profiles.get(&id).cloned().ok_or(Error::NotFound)
+        }
+        fn group(&self, id: Id) -> Result<Group> {
+            self.groups.get(&id).cloned().ok_or(Error::NotFound)
+        }
+        fn members(&self, gid: Id) -> Result<Vec<ProfileInfo>> {
+            Ok(self
+                .profiles
+                .iter()
+                .filter(|(_, (g, _))| *g == gid)
+                .map(|(&id, (_, p))| ProfileInfo {
+                    id,
+                    group_id: gid,
+                    name: p.name.clone(),
+                    kind: p.kind,
+                    server: None,
+                    port: None,
+                    latency_ms: None,
+                    latency_at: 0,
+                    upload: 0,
+                    download: 0,
+                    country: None,
+                    exit_ip: None,
+                    download_bps: None,
+                    upload_bps: None,
+                })
+                .collect())
+        }
+    }
+
+    let mut db = MultiGroup {
+        groups: BTreeMap::from([
+            (
+                1,
+                Group {
+                    name: "HostGroup".into(),
+                    ..Group::default()
+                },
+            ),
+            (
+                2,
+                Group {
+                    name: "TargetGroup".into(),
+                    front: Some(10),
+                    ..Group::default()
+                },
+            ),
+        ]),
+        profiles: BTreeMap::new(),
+    };
+    db.profiles.insert(
+        10,
+        (
+            2,
+            from_value(
+                json!({"type":"socks","tag":"Front","server":"front.example","server_port":1080}),
+            )
+            .unwrap(),
+        ),
+    );
+    db.profiles.insert(
+        11,
+        (
+            2,
+            from_value(
+                json!({"type":"socks","tag":"Exit","server":"exit.example","server_port":1080}),
+            )
+            .unwrap(),
+        ),
+    );
+    // AutoSelector lives in group 1 (no front/landing), targets group 2 (front = 10).
+    db.profiles.insert(
+        20,
+        (
+            1,
+            from_value(json!({"type":"autoselector","gid":2})).unwrap(),
+        ),
+    );
+
+    let plan_preview = selector_plan(&db, 20).unwrap();
+    assert_eq!(plan_preview.built, vec![11]);
+    assert!(plan_preview.rejected.contains(&RejectedMember {
+        id: 10,
+        reason: SkipReason::ChainMember,
+    }));
+
+    let built = compile(
+        &db,
+        &mut Ports(15000),
+        &Settings::default(),
+        &Start {
+            profile_id: 20,
+            ..Start::default()
+        },
+        &Route {
+            name: "Default".into(),
+            ..Route::default()
+        },
+    )
+    .unwrap();
+    let outbounds = built.sing["outbounds"].as_array().unwrap();
+    let member = outbounds.iter().find(|o| o["tag"] == "member-11").unwrap();
+    assert_eq!(member["detour"], "member-11-hop-1");
+    let front = outbounds
+        .iter()
+        .find(|o| o["tag"] == "member-11-hop-1")
+        .unwrap();
+    assert_eq!(front["server"], "front.example");
+}
+
+#[test]
 fn no_untrusted_process_or_path_fields() {
     let mut base = json!({"type":"socks","server":"site.example","server_port":1000});
     for key in [

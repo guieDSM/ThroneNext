@@ -101,7 +101,10 @@ impl Service {
         }
         active.engine.select(member)?;
         if let Err(e) = self.db.save_profile(Some(id), group, profile) {
-            active.engine.select(previous)?;
+            let _ = active
+                .engine
+                .select(previous)
+                .or_else(|_| active.engine.select(-1));
             return Err(e);
         }
         self.changed(Reply::Ok)

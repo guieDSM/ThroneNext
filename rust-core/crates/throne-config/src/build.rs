@@ -302,7 +302,8 @@ impl Builder<'_> {
             }
             let s: Selector =
                 serde_json::from_value(p.settings).map_err(|_| Error::InvalidProfile)?;
-            return self.selector(s, tag, &group);
+            let target_group = self.catalog.group(s.gid)?;
+            return self.selector(s, tag, &target_group);
         }
         let hops = if p.kind == Protocol::Chain {
             serde_json::from_value(p.settings["list"].clone()).map_err(|_| Error::InvalidProfile)?

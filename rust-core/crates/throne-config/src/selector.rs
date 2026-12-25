@@ -5,13 +5,14 @@ use throne_model::*;
 /// Preview and compilation share one ranking function and one clock reading.
 /// An expired failure must not permanently exclude an otherwise eligible node.
 pub fn selector_plan(db: &dyn Catalog, id: Id) -> Result<SelectorPlan> {
-    let (gid, mut profile) = db.profile(id)?;
+    let (_, mut profile) = db.profile(id)?;
     crate::normalize(&mut profile)?;
     if profile.kind != Protocol::Autoselector {
         return Err(Error::InvalidProfile);
     }
-    let selector = serde_json::from_value(profile.settings).map_err(|_| Error::InvalidProfile)?;
-    rank(db, &selector, &db.group(gid)?, now())
+    let selector: Selector =
+        serde_json::from_value(profile.settings).map_err(|_| Error::InvalidProfile)?;
+    rank(db, &selector, &db.group(selector.gid)?, now())
 }
 
 pub(super) fn rank(db: &dyn Catalog, s: &Selector, g: &Group, at: i64) -> Result<SelectorPlan> {

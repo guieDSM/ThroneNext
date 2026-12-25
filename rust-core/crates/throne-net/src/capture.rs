@@ -35,6 +35,7 @@ impl Bridge {
             while !flag.load(Ordering::Acquire) && start.elapsed()<Duration::from_secs(300){
                 match listener.accept(){
                     Ok((mut conn,addr)) if addr.ip().is_loopback()=>{
+                        let _=conn.set_nonblocking(false);
                         let _=conn.set_write_timeout(Some(Duration::from_millis(500)));
                         if let Ok((origin,capture))=read(&mut conn,&site){
                             let done=capture.is_some();
@@ -46,7 +47,9 @@ impl Bridge {
                             let _=conn.write_all(b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
                         }
                     }
+                    Ok(_) => continue,
                     Err(e) if e.kind()==std::io::ErrorKind::WouldBlock=>thread::park_timeout(Duration::from_millis(80)),
+                    Err(e) if e.kind()==std::io::ErrorKind::Interrupted=>continue,
                     _=>break,
                 }
             }
@@ -211,6 +214,48 @@ mod tests {
             .1
             .unwrap();
         assert_eq!(data.events[0].host, "cdn.example.org");
+        sender.join().unwrap();
+    }
+
+    #[test]
+    fn nonblocking_listener_accepts_delayed_preflight_and_post() {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let sender = thread::spawn(move || {
+            let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+            // Simulate Chrome opening TCP before writing request bytes (triggers WSAEWOULDBLOCK on Windows
+            // if accepted socket inherits non-blocking mode from the listener).
+            thread::sleep(Duration::from_millis(40));
+            let body = r#"{"site":"example.org","events":[{"host":"media.example.org","reason":"network_error"}],"blocked":1,"observed":["static.example.org"]}"#;
+            write!(
+                stream,
+                "POST /capture HTTP/1.1\r\nHost: {HOST}\r\nOrigin: chrome-extension://abcdefghijklmnopabcdefghijklmnop\r\nX-Throne-Capture: 1\r\nContent-Type: text/plain\r\nContent-Length: {}\r\n\r\n{}",
+                body.len(),
+                body
+            )
+            .unwrap();
+        });
+        let start = Instant::now();
+        let mut conn = loop {
+            match listener.accept() {
+                Ok((c, _)) => break c,
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    assert!(start.elapsed() < Duration::from_secs(2));
+                    thread::sleep(Duration::from_millis(5));
+                }
+                Err(e) => panic!("accept failed: {e}"),
+            }
+        };
+        conn.set_nonblocking(false).unwrap();
+        let (origin, data) = read(&mut conn, "example.org").unwrap();
+        assert_eq!(
+            origin.as_deref(),
+            Some("chrome-extension://abcdefghijklmnopabcdefghijklmnop")
+        );
+        let capture = data.unwrap();
+        assert_eq!(capture.events[0].host, "media.example.org");
+        assert_eq!(capture.observed, vec!["static.example.org"]);
         sender.join().unwrap();
     }
 }

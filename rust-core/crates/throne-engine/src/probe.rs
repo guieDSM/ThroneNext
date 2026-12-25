@@ -50,6 +50,7 @@ pub fn prepare_probe(
             mixed_auth: Some(auth.clone()),
             stats: false,
             dns: settings.dns.clone(),
+            tls: settings.tls.clone(),
             mozilla_certs: settings.mozilla_certs,
             ..Settings::default()
         };
@@ -187,6 +188,56 @@ fn interruptible<T: Send + 'static>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct SingleCatalog {
+        group: Group,
+        profile: Profile,
+    }
+    impl Catalog for SingleCatalog {
+        fn group(&self, id: Id) -> Result<Group> {
+            (id == 1).then(|| self.group.clone()).ok_or(Error::NotFound)
+        }
+        fn profile(&self, id: Id) -> Result<(Id, Profile)> {
+            (id == 1)
+                .then(|| (1, self.profile.clone()))
+                .ok_or(Error::NotFound)
+        }
+        fn members(&self, _group: Id) -> Result<Vec<ProfileInfo>> {
+            Ok(vec![])
+        }
+    }
+
+    #[test]
+    fn prepare_probe_preserves_global_tls_defaults() {
+        let profile = throne_config::from_value(serde_json::json!({
+            "type": "vless",
+            "tag": "ProbeTls",
+            "server": "203.0.113.10",
+            "server_port": 443,
+            "uuid": "11111111-1111-4111-8111-111111111111",
+            "tls": { "enabled": true, "server_name": "probe.example" }
+        }))
+        .unwrap();
+        let db = SingleCatalog {
+            group: Group {
+                name: "Default".into(),
+                ..Group::default()
+            },
+            profile,
+        };
+        let mut settings = Settings::default();
+        settings.tls.fingerprint = Some("firefox".into());
+        settings.tls.fragment = true;
+        let plan = prepare_probe(&db, 1, TestKind::Url, None, &settings).unwrap();
+        let Target::ThroughProxy(prepared, _, _) = plan.target else {
+            panic!("expected proxy target")
+        };
+        let outbounds = prepared.plan.sing["outbounds"].as_array().unwrap();
+        let proxy = outbounds.iter().find(|o| o["tag"] == "proxy").unwrap();
+        assert_eq!(proxy["tls"]["utls"]["fingerprint"], "firefox");
+        assert_eq!(proxy["tls"]["fragment"], true);
+    }
+
     #[test]
     fn blocking_operation_cannot_hold_shutdown_open() {
         let stop = Arc::new(AtomicBool::new(false));
