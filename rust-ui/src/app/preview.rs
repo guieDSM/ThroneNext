@@ -28,6 +28,11 @@ const SCENES: &[&str] = &[
     "rule",
     "route-import",
     "general",
+    "appearance",
+    "midnight-oled",
+    "nord-frost",
+    "warm-paper",
+    "mcp",
     "network",
     "dns",
     "tun",
@@ -120,7 +125,9 @@ impl Preview {
             app.store.issue = None;
             app.go(Page::Home);
             app.prefs.theme = Appearance::Light;
+            app.prefs.theme_preset = "apple-light".into();
             app.prefs.lang = Lang::Ru;
+            app.apply_theme_now(ctx);
             match scene {
                 "traffic" => {
                     app.store.link.desired.system_proxy = true;
@@ -177,11 +184,13 @@ impl Preview {
                     }
                     app.show(Dialog::Profile(Box::new(form)));
                 }
-                "general" | "network" | "dns" | "tun" | "security" | "core" | "shortcuts"
-                | "otp" => {
+                "general" | "appearance" | "mcp" | "network" | "dns" | "tun" | "security"
+                | "core" | "shortcuts" | "otp" => {
                     use settings::Section::*;
                     app.go(Page::Settings);
                     app.settings.tab = match scene {
+                        "appearance" => Appearance,
+                        "mcp" => Mcp,
                         "network" => Network,
                         "dns" => Dns,
                         "tun" => Tun,
@@ -195,6 +204,13 @@ impl Preview {
                     if scene == "otp" {
                         app.otp_list();
                     }
+                }
+                "midnight-oled" | "nord-frost" | "warm-paper" => {
+                    app.prefs.theme_preset = scene.into();
+                    themes::sync_appearance_base(&mut app.prefs, &app.custom_themes);
+                    app.apply_theme_now(ctx);
+                    app.store.link.desired.system_proxy = true;
+                    app.toggle(ctx);
                 }
                 "routes" => app.go(Page::Routes),
                 "route-form" => {
@@ -275,6 +291,8 @@ impl Preview {
                 "compact-dark" => {
                     app.prefs.lang = Lang::En;
                     app.prefs.theme = Appearance::Dark;
+                    app.prefs.theme_preset = "apple-dark".into();
+                    app.apply_theme_now(ctx);
                     ctx.send_viewport_cmd(Window::InnerSize(vec2(786., 662.)));
                 }
                 "compact-profiles" | "compact-routes" | "compact-exception"
@@ -282,6 +300,8 @@ impl Preview {
                 | "compact-logs" => {
                     ctx.send_viewport_cmd(Window::InnerSize(layout::MIN.into()));
                     app.prefs.theme = Appearance::Dark;
+                    app.prefs.theme_preset = "apple-dark".into();
+                    app.apply_theme_now(ctx);
                     match scene {
                         "compact-profiles" => {
                             app.go(Page::Profiles);

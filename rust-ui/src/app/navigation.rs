@@ -255,22 +255,15 @@ impl App {
         });
     }
     pub(super) fn window(&mut self, ctx: &Context) {
-        let compact = ctx.content_rect().width() < layout::COMPACT;
-        let p = if ctx.style().visuals.dark_mode {
-            Palette::DARK
-        } else {
-            Palette::LIGHT
-        };
+        let compact = self.prefs.compact_sidebar || ctx.content_rect().width() < layout::COMPACT;
+        let rt = crate::design::themes::ThemeRuntime::get(ctx);
+        let p = rt.active_palette(ctx.style().visuals.dark_mode);
         let sidebar = if compact {
             layout::RAIL
         } else {
             layout::SIDEBAR
         };
-        let margin = if compact {
-            layout::COMPACT_OUTER
-        } else {
-            layout::OUTER
-        };
+        let margin = if compact { rt.compact_outer } else { rt.outer };
         egui::SidePanel::left("sections")
             .exact_width(sidebar)
             .resizable(false)
@@ -337,7 +330,7 @@ impl App {
         let offline = self.store.link.phase == Phase::Offline;
         let frame = egui::Frame::new()
             .fill(p.panel)
-            .corner_radius(layout::GROUP_RADIUS)
+            .corner_radius(crate::design::themes::ThemeRuntime::get(ui.ctx()).group_radius)
             .inner_margin(10);
         frame.show(ui, |ui| {
             ui.set_width(ui.available_width());

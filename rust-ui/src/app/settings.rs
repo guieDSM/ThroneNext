@@ -3,6 +3,7 @@
 use super::*;
 use crate::model::Settings;
 mod answers;
+mod appearance;
 mod tls;
 pub(super) use answers::Answer;
 use answers::list as answers;
@@ -11,11 +12,13 @@ use answers::list as answers;
 pub(super) enum Section {
     #[default]
     General,
+    Appearance,
     Network,
     Dns,
     Tun,
     Security,
     Core,
+    Mcp,
 }
 
 pub(super) struct Draft {
@@ -64,6 +67,7 @@ pub(super) struct SettingsView {
     pub migration: Option<dto::Migration>,
     pub assets: Option<Vec<dto::RuleSetInfo>>,
     pub requested_migration: bool,
+    pub theme_editor: appearance::ThemeEditor,
 }
 
 fn header(ui: &mut Ui, title: &str) {
@@ -168,15 +172,18 @@ impl App {
             }
         });
         ui.add_space(9.);
-        c::line(ui, 36., |ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 4.;
+            ui.spacing_mut().item_spacing.y = 4.;
             for (tab, label) in [
                 (General, l.t("Общие", "General")),
+                (Appearance, l.t("Оформление", "Appearance")),
                 (Network, l.t("Сеть", "Network")),
                 (Dns, "DNS"),
                 (Tun, "TUN"),
-                (Security, l.t("Безопасность", "Security")),
+                (Security, l.t("Защита", "Security")),
                 (Core, l.t("Ядро", "Core")),
+                (Mcp, "MCP"),
             ] {
                 c::choice(ui, &mut self.settings.tab, tab, label);
             }
@@ -198,8 +205,10 @@ impl App {
                 ui.set_width(ui.available_width());
                 match self.settings.tab {
                     General => self.general(ui),
+                    Appearance => self.appearance_settings(ui),
                     Security => self.security(ui),
                     Core => self.core_settings(ui),
+                    Mcp => self.mcp_settings(ui),
                     other => {
                         let Some(draft) = &mut self.settings.draft else {
                             c::secondary(
@@ -281,17 +290,22 @@ impl App {
         let l = self.prefs.lang;
         let prefs = &mut self.prefs;
         header(ui, l.t("Оформление", "Appearance"));
-        c::surface(ui, |ui| {
+        let open_appearance = c::surface(ui, |ui| {
+            let mut mode = prefs.theme;
             options(
                 ui,
                 l.t("Тема", "Theme"),
-                &mut prefs.theme,
+                &mut mode,
                 &[
                     (Appearance::System, l.t("Системная", "System")),
                     (Appearance::Light, l.t("Светлая", "Light")),
                     (Appearance::Dark, l.t("Тёмная", "Dark")),
                 ],
             );
+            if mode != prefs.theme {
+                prefs.theme = mode;
+                prefs.theme_preset = mode.preset_id().into();
+            }
             c::rule(ui);
             options(
                 ui,
@@ -305,7 +319,21 @@ impl App {
                 l.t("Уменьшить движение", "Reduce motion"),
                 &mut prefs.reduce_motion,
             );
+            c::rule(ui);
+            c::action_row(
+                ui,
+                icon::PAINT_BRUSH,
+                l.t(
+                    "Все 12 тем, акценты и редактор",
+                    "All 12 themes, accents & editor",
+                ),
+                "",
+            )
+            .clicked()
         });
+        if open_appearance {
+            self.settings.tab = Section::Appearance;
+        }
         header(ui, l.t("Окно и клавиатура", "Window and keyboard"));
         let shortcuts = c::surface(ui, |ui| {
             ui.add_enabled_ui(self.shell.available(), |ui| {
@@ -603,7 +631,7 @@ fn dns(ui: &mut Ui, dns: &mut dto::Dns, l: Lang) {
         );
         number(
             ui,
-            l.t("Размер кеша, записей", "Cache entries"),
+            l.t("Размер кэша, записей", "Cache entries"),
             &mut dns.cache_capacity,
             0,
             1_048_576,

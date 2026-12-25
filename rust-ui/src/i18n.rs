@@ -272,7 +272,7 @@ impl Lang {
             ),
             Issue::Uuid => self.t("Проверьте UUID пользователя.", "Check the user UUID."),
             Issue::Json => self.t(
-                "Проверьте синтаксис JSON и повторяющиеся ключи.",
+                "Проверьте синтаксис JSON и отсутствие повторяющихся ключей.",
                 "Check JSON syntax and duplicate keys.",
             ),
             Issue::GroupNotEmpty => self.t(
@@ -325,8 +325,8 @@ impl Lang {
                 "The core version or response is incompatible.",
             ),
             Issue::Conflict => self.t(
-                "Данные изменились. Проверьте выбранный профиль.",
-                "Data changed. Check the selected profile.",
+                "Данные изменились. Обновите список и повторите действие.",
+                "Data changed. Refresh the list and try again.",
             ),
             Issue::File => self.t(
                 "Не удалось прочитать или сохранить файл. Проверьте доступ.",
@@ -414,14 +414,92 @@ mod tests {
             assert_ne!(Lang::Ru.phase(p), Lang::En.phase(p));
         }
         for error in [
+            Issue::Name,
+            Issue::Host,
             Issue::Port,
-            Issue::Timeout,
-            Issue::Protocol,
-            Issue::Offline,
-            Issue::Recovery,
+            Issue::Endpoint,
+            Issue::NoListener,
+            Issue::ProxyAuth,
+            Issue::Tls,
+            Issue::TimeServer,
+            Issue::DnsAnswer,
+            Issue::Dns,
+            Issue::SystemDns,
+            Issue::Bypass,
             Issue::Url,
+            Issue::Interval,
+            Issue::Address,
+            Issue::Application,
+            Issue::Duplicate,
+            Issue::EmptySelection,
+            Issue::InvalidRoute,
+            Issue::InvalidProfile,
+            Issue::Chain,
+            Issue::Selector,
+            Issue::Pattern,
+            Issue::RuleTag,
+            Issue::Checksum,
+            Issue::Password,
+            Issue::Uuid,
+            Issue::Json,
+            Issue::GroupNotEmpty,
+            Issue::TooLarge,
+            Issue::Encoding,
+            Issue::Permission,
+            Issue::Busy,
+            Issue::Missing,
+            Issue::Active,
+            Issue::Last,
+            Issue::Unsupported,
+            Issue::Timeout,
+            Issue::Offline,
+            Issue::CoreExit,
+            Issue::Protocol,
+            Issue::Conflict,
+            Issue::File,
+            Issue::Clipboard,
+            Issue::Shortcut,
+            Issue::NoQr,
+            Issue::Network,
+            Issue::EngineMissing,
+            Issue::EngineStopped,
+            Issue::Recovery,
+            Issue::Cancelled,
+            Issue::Storage,
         ] {
-            assert_ne!(Lang::En.error(error), Lang::Ru.error(error));
+            let ru = Lang::Ru.error(error);
+            let en = Lang::En.error(error);
+            assert!(!ru.is_empty() && !en.is_empty());
+            assert_ne!(en, ru, "missing locale pair for {error:?}");
         }
+        for log in [
+            Log::Started,
+            Log::Stopped,
+            Log::EngineFailure,
+            Log::Recovery,
+            Log::Refresh,
+            Log::RuleSet,
+            Log::Probe,
+            Log::Storage,
+            Log::Monitoring,
+            Log::Capture,
+        ] {
+            assert_ne!(Lang::Ru.log(log), Lang::En.log(log), "log {log:?}");
+        }
+        for theme in &crate::design::themes::BUILTIN_THEMES {
+            assert!(!theme.name_ru.is_empty() && !theme.name_en.is_empty());
+            assert_ne!(theme.name(Lang::Ru), theme.name(Lang::En));
+        }
+        for d in crate::design::themes::Density::ALL {
+            assert_ne!(d.label(Lang::Ru), d.label(Lang::En));
+        }
+        assert_ne!(
+            crate::design::themes::CornerStyle::Sharp.label(Lang::Ru),
+            crate::design::themes::CornerStyle::Sharp.label(Lang::En)
+        );
+        assert_ne!(
+            crate::design::themes::CornerStyle::Soft.label(Lang::Ru),
+            crate::design::themes::CornerStyle::Soft.label(Lang::En)
+        );
     }
 }

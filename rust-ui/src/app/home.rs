@@ -416,8 +416,10 @@ impl App {
                 });
             }
         });
-        let height = (bottom - ui.cursor().top() - 5.).clamp(70., 240.);
-        graph(ui, &self.store.rates, l, height, running);
+        if self.prefs.show_speed_graph {
+            let height = (bottom - ui.cursor().top() - 5.).clamp(70., 240.);
+            graph(ui, &self.store.rates, l, height, running);
+        }
     }
 }
 

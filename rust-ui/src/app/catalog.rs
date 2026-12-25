@@ -453,7 +453,7 @@ impl App {
             if selected == 0 {
                 c::secondary(ui, l.profiles(count));
                 c::trailing(ui, |ui| {
-                    if c::plain(ui, l.t("Проверить список", "Test list"), icon::PULSE).clicked()
+                    if c::plain(ui, l.t("Проверить все", "Test all"), icon::PULSE).clicked()
                     {
                         action = Some((
                             ItemAction::Test,

@@ -122,13 +122,14 @@ impl App {
         let compact = ctx.content_rect().height() < 600.;
         let limits = ctx.content_rect().size() - vec2(104., if compact { 62. } else { 100. });
         let style = ctx.style();
+        let rt = crate::design::themes::ThemeRuntime::get(ctx);
         let frame = egui::Frame::window(&style)
             .inner_margin(if compact {
                 egui::Margin::symmetric(22, 15)
             } else {
                 egui::Margin::same(22)
             })
-            .corner_radius(layout::DIALOG_RADIUS);
+            .corner_radius(rt.dialog_radius);
         let id = egui::Id::new(("dialog", key));
         let area = egui::Modal::default_area(id).default_size(vec2(width + 44., limits.y + 44.));
         let out = egui::Modal::new(id)
@@ -173,7 +174,7 @@ impl App {
                     ui.add_space(6.);
                     egui::Frame::new()
                         .fill(p.panel)
-                        .corner_radius(layout::RADIUS)
+                        .corner_radius(rt.radius)
                         .inner_margin(egui::Margin::symmetric(10, 7))
                         .show(ui, |ui| {
                             ui.set_width(ui.available_width());

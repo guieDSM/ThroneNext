@@ -84,8 +84,8 @@ impl App {
                     let why = match rejected.reason {
                         Unsupported => l.t("Несовместимый протокол", "Incompatible protocol"),
                         ChainMember => l.t("Уже входит в цепочку", "Already in chain"),
-                        Name => l.t("Не подходит название", "Name filter"),
-                        Country => l.t("Не подходит страна", "Country filter"),
+                        Name => l.t("Не подходит по названию", "Filtered by name"),
+                        Country => l.t("Не подходит по стране", "Filtered by country"),
                         Unavailable => l.t("Нет ответа", "No reply"),
                         PoolLimit => l.t("Превышен лимит кандидатов", "Candidate limit reached"),
                     };
@@ -97,7 +97,7 @@ impl App {
                 for e in entries {
                     let stats = format!(
                         "{} {}   ·   {} {}   ·   {}",
-                        l.t("Включений", "Builds"),
+                        l.t("Запусков", "Builds"),
                         e.builds,
                         l.t("Ошибок", "Failures"),
                         e.fails,

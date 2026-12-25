@@ -44,6 +44,13 @@ pub enum Appearance {
 }
 
 impl Appearance {
+    pub const fn preset_id(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::Light => "apple-light",
+            Self::Dark => "apple-dark",
+        }
+    }
     pub fn preference(self) -> egui::ThemePreference {
         match self {
             Self::System => egui::ThemePreference::System,
@@ -53,11 +60,11 @@ impl Appearance {
     }
 }
 
-const fn rgb(color: u32) -> Color32 {
+pub(crate) const fn rgb(color: u32) -> Color32 {
     Color32::from_rgb((color >> 16) as u8, (color >> 8) as u8, color as u8)
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Palette {
     pub canvas: Color32,
     pub rail: Color32,
@@ -140,11 +147,12 @@ impl Palette {
     };
 
     pub fn get(ui: &egui::Ui) -> Self {
-        if ui.visuals().dark_mode {
-            Self::DARK
-        } else {
-            Self::LIGHT
-        }
+        super::themes::ThemeRuntime::get(ui.ctx()).active_palette(ui.visuals().dark_mode)
+    }
+
+    pub fn from_ctx(ctx: &egui::Context) -> Self {
+        let dark = ctx.style().visuals.dark_mode;
+        super::themes::ThemeRuntime::get(ctx).active_palette(dark)
     }
 }
 
@@ -212,24 +220,41 @@ pub fn install_fonts(ctx: &egui::Context) {
 }
 
 pub fn install_style(ctx: &egui::Context, theme: Appearance, reduce_motion: bool) {
-    for (mode, p) in [(Theme::Light, Palette::LIGHT), (Theme::Dark, Palette::DARK)] {
+    install_runtime(
+        ctx,
+        theme,
+        super::themes::ThemeRuntime::default(),
+        reduce_motion,
+    );
+}
+
+pub fn install_runtime(
+    ctx: &egui::Context,
+    theme: Appearance,
+    runtime: super::themes::ThemeRuntime,
+    reduce_motion: bool,
+) {
+    ctx.data_mut(|d| d.insert_temp(super::themes::ThemeRuntime::id(), runtime));
+    for (mode, p) in [(Theme::Light, runtime.light), (Theme::Dark, runtime.dark)] {
         let mut style = mode.default_style();
-        style.text_styles.insert(TextStyle::Body, body(size::BODY));
         style
             .text_styles
-            .insert(TextStyle::Button, body(size::BODY));
+            .insert(TextStyle::Body, body(runtime.body_size));
         style
             .text_styles
-            .insert(TextStyle::Small, body(size::CAPTION));
+            .insert(TextStyle::Button, body(runtime.body_size));
         style
             .text_styles
-            .insert(TextStyle::Heading, medium(size::TITLE));
+            .insert(TextStyle::Small, body(runtime.caption_size));
         style
             .text_styles
-            .insert(TextStyle::Monospace, FontId::monospace(13.));
-        style.spacing.item_spacing = egui::vec2(8., 6.);
+            .insert(TextStyle::Heading, medium(runtime.title_size));
+        style
+            .text_styles
+            .insert(TextStyle::Monospace, FontId::monospace(13. * runtime.scale));
+        style.spacing.item_spacing = egui::vec2(runtime.item_gap[0], runtime.item_gap[1]);
         style.spacing.button_padding = egui::vec2(11., 6.);
-        style.spacing.interact_size = egui::vec2(30., layout::CONTROL);
+        style.spacing.interact_size = egui::vec2(30., runtime.control);
         style.spacing.menu_margin = egui::Margin::same(6);
         style.spacing.combo_width = 122.;
         style.spacing.icon_width = 16.;
@@ -240,8 +265,8 @@ pub fn install_style(ctx: &egui::Context, theme: Appearance, reduce_motion: bool
         v.panel_fill = p.canvas;
         v.window_fill = p.field;
         v.window_stroke = Stroke::NONE;
-        v.window_corner_radius = layout::DIALOG_RADIUS.into();
-        v.menu_corner_radius = layout::GROUP_RADIUS.into();
+        v.window_corner_radius = runtime.dialog_radius.into();
+        v.menu_corner_radius = runtime.group_radius.into();
         v.popup_shadow = egui::epaint::Shadow {
             offset: [0, 5],
             blur: 20,
@@ -277,12 +302,17 @@ pub fn install_style(ctx: &egui::Context, theme: Appearance, reduce_motion: bool
             widget.weak_bg_fill = bg;
             widget.bg_stroke = Stroke::new(1_f32, border);
             widget.fg_stroke = Stroke::new(1.5_f32, p.text);
-            widget.corner_radius = layout::RADIUS.into();
+            widget.corner_radius = runtime.radius.into();
             widget.expansion = 0.;
         }
         ctx.set_style_of(mode, style);
     }
-    ctx.set_theme(theme.preference());
+    let pref = match runtime.forced_dark {
+        Some(true) => egui::ThemePreference::Dark,
+        Some(false) => egui::ThemePreference::Light,
+        None => theme.preference(),
+    };
+    ctx.set_theme(pref);
 }
 
 #[cfg(test)]

@@ -5,25 +5,29 @@ use eframe::egui::{self, *};
 use egui_phosphor::regular as icon;
 
 pub fn title(ui: &mut Ui, text: &str) {
-    ui.label(RichText::new(text).font(medium(size::TITLE)));
+    let rt = super::themes::ThemeRuntime::get(ui.ctx());
+    ui.label(RichText::new(text).font(medium(rt.title_size)));
 }
 
 pub fn section(ui: &mut Ui, text: &str) {
-    ui.label(RichText::new(text).font(medium(size::SECTION)));
+    let rt = super::themes::ThemeRuntime::get(ui.ctx());
+    ui.label(RichText::new(text).font(medium(rt.section_size)));
 }
 
 pub fn secondary(ui: &mut Ui, text: impl Into<String>) -> Response {
+    let rt = super::themes::ThemeRuntime::get(ui.ctx());
     ui.label(
         RichText::new(text)
-            .size(size::BODY)
+            .size(rt.body_size)
             .color(Palette::get(ui).subtle),
     )
 }
 
 pub fn caption(ui: &mut Ui, text: impl Into<String>) -> Response {
+    let rt = super::themes::ThemeRuntime::get(ui.ctx());
     ui.label(
         RichText::new(text)
-            .size(size::CAPTION)
+            .size(rt.caption_size)
             .color(Palette::get(ui).subtle),
     )
 }
@@ -52,10 +56,11 @@ pub fn trailing<R>(ui: &mut Ui, content: impl FnOnce(&mut Ui) -> R) -> R {
 }
 
 pub fn surface<R>(ui: &mut Ui, content: impl FnOnce(&mut Ui) -> R) -> R {
+    let rt = super::themes::ThemeRuntime::get(ui.ctx());
     Frame::new()
         .fill(Palette::get(ui).panel)
         .inner_margin(Margin::symmetric(16, 8))
-        .corner_radius(layout::GROUP_RADIUS)
+        .corner_radius(rt.group_radius)
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             content(ui)
@@ -201,17 +206,20 @@ pub enum Kind {
 pub fn button(ui: &mut Ui, label: &str, symbol: &str, kind: Kind) -> Response {
     let is_icon = label.is_empty();
     let p = Palette::get(ui);
+    let rt = super::themes::ThemeRuntime::get(ui.ctx());
+    let radius = rt.radius;
+    let height = rt.control;
     let galley = ui
         .painter()
-        .layout_no_wrap(label.into(), medium(size::BODY), p.text);
+        .layout_no_wrap(label.into(), medium(rt.body_size), p.text);
     let gap = if symbol.is_empty() || is_icon { 0. } else { 6. };
     let icon_width = if symbol.is_empty() { 0. } else { layout::ICON };
     let width = if is_icon {
-        layout::CONTROL
+        height
     } else {
         galley.size().x.ceil() + if kind == Kind::Quiet { 16. } else { 24. } + icon_width + gap
     };
-    let (rect, r) = ui.allocate_exact_size(vec2(width, layout::CONTROL), Sense::click());
+    let (rect, r) = ui.allocate_exact_size(vec2(width, height), Sense::click());
     if !is_icon {
         r.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), label));
     }
@@ -261,15 +269,11 @@ pub fn button(ui: &mut Ui, label: &str, symbol: &str, kind: Kind) -> Response {
         } else {
             bg
         };
-        ui.painter().rect_filled(b, layout::RADIUS, color);
+        ui.painter().rect_filled(b, radius, color);
     }
     if kind == Kind::Default {
-        ui.painter().rect_stroke(
-            b,
-            layout::RADIUS,
-            Stroke::new(1_f32, p.outline),
-            StrokeKind::Inside,
-        );
+        ui.painter()
+            .rect_stroke(b, radius, Stroke::new(1_f32, p.outline), StrokeKind::Inside);
     }
     let x = rect.center().x - (galley.size().x + icon_width + gap) / 2.;
     if !symbol.is_empty() {
@@ -286,7 +290,7 @@ pub fn button(ui: &mut Ui, label: &str, symbol: &str, kind: Kind) -> Response {
         ui.painter()
             .galley_with_override_text_color(pos, galley, fg);
     }
-    focus(ui, &r, layout::RADIUS);
+    focus(ui, &r, radius);
     r.on_hover_cursor(CursorIcon::PointingHand)
 }
 
@@ -321,14 +325,15 @@ pub fn search(
     } else {
         Stroke::new(1_f32, p.outline)
     };
+    let rt = super::themes::ThemeRuntime::get(ui.ctx());
     Frame::new()
         .fill(p.field)
         .stroke(stroke)
         .inner_margin(Margin::symmetric(9, 0))
-        .corner_radius(layout::RADIUS)
+        .corner_radius(rt.radius)
         .show(ui, |ui| {
             ui.set_width((width - 21.).max(64.));
-            line(ui, layout::CONTROL, |ui| {
+            line(ui, rt.control, |ui| {
                 glyph(ui, icon::MAGNIFYING_GLASS, 17., p.subtle);
                 let mut r = ui.add(
                     TextEdit::singleline(value)
@@ -554,6 +559,7 @@ pub fn clipped(
 
 pub fn row_background(ui: &Ui, r: &Response, selected: bool) {
     let p = Palette::get(ui);
+    let radius = super::themes::ThemeRuntime::get(ui.ctx()).radius;
     let bg = if r.is_pointer_button_down_on() {
         p.pressed
     } else if selected {
@@ -563,8 +569,8 @@ pub fn row_background(ui: &Ui, r: &Response, selected: bool) {
     } else {
         Color32::TRANSPARENT
     };
-    ui.painter().rect_filled(r.rect, layout::RADIUS, bg);
-    focus(ui, r, layout::RADIUS);
+    ui.painter().rect_filled(r.rect, radius, bg);
+    focus(ui, r, radius);
 }
 
 pub fn action_row(ui: &mut Ui, symbol: &str, label: &str, value: &str) -> Response {

@@ -350,7 +350,7 @@ impl App {
                     ui,
                     &mut form.exact,
                     l.t(
-                        "Только указанный узел, без поддоменов",
+                        "Только точный домен, без поддоменов",
                         "Exact host only, without subdomains",
                     ),
                 )

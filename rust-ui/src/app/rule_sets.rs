@@ -260,7 +260,7 @@ impl App {
                         let kind = if s.managed {
                             l.t("Установлен", "Installed")
                         } else {
-                            l.t("Из комплекта", "Bundled")
+                            l.t("Встроенный", "Bundled")
                         };
                         c::pair(
                             ui,
