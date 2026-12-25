@@ -424,7 +424,7 @@ impl Store {
                     if i >= MAX_PROFILES || indexes.len() >= MAX_ROWS {
                         return Err(Error::LimitExceeded);
                     }
-                    indexes.insert((gid, n.as_i64().ok_or(BAD)?), i);
+                    indexes.entry((gid, n.as_i64().ok_or(BAD)?)).or_insert(i);
                 }
             }
             r.groups += 1;
@@ -455,8 +455,8 @@ impl Store {
                 if !matches!(p.kind,Protocol::Chain | Protocol::Autoselector){simple.insert(pid);}
                 if p.kind==Protocol::Autoselector{
                     self.archive("selector",pid,&row)?;
-                    let mut raw=strict_json(string(&row,"outbound_json").as_bytes(),MAX_PROFILE)?;
-                    if let Ok(entries)=serde_json::from_value::<Vec<SelectorUsage>>(raw["history"].take())
+                    let raw=strict_json(string(&row,"outbound_json").as_bytes(),MAX_PROFILE)?;
+                    if let Some(entries)=convert::selector_history(&raw["history"])
                         && let Err(e)=self.put_history(pid,&entries)
                         && e!=Error::InvalidInput {return Err(e);}
                 }

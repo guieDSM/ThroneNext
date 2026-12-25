@@ -416,3 +416,173 @@ fn late_error_rolls_back_everything_and_views_rejected() {
         Err(Error::InvalidInput)
     );
 }
+
+#[test]
+fn realistic_cpp_schema_end_to_end_migration() {
+    let tmp = tempfile::tempdir().unwrap();
+    let source = tmp.path().join("throne.db");
+    let stats = tmp.path().join("throne_stats.db");
+
+    let db = Connection::open(&source).unwrap();
+    db.execute_batch(include_str!("fixtures/legacy.sql"))
+        .unwrap();
+    let wg_key = "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=";
+    let uuid = "7ce3cc58-bd16-44d9-91e1-df320dda6d79";
+    db.execute_batch(&format!(
+        r#"
+        INSERT INTO entity_ids VALUES(30, 5, 10, 4);
+        INSERT INTO groups (id, name, archive, url, info, sub_last_update, front_proxy_id, landing_proxy_id, profiles_json, auto_clear_unavailable)
+        VALUES
+            (1, 'Main', 0, 'https://sub.example.org/feed', 'upload=100; download=200; total=1000; expire=2000000000', 1700000000, -1, -1, '[10, 11, 10, 12, 13, 14, 15, 16, 17, 18]', 1),
+            (2, 'Archive', 1, '', '', 0, -1, -1, '[19]', 0);
+        INSERT INTO groups_order VALUES(1, 0), (2, 1);
+
+        -- Legacy socks with integer version and uot=true
+        INSERT INTO profiles (id, type, name, gid, latency, latency_at, dl_speed, ul_speed, test_country, ip_out, outbound_json, traffic_dl, traffic_up) VALUES
+            (10, 'socks', 'Socks4', 1, 35, 1700000010, '1.5 MiB/s', '512 KiB/s', 'DE', '198.51.100.10',
+             '{{"type":"socks","tag":"Socks4","server":"socks.example.org","server_port":1080,"version":4,"uot":true}}', 4096, 1024),
+            -- Legacy SSH with single-string private_key (as ssh::ExportToJson writes)
+            (11, 'ssh', 'SSH-Key', 1, 42, 1700000011, '', '', 'NL', '198.51.100.11',
+             '{{"type":"ssh","tag":"SSH-Key","server":"ssh.example.org","server_port":22,"user":"alice","private_key":"-----BEGIN OPENSSH PRIVATE KEY-----\nTEST\n-----END OPENSSH PRIVATE KEY-----"}}', 0, 0),
+            -- Legacy Xray VLESS with empty serverName="" and pinnedPeerCertSha256 string (as xrayTLS::ExportToJson writes)
+            (12, 'xrayvless', 'Xray-TLS', 1, 55, 1700000012, '', '', 'FI', '198.51.100.12',
+             '{{"tag":"Xray-TLS","protocol":"vless","settings":{{"address":"xray.example.org","port":443,"id":"{uuid}","encryption":"none"}},"streamSettings":{{"network":"raw","security":"tls","tlsSettings":{{"serverName":"","pinnedPeerCertSha256":"{wg_key}","alpn":["h2"]}}}}}}', 0, 0),
+            -- Legacy Shadowsocks with object udp_over_tcp
+            (13, 'shadowsocks', 'SS-Obj-UOT', 1, 20, 1700000013, '', '', 'US', '',
+             '{{"type":"shadowsocks","tag":"SS-Obj-UOT","server":"ss.example.org","server_port":8388,"method":"aes-256-gcm","password":"pw","udp_over_tcp":{{"enabled":true}}}}', 0, 0),
+            -- Legacy WireGuard with worker_count and AmneziaWG
+            (14, 'wireguard', 'WG-AWG', 1, 18, 1700000014, '', '', 'SE', '',
+             '{{"type":"wireguard","tag":"WG-AWG","private_key":"{wg_key}","address":["10.0.0.2/32"],"mtu":1280,"worker_count":2,"amnezia_wg":{{"jc":4,"jmin":40,"jmax":70}},"peers":[{{"address":"wg.example.org","port":51820,"public_key":"{wg_key}","persistent_keepalive_interval":25}}]}}', 0, 0),
+            -- Legacy Hysteria2
+            (15, 'hysteria2', 'Hy2', 1, -1, 1700000015, '', '', '', '',
+             '{{"type":"hysteria2","tag":"Hy2","server":"hy2.example.org","server_port":443,"password":"pw","obfs":{{"type":"salamander","password":"ob"}},"tls":{{"enabled":true,"server_name":"hy2.example.org"}}}}', 0, 0),
+            -- Legacy Direct
+            (16, 'direct', 'Direct-NIC', 1, 0, 0, '', '', '', '',
+             '{{"type":"direct","tag":"Direct-NIC","bind_interface":"eth0"}}', 0, 0),
+            -- Legacy Chain referencing simple profiles
+            (17, 'chain', 'Chain-10-13', 1, 0, 0, '', '', '', '',
+             '{{"type":"chain","name":"Chain-10-13","list":[10,13]}}', 0, 0),
+            -- Legacy AutoSelector with float timestamps in history (as Qt QJsonObject writes)
+            (18, 'autoselector', 'Auto-Main', 1, 0, 0, '', '', '', '',
+             '{{"type":"autoselector","name":"Auto-Main","gid":1,"pool_cap":100,"build_limit":20,"interval_sec":60,"test_url":"","pinned_id":-1,"history":[{{"id":10,"first":1700000000.0,"last":1700000120.0,"builds":3,"fails":1,"name":"Socks4"}}]}}', 0, 0),
+            -- Legacy ExtraCore (intentionally quarantined)
+            (19, 'extracore', 'LegacyExtra', 2, 0, 0, '', '', '', '',
+             '{{"type":"extracore","name":"LegacyExtra","socks_address":"127.0.0.1","socks_port":1080,"extra_core_path":"/bin/false"}}', 0, 0);
+
+        -- Route with stale action-specific columns and override_port='0' (real C++ UI artifact)
+        INSERT INTO route_profiles (id, name, default_outbound_id, is_raw, raw_route, prevent_modifications, is_remote, remote_url, auto_update, remote_last_update)
+        VALUES
+            (1, 'Structured', -1, 0, '', 0, 0, '', 0, 0),
+            (2, 'LockedRaw', -1, 1, '{{"final":-1,"rules":[{{"domain_suffix":["corp.example.org"],"outbound":-2}}]}}', 1, 0, '', 0, 0);
+        INSERT INTO route_rules (route_profile_id, rule_order, name, type, ip_version, domain_suffix_json, outbound_id, action, reject_method, no_drop, override_port, sniffers_json, sniff_override_dest, strategy)
+        VALUES
+            (1, 0, 'EmptySimpleStub', 2, '', '[]', -2, 'route', '', 0, '0', '[]', 0, ''),
+            (1, 1, 'RouteWithStaleCols', 0, '0', '["example.org", "  "]', 10, 'route', 'drop', 1, '0', '["http"]', 1, 'prefer_ipv4'),
+            (1, 2, 'BlockRule', 0, '', '["ads.example.org"]', -3, 'route', 'default', 1, '0', '[]', 0, 'ipv4_only'),
+            (1, 3, 'DnsHijack', 0, '', '[]', -4, 'route', '', 0, '0', '[]', 0, '');
+
+        INSERT INTO otp_profiles (id, name, issuer, secret, algorithm, type, digits, period, counter, sort_order)
+        VALUES (1, 'Corp', 'Example', 'JBSWY3DPEHPK3PXP', 0, 0, 6, 30, 0, 1);
+
+        -- Full realistic settings including single-number fragment_size, Windows vpn_auto_redirect=true, legacy HTTP test_url, WARP with bare IPs
+        INSERT INTO settings VALUES
+            ('inbound_socks_port', '2080'),
+            ('disable_mixed_inbound', 'false'),
+            ('random_inbound_port', 'false'),
+            ('inbound_auth', 'false'),
+            ('test_url', 'http://cp.cloudflare.com/'),
+            ('vpn_auto_redirect', 'true'),
+            ('fragment_implementation', 'custom'),
+            ('fragment_size', '64'),
+            ('fragment_sleep', '5'),
+            ('enable_warp', 'true'),
+            ('warp_ep', '162.159.192.1:2408'),
+            ('warp_private_key', '{wg_key}'),
+            ('warp_public_key', '{wg_key}'),
+            ('warp_ifc_addrs', '["172.16.0.2","2606:4700:110::1"]'),
+            ('warp_reserved', '[1, 2, 3]');
+        "#
+    ))
+    .unwrap();
+
+    let sdb = Connection::open(&stats).unwrap();
+    sdb.execute_batch(include_str!("fixtures/legacy-stats.sql"))
+        .unwrap();
+    sdb.execute_batch(
+        "INSERT INTO config_traffic_minute VALUES(1700000040, 10, 500, 1500);
+         INSERT INTO app_traffic_hour VALUES(1700002800, 'Browser.exe', 100, 900);
+         INSERT INTO config_meta VALUES(10, 'Socks4', 'Main', 'socks', 'socks.example.org', 1700000000, 1700000040);
+         INSERT INTO app_meta VALUES('Browser.exe', 'C:\\\\Browser\\\\browser.exe', 1700000000, 1700002800);",
+    )
+    .unwrap();
+
+    let store = Store::memory().unwrap();
+    let report = store.migrate(&source, Some(&stats)).unwrap();
+    // 2 legacy groups + 1 generated WARP group
+    assert_eq!(report.groups, 3);
+    // 9 valid profiles (10..=18) + 1 generated WARP profile; profile 19 (extracore) quarantined
+    assert_eq!(report.profiles, 10);
+    assert_eq!(report.routes, 2);
+    assert_eq!(report.otp, 1);
+    assert_eq!(report.quarantined, 1);
+    assert_eq!(report.traffic_rows, 2);
+
+    // Duplicate ID in profiles_json kept first occurrence position (10 before 11).
+    let page = store.profiles(1, 0, 20).unwrap();
+    assert_eq!(page[0].id, 10);
+    assert_eq!(page[1].id, 11);
+
+    // SSH private_key converted from string to array.
+    let (_, ssh) = store.get_profile(11).unwrap();
+    assert_eq!(ssh.kind, Protocol::Ssh);
+    assert!(ssh.settings["private_key"].is_array());
+
+    // Xray TLS empty serverName stripped and pinnedPeerCertSha256 migrated.
+    let (_, xray) = store.get_profile(12).unwrap();
+    assert_eq!(xray.kind, Protocol::Xray);
+    let tls = &xray.settings["streamSettings"]["tlsSettings"];
+    assert!(tls.get("serverName").is_none());
+    assert_eq!(
+        tls["pinnedPeerCertificateChainSha256"],
+        serde_json::json!([wg_key])
+    );
+
+    // AutoSelector history with float timestamps survived migration.
+    let hist = store.selector_history(18).unwrap();
+    assert_eq!(hist.len(), 1);
+    assert_eq!(hist[0].id, 10);
+    assert_eq!(hist[0].first, 1_700_000_000);
+    assert_eq!(hist[0].last, 1_700_000_120);
+    assert_eq!(hist[0].builds, 3);
+    assert_eq!(hist[0].fails, 1);
+
+    // Route with stale action-specific columns and override_port='0' migrated cleanly.
+    let route = store.get_route(1).unwrap();
+    assert_eq!(route.rules.len(), 3);
+    assert_eq!(route.rules[0].domain_suffix, vec!["example.org"]);
+    assert_eq!(route.rules[0].outbound, Some(Target::Profile(10)));
+    assert_eq!(route.rules[1].action, Action::Reject);
+    assert_eq!(route.rules[1].reject_method.as_deref(), Some("default"));
+    assert_eq!(route.rules[2].action, Action::HijackDns);
+
+    // Custom fragment single-value ranges + WARP bare IP normalization + HTTPS test_url safety.
+    let settings = store.settings().unwrap();
+    assert_eq!(
+        settings.tls.custom_fragment,
+        Some(CustomFragment {
+            size_bytes: [64, 64],
+            sleep_ms: [5, 5],
+        })
+    );
+    assert!(settings.test_url.starts_with("https://"));
+    let warp_id = settings.warp.expect("warp profile enabled");
+    let (_, warp) = store.get_profile(warp_id).unwrap();
+    assert_eq!(
+        warp.settings["address"],
+        serde_json::json!(["172.16.0.2/32", "2606:4700:110::1/128"])
+    );
+    assert_eq!(
+        warp.settings["peers"][0]["reserved"],
+        serde_json::json!([1, 2, 3])
+    );
+}

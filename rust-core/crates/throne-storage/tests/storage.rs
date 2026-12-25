@@ -147,6 +147,54 @@ fn transaction_preserves_reference_integrity_and_order() {
 }
 
 #[test]
+fn delete_group_enforces_empty_non_last_and_existence_contract() {
+    let store = Store::memory().unwrap();
+    store.defaults().unwrap();
+    let default_gid = store.groups().unwrap()[0].id;
+
+    // Nonexistent group returns NotFound even when only one group exists.
+    assert_eq!(store.delete_group(999_999), Err(Error::NotFound));
+    assert_eq!(store.delete_group(-1), Err(Error::NotFound));
+
+    // Cannot delete the sole remaining empty group.
+    assert_eq!(store.delete_group(default_gid), Err(Error::Conflict));
+    assert_eq!(store.groups().unwrap().len(), 1);
+
+    // Add a second group with an unreferenced profile; deleting non-empty group must return Conflict
+    // and preserve both the group and its profile (no silent ON DELETE CASCADE).
+    let second_gid = store.save_group(None, &group("Second")).unwrap();
+    let p_id = store
+        .save_profile(None, second_gid, node("solo.example", "pw"))
+        .unwrap();
+    assert_eq!(store.delete_group(second_gid), Err(Error::Conflict));
+    assert!(store.get_group(second_gid).is_ok());
+    assert!(store.get_profile(p_id).is_ok());
+
+    // An empty group referenced by an AutoSelector in another group also returns Conflict.
+    let target_gid = store.save_group(None, &group("SelectorTarget")).unwrap();
+    let sel_id = store
+        .save_profile(
+            None,
+            default_gid,
+            from_value(json!({"type":"autoselector","gid":target_gid})).unwrap(),
+        )
+        .unwrap();
+    assert_eq!(store.delete_group(target_gid), Err(Error::Conflict));
+    assert!(store.get_group(target_gid).is_ok());
+
+    // Once the AutoSelector reference is removed, deleting the empty non-last group succeeds.
+    store.delete_profiles(&[sel_id]).unwrap();
+    store.delete_group(target_gid).unwrap();
+    assert_eq!(store.get_group(target_gid), Err(Error::NotFound));
+
+    // Emptying second_gid allows deleting it, leaving default_gid as the last group.
+    store.delete_profiles(&[p_id]).unwrap();
+    store.delete_group(second_gid).unwrap();
+    assert_eq!(store.groups().unwrap().len(), 1);
+    assert_eq!(store.delete_group(default_gid), Err(Error::Conflict));
+}
+
+#[test]
 fn subscription_rotation_protection_and_rollup() {
     let db = Store::memory().unwrap();
     let g = Group {

@@ -111,6 +111,35 @@ impl Store {
 
     pub fn delete_group(&self, id: Id) -> Result<()> {
         self.atomic(|| {
+            let exists: bool = self
+                .db
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM groups WHERE id=?)",
+                    [id],
+                    |r| r.get(0),
+                )
+                .db()?;
+            if !exists {
+                return Err(Error::NotFound);
+            }
+            let has_profiles: bool = self
+                .db
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM profiles WHERE gid=?)",
+                    [id],
+                    |r| r.get(0),
+                )
+                .db()?;
+            if has_profiles {
+                return Err(Error::Conflict);
+            }
+            let group_count: i64 = self
+                .db
+                .query_row("SELECT COUNT(*) FROM groups", [], |r| r.get(0))
+                .db()?;
+            if group_count <= 1 {
+                return Err(Error::Conflict);
+            }
             require_row(
                 self.db
                     .execute("DELETE FROM groups WHERE id=?", [id])

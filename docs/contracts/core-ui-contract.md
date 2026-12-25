@@ -77,7 +77,7 @@ cargo run --locked -p throne-ipc --features schema --example schema -- --check .
 | `get_group` | `id` | `group` | Полный объект Group, включая subscription и hwid, для явного редактирования. |
 | `save_group` | `group, id?` | `id` | Создаёт или заменяет группу. front и landing содержат ID промежуточных профилей. |
 | `order_groups` | `ids` | `ok` | Полный порядок ID групп. |
-| `delete_group` | `id` | `ok` | Удаляет группу с проверкой активности и ссылок. |
+| `delete_group` | `id` | `ok` | Удаляет пустую не последнюю группу с проверкой активности и ссылок. |
 | `profiles` | `group_id, limit, offset` | `profiles` | Страница ProfileInfo в порядке группы. Учитывать возможное отсутствие результата теста. |
 | `get_profile` | `id` | `profile` | Полный профиль с ключами и паролями. Не кэшировать в состоянии списка. |
 | `save_profile` | `group_id, id?, profile` | `id` | Создаёт или заменяет проверенный профиль в group_id. |

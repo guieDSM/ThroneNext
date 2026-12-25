@@ -67,11 +67,62 @@ pub(super) fn profile(
             return Err(BAD);
         }
     }
-    if let Some(opts) = data.as_object_mut()
-        && let Some(v) = opts.remove("uot")
-        && opts.insert("udp_over_tcp".into(), v).is_some()
-    {
-        return Err(BAD);
+    if let Some(opts) = data.as_object_mut() {
+        if let Some(v) = opts.remove("uot")
+            && opts.insert("udp_over_tcp".into(), v).is_some()
+        {
+            return Err(BAD);
+        }
+        if let Some(uot) = opts.get_mut("udp_over_tcp")
+            && let Some(obj) = uot.as_object()
+            && obj.len() == 1
+            && let Some(enabled) = obj.get("enabled").and_then(Value::as_bool)
+        {
+            *uot = Value::Bool(enabled);
+        }
+        if opts.get("type").and_then(Value::as_str) == Some("socks")
+            && let Some(ver) = opts.get("version").and_then(Value::as_i64)
+            && matches!(ver, 4 | 5)
+        {
+            opts.insert("version".into(), Value::String(ver.to_string()));
+        }
+        if opts.get("type").and_then(Value::as_str) == Some("ssh")
+            && let Some(lines) = opts
+                .get("private_key")
+                .and_then(Value::as_str)
+                .map(|s| {
+                    s.lines()
+                        .map(|line| line.trim_end_matches('\r'))
+                        .filter(|line| !line.is_empty())
+                        .map(|line| Value::String(line.to_owned()))
+                        .collect::<Vec<_>>()
+                })
+                .filter(|lines| !lines.is_empty())
+        {
+            opts.insert("private_key".into(), Value::Array(lines));
+        }
+        if opts.get("protocol").is_some()
+            && let Some(tls) = opts
+                .get_mut("streamSettings")
+                .and_then(Value::as_object_mut)
+                .and_then(|s| s.get_mut("tlsSettings"))
+                .and_then(Value::as_object_mut)
+        {
+            if tls.get("serverName").and_then(Value::as_str) == Some("") {
+                tls.remove("serverName");
+            }
+            if !tls.contains_key("pinnedPeerCertificateChainSha256")
+                && let Some(pin) = tls.remove("pinnedPeerCertSha256")
+            {
+                let pin_str = pin.as_str().ok_or(BAD)?;
+                if !pin_str.is_empty() {
+                    tls.insert(
+                        "pinnedPeerCertificateChainSha256".into(),
+                        Value::Array(vec![Value::String(pin_str.to_owned())]),
+                    );
+                }
+            }
+        }
     }
     let mut profile = throne_config::from_value(data)?;
     let name = string(row, "name");
@@ -91,6 +142,34 @@ pub(super) fn profile(
     Ok(profile)
 }
 
+pub(super) fn selector_history(value: &Value) -> Option<Vec<SelectorUsage>> {
+    let items = value.as_array()?;
+    let int_ts = |v: &Value| -> Option<i64> {
+        v.as_i64().or_else(|| {
+            v.as_f64()
+                .filter(|f| f.is_finite() && f.fract() == 0.0 && *f >= 0.0 && *f <= i64::MAX as f64)
+                .map(|f| f as i64)
+        })
+    };
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let obj = item.as_object()?;
+        out.push(SelectorUsage {
+            id: obj.get("id")?.as_i64()?,
+            first: int_ts(obj.get("first")?)?,
+            last: int_ts(obj.get("last")?)?,
+            builds: obj.get("builds")?.as_u64()?.try_into().ok()?,
+            fails: obj.get("fails")?.as_u64()?.try_into().ok()?,
+            name: obj
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .to_owned(),
+        });
+    }
+    Some(out)
+}
+
 pub(super) fn speed(s: &str) -> Option<i64> {
     let split = s
         .find(|c: char| !c.is_ascii_digit() && c != '.')
@@ -103,22 +182,52 @@ pub(super) fn speed(s: &str) -> Option<i64> {
         "GB/s" | "GiB/s" => 1024 * 1024 * 1024,
         _ => return None,
     };
-    (0.0..1e12)
-        .contains(&value)
-        .then_some((value * f64::from(scale)) as i64)
+    let bps = value * f64::from(scale);
+    (0.0..=1e15).contains(&bps).then_some(bps as i64)
 }
 
 fn rule(row: &Value) -> Result<Option<Rule>> {
+    let raw_action = row
+        .get("action")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("route");
+    let outbound_id = row.get("outbound_id").and_then(Value::as_i64);
+    let effective_action = if raw_action == "route" {
+        match outbound_id {
+            Some(-3) => "reject",
+            Some(-4) => "hijack-dns",
+            _ => "route",
+        }
+    } else {
+        raw_action
+    };
     let mut fields = Map::new();
     for (k, v) in row.as_object().ok_or(BAD)? {
         if matches!(k.as_str(), "route_profile_id" | "rule_order") || v.is_null() || v == "" {
             continue;
         }
+        if matches!(k.as_str(), "override_port" | "ip_version")
+            && v.as_str()
+                .is_some_and(|s| s.trim().is_empty() || s.trim() == "0")
+        {
+            continue;
+        }
+        if (matches!(k.as_str(), "reject_method" | "no_drop") && effective_action != "reject")
+            || (matches!(k.as_str(), "sniffers_json" | "sniff_override_dest")
+                && effective_action != "sniff")
+            || (k == "strategy" && effective_action != "resolve")
+            || (matches!(k.as_str(), "override_address" | "override_port")
+                && !matches!(effective_action, "route" | "route-options" | "bypass"))
+        {
+            continue;
+        }
         let (key, value) = if let Some(name) = k.strip_suffix("_json") {
-            (
-                name,
-                strict_json(v.as_str().ok_or(BAD)?.as_bytes(), MAX_DOCUMENT)?,
-            )
+            let mut parsed = strict_json(v.as_str().ok_or(BAD)?.as_bytes(), MAX_DOCUMENT)?;
+            if let Some(arr) = parsed.as_array_mut() {
+                arr.retain(|item| !item.as_str().is_some_and(|s| s.trim().is_empty()));
+            }
+            (name, parsed)
         } else if matches!(
             k.as_str(),
             "invert" | "no_drop" | "ip_is_private" | "source_ip_is_private" | "sniff_override_dest"
@@ -254,7 +363,26 @@ pub(super) fn warp(values: &mut Map<String, Value>) -> Result<Option<(Profile, b
         } else {
             (host(ep)?, 2408)
         };
-        let addresses = strict_json(field("warp_ifc_addrs").as_bytes(), 4096)?;
+        let raw_addrs = strict_json(field("warp_ifc_addrs").as_bytes(), 4096)?;
+        let addresses: Vec<String> = raw_addrs
+            .as_array()
+            .ok_or(BAD)?
+            .iter()
+            .map(|v| {
+                let s = v.as_str().ok_or(BAD)?.trim();
+                if s.contains('/') {
+                    Ok(s.to_owned())
+                } else if let Ok(ip) = s.parse::<std::net::IpAddr>() {
+                    Ok(if ip.is_ipv6() {
+                        format!("{ip}/128")
+                    } else {
+                        format!("{ip}/32")
+                    })
+                } else {
+                    Err(BAD)
+                }
+            })
+            .collect::<Result<_>>()?;
         let mut peer = json!({
             "address": address, "port": port, "public_key": field("warp_public_key"),
             "allowed_ips": ["0.0.0.0/0", "::/0"], "persistent_keepalive_interval": 10
@@ -266,7 +394,12 @@ pub(super) fn warp(values: &mut Map<String, Value>) -> Result<Option<(Profile, b
             if !list.is_empty() {
                 let octets = list
                     .iter()
-                    .map(|v| v.as_str().ok_or(BAD)?.parse::<u8>().map_err(|_| BAD))
+                    .map(|v| {
+                        v.as_str()
+                            .map(|s| s.parse::<u8>().map_err(|_| BAD))
+                            .or_else(|| v.as_u64().map(|n| u8::try_from(n).map_err(|_| BAD)))
+                            .ok_or(BAD)?
+                    })
                     .collect::<Result<Vec<_>>>()?;
                 peer["reserved"] = json!(octets);
             }
@@ -380,7 +513,7 @@ fn fragments(values: &mut Map<String, Value>, s: &mut Settings) -> Result<()> {
         if input.is_empty() {
             return Ok(default);
         }
-        let (lo, hi) = input.split_once('-').ok_or(BAD)?;
+        let (lo, hi) = input.split_once('-').unwrap_or((input, input));
         Ok([lo.parse().map_err(|_| BAD)?, hi.parse().map_err(|_| BAD)?])
     };
     match take_string(values, "fragment_implementation", "built-in")?.as_str() {
