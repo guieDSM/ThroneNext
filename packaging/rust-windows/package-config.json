@@ -1,0 +1,29 @@
+{
+  "productName": "ThroneNext",
+  "displayName": "ThroneNext",
+  "publisher": "ThroneNext",
+  "version": "0.1.0",
+  "versionInfo": "0.1.0.0",
+  "appId": "ThroneNext-UI",
+  "installDirName": "ThroneNext",
+  "archivePrefix": "ThroneNext",
+  "installerMutex": "ThroneNextRustInstaller",
+  "innoAppId": "{{7D7A2F4B-91D3-4B78-B2C5-3F6F6D5A1C01}",
+  "autoStartValueName": "ThroneNext",
+  "homepageUrl": "https://github.com/ThroneNext/ThroneNext",
+  "uiDataDirName": "ThroneNext-UI",
+  "coreDataDirName": "ThroneNext",
+  "uiExe": "throne-ui.exe",
+  "coreExe": "throne-core.exe",
+  "enginesDir": "engines",
+  "requiredEngineFiles": [
+    "sing-box.exe",
+    "xray.exe"
+  ],
+  "optionalEngineFiles": [
+    "libcronet.dll",
+    "cronet-LICENSE"
+  ],
+  "licenseFile": "LICENSE",
+  "iconFile": ""
+}
