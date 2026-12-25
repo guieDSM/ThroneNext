@@ -17,13 +17,17 @@ param(
     [string]$HomepageUrl,
     [string]$IconPng,
     [string]$IconIco,
-    [string]$RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path,
+    [string]$RepoRoot,
     [switch]$Apply,
     [switch]$DryRun
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+
+if (-not $RepoRoot) {
+    $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
+}
 
 # Default to dry-run unless -Apply is explicitly supplied.
 if (-not $Apply) {
@@ -231,6 +235,7 @@ foreach ($file in $codeFiles) {
     $content = $content.Replace('throne-legacy.json', "$CratePrefix-legacy.json")
     $content = $content.Replace('for the Throne desktop client', "for the $AppName desktop client")
     $content = $content.Replace('THRONE_TEST_', "${upperPrefix}_TEST_")
+    $content = $content.Replace('THRONE-E2E-', "${upperPrefix}-E2E-")
     $content = $content.Replace('ThroneTestWindow', "${AppName}TestWindow")
     $content = $content.Replace('Measure-ThroneIdle', "Measure-${AppName}Idle")
 

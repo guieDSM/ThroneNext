@@ -11,15 +11,20 @@
 #>
 [CmdletBinding()]
 param(
-    [string]$RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path,
+    [string]$RepoRoot,
     [string]$JsonOut
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
+if (-not $RepoRoot) {
+    $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
+}
+
 $root = [IO.Path]::GetFullPath($RepoRoot).TrimEnd('\', '/')
 $scanDirs = @('rust-core', 'rust-ui', 'docs', 'packaging\rust-windows')
+$scanFiles = @('.github\workflows\rust-ci.yml')
 $textExts = @('.rs', '.toml', '.json', '.iss', '.ps1', '.md', '.yml', '.yaml', '.txt', '.sh')
 $pattern = '(?i)(throne|nekoray|nekobox|neko)'
 
@@ -78,7 +83,7 @@ function Get-BrandCategory {
     if ($p -match 'rust-ui/src/core_client/demo_data\.rs$' -and $Line -match 'throne://') {
         return 'keep-legacy-migration'
     }
-    if ($p -match 'rust-ui/tests/e2e_flows\.rs$' -and $Line -match 'throne-route-profile') {
+    if ($p -match 'rust-ui/tests/(e2e_flows|adversarial_ui)\.rs$' -and $Line -match 'throne-route-profile|throne://(route|add|addsub|remoteroute)/|throne-route\.json') {
         return 'keep-legacy-migration'
     }
     if ($p -match 'rust-ui/src/app/route_import\.rs$' -and $Line -match 'throne://') {
@@ -103,6 +108,7 @@ function Get-BrandCategory {
 
 $records = New-Object System.Collections.Generic.List[object]
 
+$targetFiles = New-Object System.Collections.Generic.List[IO.FileInfo]
 foreach ($dir in $scanDirs) {
     $full = Join-Path $root $dir
     if (-not (Test-Path -LiteralPath $full -PathType Container)) { continue }
@@ -112,18 +118,28 @@ foreach ($dir in $scanDirs) {
         ($textExts -contains $_.Extension.ToLowerInvariant())
     }
     foreach ($file in $files) {
-        $rel = $file.FullName.Substring($root.Length + 1).Replace('\', '/')
-        $matches = Select-String -LiteralPath $file.FullName -Pattern $pattern -Encoding UTF8 -ErrorAction SilentlyContinue
-        foreach ($m in $matches) {
-            $trimmed = $m.Line.Trim()
-            $category = Get-BrandCategory -RelPath $rel -Line $trimmed
-            $records.Add([PSCustomObject]@{
-                Category = $category
-                File     = $rel
-                Line     = $m.LineNumber
-                Text     = $trimmed
-            })
-        }
+        $targetFiles.Add($file)
+    }
+}
+foreach ($relFile in $scanFiles) {
+    $full = Join-Path $root $relFile
+    if (Test-Path -LiteralPath $full -PathType Leaf) {
+        $targetFiles.Add((Get-Item -LiteralPath $full -Force))
+    }
+}
+
+foreach ($file in $targetFiles) {
+    $rel = $file.FullName.Substring($root.Length + 1).Replace('\', '/')
+    $matches = Select-String -LiteralPath $file.FullName -Pattern $pattern -Encoding UTF8 -ErrorAction SilentlyContinue
+    foreach ($m in $matches) {
+        $trimmed = $m.Line.Trim()
+        $category = Get-BrandCategory -RelPath $rel -Line $trimmed
+        $records.Add([PSCustomObject]@{
+            Category = $category
+            File     = $rel
+            Line     = $m.LineNumber
+            Text     = $trimmed
+        })
     }
 }
 

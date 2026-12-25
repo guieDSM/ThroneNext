@@ -1,4 +1,4 @@
-; Inno Setup 6 script for the Rust desktop client.
+﻿; Inno Setup 6 script for the Rust desktop client.
 ; All product metadata is injected from package-config.json by build-installer.ps1.
 ; To rebrand, edit package-config.json (and regenerate innoAppId + supply iconFile).
 
@@ -107,6 +107,8 @@ english.AutoStartTask=Start {#DisplayName} automatically when I sign in
 russian.AutoStartTask=Запускать {#DisplayName} при входе в систему
 english.LaunchNow=Launch {#DisplayName}
 russian.LaunchNow=Запустить {#DisplayName}
+english.CannotStopRunning=Could not close the running {#DisplayName} process. Please quit it from the tray (or close it with elevated rights) and try again.
+russian.CannotStopRunning=Не удалось завершить запущенный процесс {#DisplayName}. Закройте приложение из трея (или завершите его от имени администратора) и повторите попытку.
 english.RemoveUserData=Also remove saved settings, profiles, routes and backups stored in %LOCALAPPDATA%?%n%nChoose No to keep your data for future installations.
 russian.RemoveUserData=Удалить также сохранённые настройки, профили, маршруты и резервные копии из %LOCALAPPDATA%?%n%nВыберите «Нет», чтобы сохранить данные для будущей установки.
 
@@ -132,27 +134,57 @@ Type: filesandordirs; Name: "{app}\{#EnginesDir}"
 Type: dirifempty; Name: "{app}"
 
 [Code]
-procedure StopProcess(const ExeName: string);
+function StopProcess(const ExeName: string; const Required: Boolean): Boolean;
 var
   Code: Integer;
+  TaskKill: string;
 begin
-  Exec(ExpandConstant('{sys}\taskkill.exe'), '/IM "' + ExeName + '"', '', SW_HIDE, ewWaitUntilTerminated, Code);
-  Sleep(400);
-  Exec(ExpandConstant('{sys}\taskkill.exe'), '/F /T /IM "' + ExeName + '"', '', SW_HIDE, ewWaitUntilTerminated, Code);
+  Result := True;
+  TaskKill := ExpandConstant('{sys}\taskkill.exe');
+  if not Exec(TaskKill, '/IM "' + ExeName + '"', '', SW_HIDE, ewWaitUntilTerminated, Code) then
+  begin
+    Log('taskkill graceful launch failed for ' + ExeName);
+    Result := not Required;
+    Exit;
+  end;
+  { taskkill exit code 128 means the process is not running. }
+  if Code = 128 then
+    Exit;
+  if Code = 0 then
+    Sleep(500)
+  else
+    Log('taskkill graceful returned ' + IntToStr(Code) + ' for ' + ExeName + '; retrying with /F /T');
+  { Apps minimized to the tray intercept WM_CLOSE; force-stop the remaining process tree. }
+  if not Exec(TaskKill, '/F /T /IM "' + ExeName + '"', '', SW_HIDE, ewWaitUntilTerminated, Code) then
+  begin
+    Log('taskkill force launch failed for ' + ExeName);
+    Result := not Required;
+    Exit;
+  end;
+  if (Code <> 0) and (Code <> 128) then
+  begin
+    Log('taskkill /F /T failed with code ' + IntToStr(Code) + ' for ' + ExeName);
+    Result := not Required;
+  end;
 end;
 
-procedure StopRunningApp;
+function StopRunningApp: Boolean;
+var
+  OkUi, OkCore: Boolean;
 begin
-  StopProcess('{#UiExe}');
-  StopProcess('{#CoreExe}');
-  StopProcess('sing-box.exe');
-  StopProcess('xray.exe');
+  OkUi := StopProcess('{#UiExe}', True);
+  OkCore := StopProcess('{#CoreExe}', True);
+  StopProcess('sing-box.exe', False);
+  StopProcess('xray.exe', False);
+  Result := OkUi and OkCore;
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
-  StopRunningApp;
-  Result := '';
+  if not StopRunningApp then
+    Result := CustomMessage('CannotStopRunning')
+  else
+    Result := '';
 end;
 
 function InitializeUninstall: Boolean;
@@ -165,7 +197,9 @@ procedure RemoveDataSubdir(const DirName: string);
 var
   Target: string;
 begin
-  if (DirName = '') or (Pos('\', DirName) > 0) or (Pos('/', DirName) > 0) or (DirName = '.') or (DirName = '..') then
+  if (DirName = '') or (Pos('\', DirName) > 0) or (Pos('/', DirName) > 0) or
+     (Pos(':', DirName) > 0) or (Pos('*', DirName) > 0) or (Pos('?', DirName) > 0) or
+     (DirName = '.') or (DirName = '..') then
     Exit;
   Target := ExpandConstant('{localappdata}\' + DirName);
   if DirExists(Target) then

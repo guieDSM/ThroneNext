@@ -12,13 +12,17 @@ param(
     [string]$UiExe,
     [string]$CoreExe,
     [string]$EnginesDir,
-    [string]$ConfigPath = (Join-Path $PSScriptRoot 'package-config.json'),
+    [string]$ConfigPath,
     [string]$OutputDir,
     [switch]$AllowMissingEngines
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+
+if (-not $ConfigPath) {
+    $ConfigPath = Join-Path $PSScriptRoot 'package-config.json'
+}
 
 function Assert-RegularFile {
     param([Parameter(Mandatory = $true)][string]$Path, [string]$Label = 'file')
@@ -51,7 +55,7 @@ function Test-ForbiddenFileName {
     foreach ($ext in $forbiddenExt) {
         if ($lower.EndsWith($ext)) { return $true }
     }
-    if ($lower -in @('ui.json', 'demo.json', 'storage.key', 'network.journal', 'config.json')) {
+    if ($lower -in @('ui.json', 'demo.json', 'storage.key', 'network.journal', 'config.json') -or $lower.EndsWith('-legacy.json')) {
         return $true
     }
     return $false
@@ -67,6 +71,18 @@ function Write-Utf8NoBom {
 $repoRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
 $configFull = Assert-RegularFile -Path $ConfigPath -Label 'package config'
 $config = Get-Content -LiteralPath $configFull -Raw -Encoding UTF8 | ConvertFrom-Json
+
+if ([string]::IsNullOrWhiteSpace($config.archivePrefix) -or $config.archivePrefix -match '["\r\n\\/:*?<>|]') {
+    throw "Invalid archivePrefix in package config: '$($config.archivePrefix)'"
+}
+if ([string]::IsNullOrWhiteSpace($config.enginesDir) -or $config.enginesDir -match '["\r\n\\/:*?<>|]' -or $config.enginesDir -in @('.', '..')) {
+    throw "Invalid enginesDir in package config: '$($config.enginesDir)'"
+}
+foreach ($exeField in @($config.uiExe, $config.coreExe)) {
+    if ([string]::IsNullOrWhiteSpace($exeField) -or $exeField -match '["\r\n\\/:*?<>|]' -or $exeField -in @('.', '..')) {
+        throw "Invalid executable name in package config: '$exeField'"
+    }
+}
 
 if (-not $UiExe) {
     $UiExe = Join-Path (Join-Path (Join-Path $repoRoot 'rust-ui') 'target\release') $config.uiExe
@@ -160,11 +176,14 @@ Status in this archive:
 $($config.displayName) $($config.version) — Portable (Windows x64)
 ================================================================
 
-Launch with the bundled core:
+Launch with the bundled core (cmd.exe):
   .\$($config.uiExe) --core "%CD%\$($config.coreExe)" --engine-dir "%CD%\$($config.enginesDir)"
 
+Or in PowerShell:
+  .\$($config.uiExe) --core "`$PWD\$($config.coreExe)" --engine-dir "`$PWD\$($config.enginesDir)"
+
 For a fully self-contained portable data folder next to the app, add:
-  --data-dir "%CD%\data"
+  --data-dir "%CD%\data"   (PowerShell: --data-dir "`$PWD\data")
 
 Note: launching $($config.uiExe) without --core opens demo mode in memory.
 Never mix databases from an active installation without closing the old client first.
@@ -193,13 +212,24 @@ Integrity:
     if (Test-Path -LiteralPath $zipPath) {
         Remove-Item -LiteralPath $zipPath -Force
     }
+    Add-Type -AssemblyName System.IO.Compression
     Add-Type -AssemblyName System.IO.Compression.FileSystem
-    [IO.Compression.ZipFile]::CreateFromDirectory(
-        $stagingRoot,
-        $zipPath,
-        [IO.Compression.CompressionLevel]::Optimal,
-        $false
-    )
+    $archive = [IO.Compression.ZipFile]::Open($zipPath, [IO.Compression.ZipArchiveMode]::Create)
+    try {
+        $allPackaged = Get-ChildItem -LiteralPath $stageDir -Recurse -File -Force | Sort-Object FullName
+        foreach ($file in $allPackaged) {
+            $entryRel = $file.FullName.Substring($stagingRoot.Length + 1).Replace('\', '/')
+            [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
+                $archive,
+                $file.FullName,
+                $entryRel,
+                [IO.Compression.CompressionLevel]::Optimal
+            )
+        }
+    }
+    finally {
+        $archive.Dispose()
+    }
 
     $zipHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $zipPath).Hash.ToLowerInvariant()
     $zipFileName = [IO.Path]::GetFileName($zipPath)

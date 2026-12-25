@@ -11,7 +11,7 @@ param(
     [string]$UiExe,
     [string]$CoreExe,
     [string]$EnginesDir,
-    [string]$ConfigPath = (Join-Path $PSScriptRoot 'package-config.json'),
+    [string]$ConfigPath,
     [string]$OutputDir,
     [string]$IsccPath,
     [switch]$AllowMissingEngines
@@ -19,6 +19,41 @@ param(
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+
+if (-not $ConfigPath) {
+    $ConfigPath = Join-Path $PSScriptRoot 'package-config.json'
+}
+
+function Assert-RegularFile {
+    param([Parameter(Mandatory = $true)][string]$Path, [string]$Label = 'file')
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
+        throw "Required $Label not found: $Path"
+    }
+    $item = Get-Item -LiteralPath $Path -Force
+    if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+        throw "Refusing reparse point for ${Label}: $Path"
+    }
+    return $item.FullName
+}
+
+function Assert-RegularDirectory {
+    param([Parameter(Mandatory = $true)][string]$Path, [string]$Label = 'directory')
+    if (-not (Test-Path -LiteralPath $Path -PathType Container)) {
+        throw "Required $Label not found: $Path"
+    }
+    $item = Get-Item -LiteralPath $Path -Force
+    if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+        throw "Refusing reparse point for ${Label}: $Path"
+    }
+    return $item.FullName
+}
+
+function Assert-SafeDefine {
+    param([Parameter(Mandatory = $true)][string]$Name, [AllowEmptyString()][string]$Value)
+    if ($Value -match '["\r\n]' -or $Value.EndsWith('\')) {
+        throw "Unsafe value for Inno define '$Name' (contains quote, newline, or trailing backslash): '$Value'"
+    }
+}
 
 function Find-Iscc {
     param([string]$Explicit)
@@ -57,7 +92,7 @@ Inno Setup 6 (ISCC.exe) не найден / not found.
 "@
 }
 
-$configFull = (Resolve-Path -LiteralPath $ConfigPath).Path
+$configFull = Assert-RegularFile -Path $ConfigPath -Label 'package config'
 $config = Get-Content -LiteralPath $configFull -Raw -Encoding UTF8 | ConvertFrom-Json
 $repoRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..'))
 
@@ -65,7 +100,7 @@ if (-not $OutputDir) {
     $OutputDir = Join-Path ([IO.Path]::GetTempPath()) ("$($config.archivePrefix)-installer-" + [guid]::NewGuid().ToString('N'))
 }
 [IO.Directory]::CreateDirectory($OutputDir) | Out-Null
-$outFull = (Resolve-Path -LiteralPath $OutputDir).Path
+$outFull = (Assert-RegularDirectory -Path $OutputDir -Label 'output directory').TrimEnd('\')
 
 # Reuse build-portable.ps1 to produce a verified, clean bundle and unpack it into a temp stage.
 $portableTemp = Join-Path ([IO.Path]::GetTempPath()) ("tn-inst-src-" + [guid]::NewGuid().ToString('N'))
@@ -98,35 +133,43 @@ try {
         } else {
             Join-Path $repoRoot $config.iconFile
         }
-        if (-not (Test-Path -LiteralPath $iconPath -PathType Leaf)) {
-            throw "Configured icon file not found: $iconPath"
-        }
-        $iconDefine = (Resolve-Path -LiteralPath $iconPath).Path
+        $iconDefine = (Assert-RegularFile -Path $iconPath -Label 'configured icon file').TrimEnd('\')
+    }
+
+    if ($config.innoAppId -notmatch '^\{\{[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\}$') {
+        throw "Invalid innoAppId (expected '{{GUID}' format for Inno Setup): '$($config.innoAppId)'"
+    }
+
+    $stageClean = $stageDir.TrimEnd('\')
+    $definePairs = [ordered]@{
+        ProductName        = [string]$config.productName
+        DisplayName        = [string]$config.displayName
+        Publisher          = [string]$config.publisher
+        AppVersion         = [string]$config.version
+        VersionInfo        = [string]$config.versionInfo
+        InstallDirName     = [string]$config.installDirName
+        ArchivePrefix      = [string]$config.archivePrefix
+        InstallerMutex     = [string]$config.installerMutex
+        InnoAppId          = [string]$config.innoAppId
+        AutoStartValueName = [string]$config.autoStartValueName
+        HomepageUrl        = [string]$config.homepageUrl
+        UiDataDirName      = [string]$config.uiDataDirName
+        CoreDataDirName    = [string]$config.coreDataDirName
+        UiExe              = [string]$config.uiExe
+        CoreExe            = [string]$config.coreExe
+        EnginesDir         = [string]$config.enginesDir
+        IconFile           = $iconDefine
+        StageDir           = $stageClean
+        OutputDir          = $outFull
     }
 
     $issPath = Join-Path $PSScriptRoot 'installer.iss'
-    $defines = @(
-        "/DProductName=$($config.productName)"
-        "/DDisplayName=$($config.displayName)"
-        "/DPublisher=$($config.publisher)"
-        "/DAppVersion=$($config.version)"
-        "/DVersionInfo=$($config.versionInfo)"
-        "/DInstallDirName=$($config.installDirName)"
-        "/DArchivePrefix=$($config.archivePrefix)"
-        "/DInstallerMutex=$($config.installerMutex)"
-        "/DInnoAppId=$($config.innoAppId)"
-        "/DAutoStartValueName=$($config.autoStartValueName)"
-        "/DHomepageUrl=$($config.homepageUrl)"
-        "/DUiDataDirName=$($config.uiDataDirName)"
-        "/DCoreDataDirName=$($config.coreDataDirName)"
-        "/DUiExe=$($config.uiExe)"
-        "/DCoreExe=$($config.coreExe)"
-        "/DEnginesDir=$($config.enginesDir)"
-        "/DIconFile=$iconDefine"
-        "/DStageDir=$stageDir"
-        "/DOutputDir=$outFull"
-        $issPath
-    )
+    $defines = New-Object System.Collections.Generic.List[string]
+    foreach ($key in $definePairs.Keys) {
+        Assert-SafeDefine -Name $key -Value $definePairs[$key]
+        $defines.Add("/D$key=$($definePairs[$key])")
+    }
+    $defines.Add($issPath)
 
     & $iscc @defines
     if ($LASTEXITCODE -ne 0) {
