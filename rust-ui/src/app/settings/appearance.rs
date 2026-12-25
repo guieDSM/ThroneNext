@@ -7,26 +7,57 @@ use crate::design::themes::{
 };
 use std::path::Path;
 
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub(in crate::app) enum McpAccessMode {
+    ReadOnly,
+    #[default]
+    Themes,
+    Full,
+}
+
+impl McpAccessMode {
+    pub const fn cli_value(self) -> &'static str {
+        match self {
+            Self::ReadOnly => "read-only",
+            Self::Themes => "themes",
+            Self::Full => "full",
+        }
+    }
+
+    pub const fn label(self, l: Lang) -> &'static str {
+        match self {
+            Self::ReadOnly => l.t("Только чтение", "Read-only"),
+            Self::Themes => l.t("Диагностика и темы", "Diagnostics & themes"),
+            Self::Full => l.t("Полный доступ", "Full access"),
+        }
+    }
+
+    pub const fn summary(self, l: Lang) -> &'static str {
+        match self {
+            Self::ReadOnly => l.t(
+                "Только чтение диагностики, правил маршрутизации и статистики.",
+                "Read-only access to diagnostics, routing explanations, and statistics.",
+            ),
+            Self::Themes => l.t(
+                "Диагностика и управление темами/оформлением UI без изменения конфигурации ядра.",
+                "Diagnostics plus UI theme and appearance edits without modifying core configuration.",
+            ),
+            Self::Full => l.t(
+                "Полный доступ: диагностика, темы, настройки ядра, исключения и подключение.",
+                "Full access: diagnostics, themes, core settings, exceptions, and connection control.",
+            ),
+        }
+    }
+}
+
+#[derive(Default)]
 pub(in crate::app) struct ThemeEditor {
     pub theme: Option<CustomThemeFile>,
     pub editing_existing: bool,
     pub accent_input: String,
-    pub mcp_read_only: bool,
+    pub mcp_mode: McpAccessMode,
     pub color_inputs: std::collections::BTreeMap<&'static str, String>,
     pub error: Option<String>,
-}
-
-impl Default for ThemeEditor {
-    fn default() -> Self {
-        Self {
-            theme: None,
-            editing_existing: false,
-            accent_input: String::new(),
-            mcp_read_only: true,
-            color_inputs: std::collections::BTreeMap::new(),
-            error: None,
-        }
-    }
 }
 
 impl ThemeEditor {
@@ -306,7 +337,7 @@ impl App {
             .floor()
             .max(150.);
 
-        // System card + 12 curated built-in themes.
+        // System card + 14 curated built-in themes.
         let mut selected_preset: Option<String> = None;
         let system_palette = if is_dark {
             Palette::DARK
@@ -846,11 +877,40 @@ impl App {
         (fallback, false)
     }
 
-    fn mcp_config_json(&self, mcp_path: &Path, read_only: bool) -> String {
-        let mut args = Vec::new();
-        if read_only {
-            args.push("--read-only".to_owned());
+    fn mcp_display_paths(&self) -> (String, Option<bool>, String, Option<PathBuf>) {
+        let demo_preview = self.preview.is_some() || self.backend.demo();
+        let open_dir = self
+            .themes_dir()
+            .or_else(|| Options::default_config_dir().map(|d| d.join("themes")));
+        if demo_preview {
+            let (mcp_cmd, themes_display) = if cfg!(windows) {
+                (
+                    r"C:\Program Files\ThroneNext\throne-mcp.exe".to_owned(),
+                    r"%LOCALAPPDATA%\ThroneNext-UI\themes".to_owned(),
+                )
+            } else {
+                (
+                    "/usr/local/bin/throne-mcp".to_owned(),
+                    "~/.config/ThroneNext-UI/themes".to_owned(),
+                )
+            };
+            return (mcp_cmd, None, themes_display, open_dir);
         }
+        let (mcp_path, found) = self.resolve_mcp_binary();
+        let themes_display = open_dir
+            .as_ref()
+            .map(|d| d.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        (
+            mcp_path.to_string_lossy().into_owned(),
+            Some(found),
+            themes_display,
+            open_dir,
+        )
+    }
+
+    fn mcp_config_json(&self, mcp_command: &str, mode: McpAccessMode) -> String {
+        let mut args = vec!["--mode".to_owned(), mode.cli_value().to_owned()];
         if let Backend::Process {
             data_dir: Some(dir),
             ..
@@ -859,23 +919,28 @@ impl App {
             args.push("--data-dir".to_owned());
             args.push(dir.to_string_lossy().into_owned());
         }
-        let snippet = serde_json::json!({
-            "mcpServers": {
-                "thronenext": {
-                    "command": mcp_path.to_string_lossy(),
-                    "args": args,
+        if args.len() == 2 {
+            format!(
+                "{{\n  \"mcpServers\": {{\n    \"thronenext\": {{\n      \"command\": {},\n      \"args\": [\"--mode\", {}]\n    }}\n  }}\n}}",
+                serde_json::to_string(mcp_command).unwrap_or_default(),
+                serde_json::to_string(&args[1]).unwrap_or_default(),
+            )
+        } else {
+            serde_json::to_string_pretty(&serde_json::json!({
+                "mcpServers": {
+                    "thronenext": {
+                        "command": mcp_command,
+                        "args": args,
+                    }
                 }
-            }
-        });
-        serde_json::to_string_pretty(&snippet).unwrap_or_default()
+            }))
+            .unwrap_or_default()
+        }
     }
 
     pub(super) fn mcp_settings(&mut self, ui: &mut Ui) {
         let l = self.prefs.lang;
-        let (mcp_path, found) = self.resolve_mcp_binary();
-        let themes_dir = self
-            .themes_dir()
-            .or_else(|| Options::default_config_dir().map(|d| d.join("themes")));
+        let (mcp_cmd, found, themes_display, open_themes_dir) = self.mcp_display_paths();
         let p = Palette::get(ui);
 
         header(ui, l.t("Агенты и MCP", "Agents & MCP"));
@@ -883,31 +948,31 @@ impl App {
             c::secondary(
                 ui,
                 l.t(
-                    "Подключите ИИ-агента (BB, Claude Code, Codex, Antigravity или Cursor) к локальному серверу throne-mcp. Агент сможет диагностировать подключение, объяснять правила маршрутизации и создавать персональные темы с мгновенным обновлением окна.",
-                    "Connect an AI agent (BB, Claude Code, Codex, Antigravity, or Cursor) to the local throne-mcp server. Agents can diagnose connections, explain routing decisions, and craft custom themes with live hot-reload.",
+                    "Подключите ИИ-агента (BB, Claude Code, Codex, Antigravity, Cursor) к throne-mcp для диагностики, разбора правил и живого обновления тем.",
+                    "Connect an AI agent (BB, Claude Code, Codex, Antigravity, Cursor) to throne-mcp for diagnostics, routing explanations, and live theme updates.",
                 ),
             );
             c::rule(ui);
-            c::line(ui, 30., |ui| {
+            c::line(ui, 26., |ui| {
                 ui.label(l.t("Сервер MCP", "MCP server"));
                 c::trailing(ui, |ui| {
-                    ui.colored_label(
-                        if found { p.positive } else { p.warning },
-                        if found {
-                            l.t("Найден", "Found")
-                        } else {
-                            l.t("Не найден", "Not found")
-                        },
-                    );
+                    let (color, text) = match found {
+                        Some(true) => (p.positive, l.t("Найден", "Found")),
+                        Some(false) => (p.warning, l.t("Не найден", "Not found")),
+                        None => (p.subtle, l.t("Пример пути", "Sample path")),
+                    };
+                    ui.colored_label(color, text);
                 });
             });
-            c::caption(ui, mcp_path.to_string_lossy().into_owned());
-            if let Some(dir) = &themes_dir {
+            c::caption(ui, mcp_cmd.clone());
+            if !themes_display.is_empty() {
                 c::rule(ui);
-                c::line(ui, 30., |ui| {
+                c::line(ui, 26., |ui| {
                     ui.label(l.t("Папка тем", "Themes folder"));
                     c::trailing(ui, |ui| {
-                        if c::quiet(ui, l.t("Открыть", "Open")).clicked() {
+                        if let Some(dir) = &open_themes_dir
+                            && c::quiet(ui, l.t("Открыть", "Open")).clicked()
+                        {
                             let _ = std::fs::create_dir_all(dir);
                             if !open_directory(dir) {
                                 self.report(Issue::File);
@@ -915,27 +980,35 @@ impl App {
                         }
                     });
                 });
-                c::caption(ui, dir.to_string_lossy().into_owned());
+                c::caption(ui, themes_display);
             }
         });
 
         header(ui, l.t("Конфигурация MCP", "MCP configuration"));
         c::surface(ui, |ui| {
-            let json = self.mcp_config_json(&mcp_path, self.settings.theme_editor.mcp_read_only);
-            c::line(ui, 34., |ui| {
-                ui.label(l.t(
-                    "Только диагностика и темы (--read-only)",
-                    "Diagnostics and themes only (--read-only)",
-                ));
+            let mut mode = self.settings.theme_editor.mcp_mode;
+            c::line(ui, 32., |ui| {
+                ui.label(l.t("Режим доступа", "Access mode"));
                 c::trailing(ui, |ui| {
-                    c::toggle(
-                        ui,
-                        l.t(
-                            "Только диагностика и темы (--read-only)",
-                            "Diagnostics and themes only (--read-only)",
-                        ),
-                        &mut self.settings.theme_editor.mcp_read_only,
-                    );
+                    for &(v, name) in [
+                        (McpAccessMode::ReadOnly, McpAccessMode::ReadOnly.label(l)),
+                        (McpAccessMode::Themes, McpAccessMode::Themes.label(l)),
+                        (McpAccessMode::Full, McpAccessMode::Full.label(l)),
+                    ]
+                    .iter()
+                    .rev()
+                    {
+                        c::choice(ui, &mut mode, v, name);
+                    }
+                });
+            });
+            self.settings.theme_editor.mcp_mode = mode;
+            c::caption(ui, mode.summary(l));
+            c::rule(ui);
+            let json = self.mcp_config_json(&mcp_cmd, mode);
+            c::line(ui, 32., |ui| {
+                ui.label(l.t("Конфиг JSON для ИИ-клиента", "JSON config for AI client"));
+                c::trailing(ui, |ui| {
                     if c::primary(ui, l.t("Копировать JSON", "Copy JSON"), icon::COPY)
                         .on_hover_text(l.t("Копировать MCP-конфиг JSON", "Copy MCP config JSON"))
                         .clicked()
@@ -944,26 +1017,24 @@ impl App {
                     }
                 });
             });
-            ui.add_space(4.);
             egui::Frame::new()
                 .fill(p.field)
                 .stroke(Stroke::new(1_f32, p.line))
                 .corner_radius(ThemeRuntime::get(ui.ctx()).radius)
-                .inner_margin(egui::Margin::symmetric(10, 7))
+                .inner_margin(egui::Margin::symmetric(10, 6))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.add(
-                        egui::Label::new(RichText::new(&json).monospace().size(12.))
+                        egui::Label::new(RichText::new(&json).monospace().size(11.5))
                             .wrap()
                             .selectable(true),
                     );
                 });
-            ui.add_space(4.);
             c::caption(
                 ui,
                 l.t(
-                    "После изменения ui.json или themes/<id>.json агентом окно автоматически применит новую тему (при видимом окне; в трее опросы отключены).",
-                    "When an agent updates ui.json or themes/<id>.json, the window applies it live while visible (zero polling when hidden in the tray).",
+                    "После изменения ui.json или themes/<id>.json окно применит тему автоматически (в трее опросы отключены).",
+                    "After ui.json or themes/<id>.json changes, the window applies the theme live (zero polling in tray).",
                 ),
             );
         });

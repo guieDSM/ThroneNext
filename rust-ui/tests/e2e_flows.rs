@@ -1482,3 +1482,282 @@ fn e2e_07_live_engine_connect_traffic_stats_and_disconnect() {
     }
     dir.close().expect("core released database");
 }
+
+struct McpJsonRpcClient {
+    child: std::process::Child,
+    stdin: Option<std::process::ChildStdin>,
+    stdout: std::io::BufReader<std::process::ChildStdout>,
+    next_id: u64,
+}
+
+impl McpJsonRpcClient {
+    fn spawn(mcp_exe: &std::path::Path, args: &[std::ffi::OsString]) -> Self {
+        let mut child = std::process::Command::new(mcp_exe)
+            .args(args)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("spawn throne-mcp");
+        let stdin = Some(child.stdin.take().expect("mcp stdin"));
+        let stdout = std::io::BufReader::new(child.stdout.take().expect("mcp stdout"));
+        Self {
+            child,
+            stdin,
+            stdout,
+            next_id: 1,
+        }
+    }
+
+    fn send_notification(&mut self, method: &str, params: serde_json::Value) {
+        let msg = serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": method,
+            "params": params,
+        });
+        let stdin = self.stdin.as_mut().expect("mcp stdin open");
+        serde_json::to_writer(&mut *stdin, &msg).expect("write notification");
+        stdin.write_all(b"\n").expect("write newline");
+        stdin.flush().expect("flush notification");
+    }
+
+    fn request(&mut self, method: &str, params: serde_json::Value) -> serde_json::Value {
+        use std::io::BufRead;
+        let id = self.next_id;
+        self.next_id += 1;
+        let msg = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": method,
+            "params": params,
+        });
+        let stdin = self.stdin.as_mut().expect("mcp stdin open");
+        serde_json::to_writer(&mut *stdin, &msg).expect("write request");
+        stdin.write_all(b"\n").expect("write newline");
+        stdin.flush().expect("flush request");
+
+        let mut line = String::new();
+        let n = self.stdout.read_line(&mut line).expect("read mcp response");
+        assert!(n > 0, "unexpected EOF from throne-mcp");
+        let resp: serde_json::Value =
+            serde_json::from_str(&line).expect("parse mcp JSON-RPC response");
+        assert_eq!(resp["jsonrpc"], "2.0");
+        assert_eq!(resp["id"], id);
+        resp
+    }
+
+    fn call_tool(&mut self, name: &str, arguments: serde_json::Value) -> (bool, serde_json::Value) {
+        let resp = self.request(
+            "tools/call",
+            serde_json::json!({
+                "name": name,
+                "arguments": arguments,
+            }),
+        );
+        assert!(
+            resp.get("error").is_none(),
+            "unexpected JSON-RPC error for tool {name}: {resp}"
+        );
+        let result = &resp["result"];
+        (
+            result["isError"].as_bool().unwrap_or(false),
+            result["structuredContent"].clone(),
+        )
+    }
+
+    fn close(mut self) {
+        self.stdin.take();
+        let status = self.child.wait().expect("wait throne-mcp");
+        assert!(status.success(), "throne-mcp exited with {status}");
+    }
+}
+
+impl Drop for McpJsonRpcClient {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[test]
+#[ignore = "set THRONE_TEST_MCP and THRONE_TEST_CORE to absolute paths"]
+fn e2e_08_mcp_theme_live_reload_and_diagnostics() {
+    use eframe::egui::Color32;
+    use throne_ui::{
+        design::{
+            themes::{self, BaseMode, ThemeWatcher},
+            tokens::Appearance,
+        },
+        preferences::Preferences,
+    };
+
+    let Some(mcp_os) = std::env::var_os("THRONE_TEST_MCP") else {
+        eprintln!("skipping MCP E2E: THRONE_TEST_MCP is not set");
+        return;
+    };
+    let mcp_exe = PathBuf::from(mcp_os);
+    let core_exe =
+        PathBuf::from(std::env::var_os("THRONE_TEST_CORE").expect("set THRONE_TEST_CORE"));
+    assert!(
+        mcp_exe.is_absolute() && mcp_exe.is_file(),
+        "THRONE_TEST_MCP must point to an existing absolute file: {}",
+        mcp_exe.display()
+    );
+    assert!(
+        core_exe.is_absolute() && core_exe.is_file(),
+        "THRONE_TEST_CORE must point to an existing absolute file: {}",
+        core_exe.display()
+    );
+
+    let ui_dir = tempfile::Builder::new()
+        .prefix("ui-mcp-e2e-ui-")
+        .tempdir_in(std::env::temp_dir())
+        .expect("create ui temp dir");
+    let data_dir = tempfile::Builder::new()
+        .prefix("ui-mcp-e2e-core-")
+        .tempdir_in(std::env::temp_dir())
+        .expect("create core temp dir");
+
+    // Seed baseline UI preferences and ThemeWatcher before MCP modifies files.
+    let prefs_path = ui_dir.path().join("ui.json");
+    let themes_dir = ui_dir.path().join("themes");
+    let initial = Preferences {
+        theme: Appearance::Light,
+        theme_preset: "apple-light".into(),
+        ..Default::default()
+    };
+    initial.save(&prefs_path).expect("save baseline ui.json");
+    std::fs::create_dir_all(&themes_dir).expect("create themes dir");
+    let mut watcher = ThemeWatcher::default();
+    watcher.seed(Some(&prefs_path), Some(&themes_dir));
+
+    let mut args = vec![
+        "--mode".into(),
+        "themes".into(),
+        "--ui-dir".into(),
+        ui_dir.path().as_os_str().to_owned(),
+        "--core".into(),
+        core_exe.as_os_str().to_owned(),
+        "--data-dir".into(),
+        data_dir.path().as_os_str().to_owned(),
+    ];
+    if let Some(engines) = std::env::var_os("THRONE_TEST_ENGINES") {
+        args.push("--engine-dir".into());
+        args.push(engines);
+    }
+
+    let mut mcp = McpJsonRpcClient::spawn(&mcp_exe, &args);
+    let init = mcp.request(
+        "initialize",
+        serde_json::json!({
+            "protocolVersion": "2025-03-26",
+            "capabilities": {},
+            "clientInfo": { "name": "rust-ui-e2e", "version": "1.0.0" },
+        }),
+    );
+    assert!(init.get("error").is_none(), "initialize error: {init}");
+    assert_eq!(init["result"]["serverInfo"]["name"], "throne-mcp");
+    mcp.send_notification("notifications/initialized", serde_json::json!({}));
+
+    // Create and apply a custom OLED monochrome theme via MCP.
+    let (is_err, saved) = mcp.call_tool(
+        "theme_save",
+        serde_json::json!({
+            "id": "mcp-obsidian-custom",
+            "name": "MCP Obsidian Custom",
+            "mode": "dark",
+            "palette": {
+                "canvas": "#000000",
+                "primary": "#f2f2f3",
+                "on_primary": "#09090b"
+            },
+            "apply": true,
+        }),
+    );
+    assert!(!is_err, "theme_save failed: {saved}");
+    assert_eq!(saved["ok"], true);
+    assert_eq!(saved["theme_preset"], "custom:mcp-obsidian-custom");
+
+    // Verify ThemeWatcher detects both ui.json and themes/ changes on the next poll tick.
+    thread::sleep(Duration::from_millis(1100));
+    let ctx = eframe::egui::Context::default();
+    let update = watcher.poll(&ctx, Some(&prefs_path), Some(&themes_dir));
+    assert!(
+        update.prefs_changed,
+        "ThemeWatcher did not detect ui.json update"
+    );
+    assert!(
+        update.themes_changed,
+        "ThemeWatcher did not detect themes/ update"
+    );
+
+    // Verify Preferences::load, load_custom_themes, and resolve_theme_pair all agree.
+    let loaded_prefs =
+        Preferences::load(Some(&prefs_path)).expect("UI failed to load MCP-written ui.json");
+    assert_eq!(loaded_prefs.theme_preset, "custom:mcp-obsidian-custom");
+    assert_eq!(loaded_prefs.theme, Appearance::Dark);
+
+    let custom_themes = themes::load_custom_themes(Some(&themes_dir));
+    let custom = custom_themes
+        .iter()
+        .find(|t| t.id == "mcp-obsidian-custom")
+        .expect("UI failed to load MCP-written custom theme");
+    assert_eq!(custom.base, BaseMode::Dark);
+    assert_eq!(custom.palette().canvas, Color32::from_rgb(0x00, 0x00, 0x00));
+    assert_eq!(
+        custom.palette().primary,
+        Color32::from_rgb(0xf2, 0xf2, 0xf3)
+    );
+    assert_eq!(
+        custom.palette().on_primary,
+        Color32::from_rgb(0x09, 0x09, 0x0b)
+    );
+
+    let (_light, dark, forced_dark) = themes::resolve_theme_pair(&loaded_prefs, &custom_themes);
+    assert_eq!(forced_dark, Some(true));
+    assert_eq!(dark.canvas, Color32::from_rgb(0x00, 0x00, 0x00));
+    assert_eq!(dark.primary, Color32::from_rgb(0xf2, 0xf2, 0xf3));
+
+    // Verify live diagnostics_snapshot through throne-mcp -> throne-core without secret leaks.
+    let (diag_err, diag) = mcp.call_tool("diagnostics_snapshot", serde_json::json!({}));
+    assert!(!diag_err, "diagnostics_snapshot failed: {diag}");
+    assert_eq!(diag["access_mode"], "themes");
+    assert_eq!(diag["core"]["connected"], true);
+    assert_eq!(
+        diag["ui"]["active_theme_preset"],
+        "custom:mcp-obsidian-custom"
+    );
+    assert!(
+        diag["core"]["counts"]["groups"].as_u64().unwrap_or(0) >= 1,
+        "expected live core groups in diagnostics: {diag}"
+    );
+    let diag_text = serde_json::to_string(&diag).expect("serialize diagnostics");
+    let storage_key_path = data_dir.path().join("storage.key");
+    if storage_key_path.is_file()
+        && let Ok(raw_key) = std::fs::read(&storage_key_path)
+    {
+        let key_hex = raw_key
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
+        assert!(
+            !key_hex.is_empty() && !diag_text.contains(&key_hex),
+            "storage key leaked in diagnostics_snapshot"
+        );
+    }
+
+    // Confirm --mode themes refuses core mutations cleanly.
+    let (deny_err, deny_payload) = mcp.call_tool(
+        "connection_control",
+        serde_json::json!({ "action": "disconnect" }),
+    );
+    assert!(
+        deny_err,
+        "expected --mode themes to deny connection_control"
+    );
+    assert_eq!(deny_payload["error"], "permission_denied");
+
+    mcp.close();
+    ui_dir.close().expect("cleanup ui temp dir");
+    data_dir.close().expect("core released database");
+}

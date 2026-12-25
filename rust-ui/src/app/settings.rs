@@ -324,8 +324,8 @@ impl App {
                 ui,
                 icon::PAINT_BRUSH,
                 l.t(
-                    "Все 12 тем, акценты и редактор",
-                    "All 12 themes, accents & editor",
+                    "Все 14 тем, акценты и редактор",
+                    "All 14 themes, accents & editor",
                 ),
                 "",
             )

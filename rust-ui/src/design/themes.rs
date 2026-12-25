@@ -251,6 +251,57 @@ pub struct CustomThemeFile {
     pub font_scale: Option<u16>,
 }
 
+/// Alternate schema emitted by `throne-mcp` (`ThemeDefinition`):
+/// uses `mode` ("light"|"dark"), optional `base` preset ID, and `palette`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct McpThemeFile {
+    schema_version: u32,
+    id: String,
+    name: String,
+    #[serde(default)]
+    name_ru: Option<String>,
+    #[serde(default)]
+    author: Option<String>,
+    mode: BaseMode,
+    #[serde(default)]
+    base: Option<String>,
+    #[serde(default)]
+    description: Option<String>,
+    #[serde(default)]
+    palette: ThemeColors,
+    #[serde(default)]
+    density: Option<Density>,
+    #[serde(default)]
+    corner_style: Option<CornerStyle>,
+    #[serde(default)]
+    font_scale: Option<u16>,
+}
+
+impl McpThemeFile {
+    fn into_custom(self) -> Checked<CustomThemeFile> {
+        let base_palette = match self.base.as_deref() {
+            None => self.mode.base_palette(),
+            Some(id) => builtin_theme(id).map(|t| t.palette).ok_or(Issue::Json)?,
+        };
+        self.palette.validate()?;
+        let merged = self.palette.apply_to(base_palette);
+        Ok(CustomThemeFile {
+            schema_version: self.schema_version,
+            id: self.id,
+            name: self.name,
+            name_ru: self.name_ru,
+            author: self.author,
+            base: self.mode,
+            description: self.description,
+            colors: ThemeColors::from_palette(merged),
+            density: self.density,
+            corner_style: self.corner_style,
+            font_scale: self.font_scale,
+        })
+    }
+}
+
 impl CustomThemeFile {
     pub fn display_name(&self, lang: Lang) -> &str {
         match lang {
@@ -284,18 +335,18 @@ impl CustomThemeFile {
                         || crate::validation::is_zero_width(c)
                 })
         };
-        if !check_text(&self.name, 64) {
+        if !check_text(&self.name, 80) {
             return Err(Issue::Name);
         }
         if let Some(ru) = &self.name_ru
             && !ru.is_empty()
-            && !check_text(ru, 64)
+            && !check_text(ru, 80)
         {
             return Err(Issue::Name);
         }
         if let Some(author) = &self.author
             && !author.is_empty()
-            && !check_text(author, 64)
+            && !check_text(author, 80)
         {
             return Err(Issue::Name);
         }
@@ -338,10 +389,15 @@ impl CustomThemeFile {
 
     pub fn parse_json(bytes: &[u8]) -> Checked<Self> {
         let value = dto::strict_json(bytes, MAX_THEME_BYTES as usize).map_err(|_| Issue::Json)?;
-        if !value.is_object() {
+        let Some(obj) = value.as_object() else {
             return Err(Issue::Json);
-        }
-        let theme: Self = serde_json::from_value(value).map_err(|_| Issue::Json)?;
+        };
+        let theme = if obj.contains_key("palette") || obj.contains_key("mode") {
+            let mcp: McpThemeFile = serde_json::from_value(value).map_err(|_| Issue::Json)?;
+            mcp.into_custom()?
+        } else {
+            serde_json::from_value(value).map_err(|_| Issue::Json)?
+        };
         theme.validate()?;
         Ok(theme)
     }
@@ -374,7 +430,7 @@ impl BuiltinTheme {
     }
 }
 
-pub const BUILTIN_THEMES: [BuiltinTheme; 12] = [
+pub const BUILTIN_THEMES: [BuiltinTheme; 14] = [
     BuiltinTheme {
         id: "apple-light",
         name_ru: "Светлая Apple",
@@ -721,6 +777,72 @@ pub const BUILTIN_THEMES: [BuiltinTheme; 12] = [
             shadow: Color32::from_black_alpha(140),
         },
     },
+    BuiltinTheme {
+        id: "obsidian-mono",
+        name_ru: "Обсидиан",
+        name_en: "Obsidian",
+        base: BaseMode::Dark,
+        high_contrast: false,
+        palette: Palette {
+            canvas: rgb(0x000000),
+            rail: rgb(0x080808),
+            panel: rgb(0x111113),
+            field: rgb(0x18181b),
+            line: rgb(0x242428),
+            outline: rgb(0x36363c),
+            text: rgb(0xf4f4f5),
+            subtle: rgb(0x9898a0),
+            tint: rgb(0xd4d4d8),
+            primary: rgb(0xf2f2f3),
+            on_primary: rgb(0x09090b),
+            hovered: rgb(0x1c1c20),
+            pressed: rgb(0x26262b),
+            selected: rgb(0x232328),
+            positive: rgb(0x6ee7b7),
+            positive_bg: rgb(0x10281f),
+            warning: rgb(0xf3c97c),
+            error: rgb(0xf59b9e),
+            danger: rgb(0xb92c38),
+            up: rgb(0xd4d4d8),
+            down: rgb(0xa1a1aa),
+            track: rgb(0x52525b),
+            knob: rgb(0xf4f4f5),
+            shadow: Color32::from_black_alpha(112),
+        },
+    },
+    BuiltinTheme {
+        id: "alabaster-mono",
+        name_ru: "Алебастр",
+        name_en: "Alabaster",
+        base: BaseMode::Light,
+        high_contrast: false,
+        palette: Palette {
+            canvas: rgb(0xffffff),
+            rail: rgb(0xf4f4f5),
+            panel: rgb(0xf7f7f8),
+            field: rgb(0xffffff),
+            line: rgb(0xe4e4e7),
+            outline: rgb(0xc8c8cf),
+            text: rgb(0x141416),
+            subtle: rgb(0x5c5c66),
+            tint: rgb(0x27272a),
+            primary: rgb(0x18181b),
+            on_primary: rgb(0xfafafa),
+            hovered: rgb(0xececef),
+            pressed: rgb(0xe0e0e5),
+            selected: rgb(0xe8e8ec),
+            positive: rgb(0x116e43),
+            positive_bg: rgb(0xe2f3ea),
+            warning: rgb(0x8f5106),
+            error: rgb(0xad252d),
+            danger: rgb(0xb4232c),
+            up: rgb(0x3f3f46),
+            down: rgb(0x18181b),
+            track: rgb(0x71717a),
+            knob: rgb(0xffffff),
+            shadow: Color32::from_black_alpha(28),
+        },
+    },
 ];
 
 pub const ACCENT_SWATCHES: [(&str, &str, &str); 9] = [
@@ -851,9 +973,8 @@ pub fn min_text_contrast(p: &Palette) -> f64 {
             min_ratio = min_ratio.min(contrast(fg, bg));
         }
     }
-    for bg in [p.primary, p.danger] {
-        min_ratio = min_ratio.min(contrast(p.on_primary, bg));
-    }
+    min_ratio = min_ratio.min(contrast(p.on_primary, p.primary));
+    min_ratio = min_ratio.min(contrast(best_on_color(p.danger), p.danger));
     min_ratio = min_ratio.min(contrast(p.tint, p.selected));
     min_ratio.min(contrast(p.positive, p.positive_bg))
 }
@@ -1255,8 +1376,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn all_twelve_builtin_themes_pass_wcag_aa_and_hc_pass_aaa() {
-        assert_eq!(BUILTIN_THEMES.len(), 12);
+    fn all_fourteen_builtin_themes_pass_wcag_aa_and_hc_pass_aaa() {
+        assert_eq!(BUILTIN_THEMES.len(), 14);
         let mut ids = std::collections::BTreeSet::new();
         let mut failures = Vec::new();
         for theme in &BUILTIN_THEMES {
@@ -1288,14 +1409,20 @@ mod tests {
                     }
                 }
             }
-            for (bg_name, bg) in [("primary", p.primary), ("danger", p.danger)] {
-                let ratio = contrast(p.on_primary, bg);
-                if ratio < threshold {
-                    failures.push(format!(
-                        "{}: on_primary over {bg_name} = {ratio:.2} < {threshold}",
-                        theme.id
-                    ));
-                }
+            let primary_ratio = contrast(p.on_primary, p.primary);
+            if primary_ratio < threshold {
+                failures.push(format!(
+                    "{}: on_primary over primary = {primary_ratio:.2} < {threshold}",
+                    theme.id
+                ));
+            }
+            let danger_fg = best_on_color(p.danger);
+            let danger_ratio = contrast(danger_fg, p.danger);
+            if danger_ratio < threshold {
+                failures.push(format!(
+                    "{}: best_on_color(danger) over danger = {danger_ratio:.2} < {threshold}",
+                    theme.id
+                ));
             }
             let sel = contrast(p.tint, p.selected);
             if sel < threshold {
@@ -1418,5 +1545,51 @@ mod tests {
         watcher.last_check = Instant::now() - Duration::from_secs(2);
         let u = watcher.poll(&ctx, Some(&prefs), Some(&themes));
         assert!(u.prefs_changed && u.themes_changed);
+    }
+
+    #[test]
+    fn parses_mcp_theme_definition_schema_strictly() {
+        let valid = br##"{
+            "schema_version": 1,
+            "id": "mcp-obsidian-custom",
+            "name": "MCP Obsidian Custom",
+            "description": "Created by MCP",
+            "author": "agent",
+            "mode": "dark",
+            "base": "obsidian-mono",
+            "palette": {
+                "canvas": "#000000",
+                "primary": "#f2f2f3",
+                "on_primary": "#09090b"
+            }
+        }"##;
+        let parsed = CustomThemeFile::parse_json(valid).unwrap();
+        assert_eq!(parsed.id, "mcp-obsidian-custom");
+        assert_eq!(parsed.base, BaseMode::Dark);
+        let p = parsed.palette();
+        assert_eq!(p.canvas, rgb(0x000000));
+        assert_eq!(p.primary, rgb(0xf2f2f3));
+        assert_eq!(p.on_primary, rgb(0x09090b));
+        assert_eq!(p.panel, rgb(0x111113));
+
+        let unknown = br##"{
+            "schema_version": 1,
+            "id": "bad",
+            "name": "Bad",
+            "mode": "dark",
+            "palette": {},
+            "extra": true
+        }"##;
+        assert!(CustomThemeFile::parse_json(unknown).is_err());
+
+        let bad_base = br##"{
+            "schema_version": 1,
+            "id": "bad-base",
+            "name": "Bad Base",
+            "mode": "dark",
+            "base": "nonexistent-preset",
+            "palette": {}
+        }"##;
+        assert!(CustomThemeFile::parse_json(bad_base).is_err());
     }
 }

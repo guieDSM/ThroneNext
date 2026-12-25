@@ -30,6 +30,7 @@ const SCENES: &[&str] = &[
     "general",
     "appearance",
     "midnight-oled",
+    "obsidian-mono",
     "nord-frost",
     "warm-paper",
     "mcp",
@@ -205,7 +206,7 @@ impl Preview {
                         app.otp_list();
                     }
                 }
-                "midnight-oled" | "nord-frost" | "warm-paper" => {
+                "midnight-oled" | "obsidian-mono" | "nord-frost" | "warm-paper" => {
                     app.prefs.theme_preset = scene.into();
                     themes::sync_appearance_base(&mut app.prefs, &app.custom_themes);
                     app.apply_theme_now(ctx);

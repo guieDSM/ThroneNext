@@ -227,7 +227,7 @@ pub fn button(ui: &mut Ui, label: &str, symbol: &str, kind: Kind) -> Response {
     let hover = r.hovered();
     let (bg, fg) = match kind {
         Kind::Primary => (p.primary, p.on_primary),
-        Kind::Danger => (p.danger, p.on_primary),
+        Kind::Danger => (p.danger, super::themes::best_on_color(p.danger)),
         Kind::Default => (
             if pressed {
                 p.pressed
@@ -397,6 +397,12 @@ pub fn toggle(ui: &mut Ui, label: &str, on: &mut bool) -> Response {
     let center = pos2(rail.left() + 11. + 16. * t, rail.center().y);
     ui.painter()
         .circle_filled(center + vec2(0., 1.), 9., p.shadow);
+    let knob_on = if super::themes::contrast(p.knob, p.primary) < 2.0 {
+        p.on_primary
+    } else {
+        p.knob
+    };
+    let knob = p.knob.lerp_to_gamma(knob_on, t);
     ui.painter().circle_filled(
         center,
         if r.is_pointer_button_down_on() {
@@ -404,7 +410,7 @@ pub fn toggle(ui: &mut Ui, label: &str, on: &mut bool) -> Response {
         } else {
             9.
         },
-        p.knob,
+        knob,
     );
     if r.hovered() {
         ui.painter().rect_stroke(
