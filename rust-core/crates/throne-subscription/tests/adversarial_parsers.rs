@@ -285,7 +285,7 @@ fn ssrf_and_special_host_bypass_matrix() {
 
 #[test]
 fn hostile_clash_yaml_bombs_and_dangerous_fields() {
-    // 1. Anchor/alias billion-laughs YAML bomb.
+    // 1. Anchor/alias billion-laughs YAML bomb (sequence and mapping variants).
     let billion_laughs = "\
 proxies:
   - &a [\"lol\", \"lol\", \"lol\", \"lol\", \"lol\", \"lol\", \"lol\", \"lol\"]
@@ -294,6 +294,20 @@ proxies:
   - &d [*c, *c, *c, *c, *c, *c, *c, *c]
 ";
     assert!(parse(billion_laughs).is_err());
+
+    let mapping_alias_bomb = "\
+defs:
+  a: &a { k1: x, k2: y }
+  b: &b { m1: *a, m2: *a }
+  c: &c { m1: *b, m2: *b }
+proxies:
+  - <<: *c
+    name: p1
+    type: socks5
+    server: 93.184.216.34
+    port: 1080
+";
+    assert!(parse(mapping_alias_bomb).is_err());
 
     // 2. YAML merge key `<<` and custom tags.
     let merge_key = "\
@@ -539,4 +553,36 @@ fn hostile_wireguard_ini_rejects_shell_hooks_and_private_remote_endpoints() {
         ));
     }
     assert_eq!(parse(&many_peers), Err(Error::LimitExceeded));
+}
+
+#[test]
+fn hostile_subscription_quota_overflow_negative_and_duplicates() {
+    for bad in [
+        "upload=-1; download=0; total=100; expire=1000",
+        "upload=0; download=-5; total=100; expire=1000",
+        "upload=0; download=0; total=-10; expire=1000",
+        "upload=0; download=0; total=100; expire=-1",
+        // u64::MAX + 1 overflow
+        "upload=18446744073709551616",
+        "download=999999999999999999999999999999",
+        "total=18446744073709551616",
+        // duplicate keys
+        "upload=1; upload=2",
+        "expire=100; expire=200",
+    ] {
+        assert_eq!(
+            subscription_quota(bad),
+            Err(Error::InvalidSubscription),
+            "quota must reject: {bad}"
+        );
+    }
+    // expire > i64::MAX must fail with LimitExceeded.
+    assert_eq!(
+        subscription_quota("expire=9223372036854775808"),
+        Err(Error::LimitExceeded)
+    );
+    assert_eq!(
+        subscription_quota("expire=18446744073709551615"),
+        Err(Error::LimitExceeded)
+    );
 }

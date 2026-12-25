@@ -45,10 +45,6 @@ impl Drop for Process {
 
 type Bytes = Zeroizing<Vec<u8>>;
 
-fn check_absolute(path: &Path) -> Result<()> {
-    host_path(path).map(|_| ())
-}
-
 fn deadline(timeout: Duration) -> Result<Instant> {
     Instant::now()
         .checked_add(timeout)
@@ -80,15 +76,15 @@ impl Client {
         timeout: Duration,
     ) -> Result<Self> {
         let until = deadline(timeout)?;
-        check_absolute(executable)?;
+        let native_exe = host_path(executable)?;
         #[cfg(windows)]
-        if !executable
+        if !native_exe
             .extension()
             .is_some_and(|s| s.eq_ignore_ascii_case("exe"))
         {
             return Err(Error::InvalidInput);
         }
-        let meta = host_path(executable)?
+        let meta = native_exe
             .symlink_metadata()
             .map_err(|_| Error::Unavailable)?;
         #[cfg(windows)]
@@ -101,12 +97,12 @@ impl Client {
         if !meta.is_file() || is_reparse {
             return Err(Error::PermissionDenied);
         }
-        let mut command = std::process::Command::new(executable);
+        let mut command = std::process::Command::new(&native_exe);
         command.arg("serve");
         for (option, dir) in [("--data-dir", data_dir), ("--engine-dir", engine_dir)] {
             if let Some(dir) = dir {
-                check_absolute(dir)?;
-                command.arg(option).arg(dir);
+                let native_dir = host_path(dir)?;
+                command.arg(option).arg(native_dir);
             }
         }
         #[cfg(windows)]
@@ -292,5 +288,76 @@ impl Client {
             }
         }
         self.process.wait(end)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Event;
+
+    fn mock_client() -> (Client, Receiver<Bytes>, SyncSender<Result<Option<Frame>>>) {
+        #[cfg(windows)]
+        let mut cmd = {
+            let mut c = std::process::Command::new("cmd");
+            c.args(["/C", "exit", "0"]);
+            c
+        };
+        #[cfg(not(windows))]
+        let mut cmd = std::process::Command::new("true");
+        let child = cmd
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let (outgoing, out_rx) = mpsc::sync_channel::<Bytes>(MAX_OUTSTANDING as usize);
+        let (in_tx, incoming) = mpsc::sync_channel::<Result<Option<Frame>>>(4);
+        let client = Client {
+            outgoing: Some(outgoing),
+            incoming,
+            process: Process(child),
+            capabilities: Capabilities::default(),
+            sent: 1,
+            answered: 1,
+            sequence: 0,
+            failed: false,
+        };
+        (client, out_rx, in_tx)
+    }
+
+    #[test]
+    fn enforces_max_outstanding_and_rejects_non_monotonic_event_sequence() {
+        let (mut client, _out_rx, in_tx) = mock_client();
+        for expected_id in 2..=(1 + MAX_OUTSTANDING) {
+            assert_eq!(client.send(Command::Status {}), Ok(expected_id));
+        }
+        assert_eq!(client.pending(), MAX_OUTSTANDING);
+        // 5th outstanding request must fail with Busy.
+        assert_eq!(client.send(Command::Status {}), Err(Error::Busy));
+
+        // Monotonic events succeed; duplicate/decreasing sequence terminates the session.
+        in_tx
+            .send(Ok(Some(Frame::Event {
+                sequence: 5,
+                event: Event::Catalog,
+            })))
+            .unwrap();
+        assert!(matches!(
+            client.receive(Duration::from_secs(1)),
+            Ok(Some(Frame::Event { sequence: 5, .. }))
+        ));
+        in_tx
+            .send(Ok(Some(Frame::Event {
+                sequence: 5,
+                event: Event::Catalog,
+            })))
+            .unwrap();
+        assert_eq!(
+            client.receive(Duration::from_secs(1)).err(),
+            Some(Error::InvalidFrame)
+        );
+        // Session is marked failed after invalid sequence.
+        assert_eq!(client.send(Command::Status {}), Err(Error::Unavailable));
     }
 }

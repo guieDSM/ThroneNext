@@ -14,9 +14,18 @@ use windows_sys::{
 
 const MAX_DNS_REG_BYTES: usize = 64 * 1024;
 
-fn is_loopback_luid(luid_value: u64) -> bool {
-    // NET_LUID_LH layout: bits 48..63 hold IfType (24 == IF_TYPE_SOFTWARE_LOOPBACK).
-    ((luid_value >> 48) as u32) == IF_TYPE_SOFTWARE_LOOPBACK
+/// Returns true for interface types that must never be targeted for system DNS
+/// overrides: software loopback (`IF_TYPE_SOFTWARE_LOOPBACK`, 24) and OS tunnel
+/// adapters such as Teredo/6to4/IP-HTTPS (`IF_TYPE_TUNNEL`, 131).
+///
+/// Note: third-party VPN adapters typically register as `IF_TYPE_PROP_VIRTUAL`
+/// (53). If another VPN holds the lowest-metric default route, Windows routes
+/// queries through it and users should disconnect conflicting VPNs before
+/// enabling system DNS.
+fn is_excluded_luid(luid_value: u64) -> bool {
+    // NET_LUID_LH layout: bits 48..63 hold IfType.
+    let if_type = (luid_value >> 48) as u32;
+    matches!(if_type, IF_TYPE_SOFTWARE_LOOPBACK | IF_TYPE_TUNNEL)
 }
 
 fn best_interface_index(ipv6: bool) -> Option<u32> {
@@ -55,8 +64,8 @@ fn best_interface_index(ipv6: bool) -> Option<u32> {
     // SAFETY: `luid` is stack-allocated and read only on ERROR_SUCCESS.
     let ok = unsafe { ConvertInterfaceIndexToLuid(index, &mut luid) == ERROR_SUCCESS };
     // SAFETY: `Value` is a plain u64 representation of the union.
-    let loopback = ok && is_loopback_luid(unsafe { luid.Value });
-    (!loopback).then_some(index)
+    let excluded = ok && is_excluded_luid(unsafe { luid.Value });
+    (!excluded).then_some(index)
 }
 
 pub fn default_interface() -> Option<u32> {
@@ -82,7 +91,7 @@ fn interface_guid(index: u32) -> Result<[u8; 16]> {
     // SAFETY: Both output structs have the native types and are read only on success.
     unsafe {
         if ConvertInterfaceIndexToLuid(index, &mut luid) != ERROR_SUCCESS
-            || is_loopback_luid(luid.Value)
+            || is_excluded_luid(luid.Value)
             || ConvertInterfaceLuidToGuid(&luid, &mut guid) != ERROR_SUCCESS
         {
             return Err(FAIL);
@@ -110,6 +119,10 @@ fn plan_targets(v4: Option<[u8; 16]>, v6: Option<[u8; 16]>) -> Result<Vec<([u8; 
 
 type SetDns = unsafe extern "system" fn(GUID, *const DNS_INTERFACE_SETTINGS) -> u32;
 fn setter() -> Option<SetDns> {
+    // Compile-time ABI layout guard for Win64 indirect GUID passing (XCORE-14).
+    const {
+        assert!(size_of::<GUID>() == 16 && align_of::<GUID>() == 4);
+    }
     // SAFETY: iphlpapi is a static import via GetBestInterfaceEx. Resolve the
     // newer export at runtime with the SDK's exact signature for older Windows.
     unsafe {
@@ -145,6 +158,12 @@ fn parse_nameservers(data: &str, ipv6: bool) -> Result<Vec<IpAddr>> {
     data.split([',', ';', ' ', '\t'])
         .filter(|v| !v.is_empty())
         .map(|s| {
+            // Zone-scoped link-local IPv6 DNS (e.g. `fe80::1%12`) cannot be
+            // round-tripped safely through `SetInterfaceDnsSettings` and is
+            // explicitly fail-closed as `Error::Unsupported`.
+            if ipv6 && s.contains('%') {
+                return Err(Error::Unsupported);
+            }
             let ip = s.parse::<IpAddr>().map_err(|_| Error::Unsupported)?;
             if ip.is_ipv6() != ipv6 {
                 return Err(Error::Unsupported);
@@ -154,6 +173,23 @@ fn parse_nameservers(data: &str, ipv6: bool) -> Result<Vec<IpAddr>> {
         .collect()
 }
 
+fn parse_registry_nameservers(units: &[u16], multi_sz: bool, ipv6: bool) -> Result<Vec<IpAddr>> {
+    if !multi_sz {
+        let len = units.iter().position(|c| *c == 0).unwrap_or(units.len());
+        let data = String::from_utf16(&units[..len]).map_err(|_| FAIL)?;
+        return parse_nameservers(&data, ipv6);
+    }
+    let mut out = Vec::new();
+    for segment in units.split(|c| *c == 0) {
+        if segment.is_empty() {
+            break;
+        }
+        let data = String::from_utf16(segment).map_err(|_| FAIL)?;
+        out.extend(parse_nameservers(&data, ipv6)?);
+    }
+    Ok(out)
+}
+
 fn nameservers(guid: [u8; 16], ipv6: bool) -> Result<Vec<IpAddr>> {
     // Capture only the configured static list. Restoring DHCP's current lease
     // as static addresses would break roaming to another network.
@@ -161,14 +197,15 @@ fn nameservers(guid: [u8; 16], ipv6: bool) -> Result<Vec<IpAddr>> {
     let mut buffer = vec![0u16; 4096];
     for _ in 0..3 {
         let mut bytes = (buffer.len() * size_of::<u16>()) as u32;
-        // SAFETY: Read REG_SZ into the bounded UTF-16 buffer with byte count.
+        let mut reg_type = 0u32;
+        // SAFETY: Read REG_SZ or REG_MULTI_SZ into the bounded UTF-16 buffer.
         let status = unsafe {
             RegGetValueW(
                 HKEY_LOCAL_MACHINE,
                 path.as_ptr(),
                 windows_sys::core::w!("NameServer"),
-                RRF_RT_REG_SZ,
-                null_mut(),
+                RRF_RT_REG_SZ | RRF_RT_REG_MULTI_SZ,
+                &mut reg_type,
                 buffer.as_mut_ptr().cast(),
                 &mut bytes,
             )
@@ -188,12 +225,12 @@ fn nameservers(guid: [u8; 16], ipv6: bool) -> Result<Vec<IpAddr>> {
             return Err(FAIL);
         }
         let units = (bytes as usize / size_of::<u16>()).min(buffer.len());
-        let len = buffer[..units]
-            .iter()
-            .position(|c| *c == 0)
-            .unwrap_or(units);
-        let data = String::from_utf16(&buffer[..len]).map_err(|_| FAIL)?;
-        return parse_nameservers(&data, ipv6);
+        let multi_sz = match reg_type {
+            REG_SZ => false,
+            REG_MULTI_SZ => true,
+            _ => return Err(FAIL),
+        };
+        return parse_registry_nameservers(&buffer[..units], multi_sz, ipv6);
     }
     Err(FAIL)
 }
@@ -299,9 +336,36 @@ mod tests {
         assert_eq!(plan_targets(None, Some(wifi)).unwrap(), vec![(wifi, true)]);
         assert_eq!(plan_targets(None, None), Err(FAIL));
 
-        assert!(is_loopback_luid(u64::from(IF_TYPE_SOFTWARE_LOOPBACK) << 48));
-        assert!(!is_loopback_luid(6u64 << 48)); // IF_TYPE_ETHERNET_CSMACD
-        assert!(!is_loopback_luid(71u64 << 48)); // IF_TYPE_IEEE80211
+        assert!(is_excluded_luid(u64::from(IF_TYPE_SOFTWARE_LOOPBACK) << 48));
+        assert!(is_excluded_luid(u64::from(IF_TYPE_TUNNEL) << 48));
+        assert!(!is_excluded_luid(6u64 << 48)); // IF_TYPE_ETHERNET_CSMACD
+        assert!(!is_excluded_luid(71u64 << 48)); // IF_TYPE_IEEE80211
+    }
+
+    #[test]
+    fn parses_reg_sz_and_reg_multi_sz_nameservers() {
+        let sz: Vec<u16> = "1.1.1.1,8.8.8.8\0".encode_utf16().collect();
+        assert_eq!(
+            parse_registry_nameservers(&sz, false, false).unwrap(),
+            vec![
+                IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)),
+                IpAddr::V4(Ipv4Addr::new(8, 8, 8, 8)),
+            ]
+        );
+        let multi: Vec<u16> = "1.1.1.1\08.8.8.8\0\0".encode_utf16().collect();
+        assert_eq!(
+            parse_registry_nameservers(&multi, true, false).unwrap(),
+            vec![
+                IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)),
+                IpAddr::V4(Ipv4Addr::new(8, 8, 8, 8)),
+            ]
+        );
+        let empty_multi: Vec<u16> = "\0\0".encode_utf16().collect();
+        assert!(
+            parse_registry_nameservers(&empty_multi, true, false)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]

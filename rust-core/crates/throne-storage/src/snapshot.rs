@@ -123,6 +123,38 @@ fn verify_schema(source: &Connection) -> Result<()> {
     Ok(())
 }
 
+struct SnapshotCleanup<'a> {
+    path: &'a Path,
+    committed: bool,
+}
+
+impl<'a> SnapshotCleanup<'a> {
+    fn new(path: &'a Path) -> Self {
+        Self {
+            path,
+            committed: false,
+        }
+    }
+    fn commit(&mut self) {
+        self.committed = true;
+    }
+}
+
+impl Drop for SnapshotCleanup<'_> {
+    fn drop(&mut self) {
+        if self.committed {
+            return;
+        }
+        for suffix in ["", "-wal", "-shm", "-journal"] {
+            let mut candidate = self.path.as_os_str().to_os_string();
+            candidate.push(suffix);
+            if let Ok(native) = host_path(Path::new(&candidate)) {
+                let _ = std::fs::remove_file(native);
+            }
+        }
+    }
+}
+
 impl Store {
     pub fn backup(&self, path: &Path) -> Result<()> {
         standalone(path)?;
@@ -138,26 +170,36 @@ impl Store {
             std::io::ErrorKind::AlreadyExists => Error::Conflict,
             _ => Error::Io,
         })?;
-        let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
-            | OpenFlags::SQLITE_OPEN_NO_MUTEX
-            | OpenFlags::SQLITE_OPEN_NOFOLLOW;
-        let mut dest = open_sqlite(path, flags)?;
-        harden(&dest)?;
-        {
-            let copy = Backup::new(&self.db, &mut dest).db()?;
-            loop {
-                match copy.step(512).db()? {
-                    StepResult::Done => break,
-                    StepResult::More => continue,
-                    StepResult::Busy | StepResult::Locked => return Err(Error::Busy),
-                    _ => return Err(Error::Storage),
+        // Declared before `dest` and after `file` is created; we explicitly
+        // close `file` before error return by binding `cleanup` first via block.
+        let mut cleanup = SnapshotCleanup::new(path);
+        let write_result = (|| -> Result<()> {
+            let file = file;
+            let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
+                | OpenFlags::SQLITE_OPEN_NO_MUTEX
+                | OpenFlags::SQLITE_OPEN_NOFOLLOW;
+            let mut dest = open_sqlite(path, flags)?;
+            harden(&dest)?;
+            {
+                let copy = Backup::new(&self.db, &mut dest).db()?;
+                loop {
+                    match copy.step(512).db()? {
+                        StepResult::Done => break,
+                        StepResult::More => continue,
+                        StepResult::Busy | StepResult::Locked => return Err(Error::Busy),
+                        _ => return Err(Error::Storage),
+                    }
                 }
             }
+            dest.execute_batch("PRAGMA journal_mode=DELETE;").db()?;
+            dest.close().map_err(|_| Error::Storage)?;
+            file.sync_all().map_err(|_| Error::Io)?;
+            standalone(path)
+        })();
+        if write_result.is_ok() {
+            cleanup.commit();
         }
-        dest.execute_batch("PRAGMA journal_mode=DELETE;").db()?;
-        dest.close().map_err(|_| Error::Storage)?;
-        file.sync_all().map_err(|_| Error::Io)?;
-        standalone(path)
+        write_result
     }
 
     pub fn create_snapshot(&self, path: &Path, at: i64) -> Result<Vec<u8>> {
@@ -165,8 +207,13 @@ impl Store {
             return Err(Error::InvalidInput);
         }
         self.backup(path)?;
-        let (_file, digest) = fingerprint(path)?;
-        self.vault.seal("snapshot", at, &digest)
+        let mut cleanup = SnapshotCleanup::new(path);
+        let proof = (|| -> Result<Vec<u8>> {
+            let (_file, digest) = fingerprint(path)?;
+            self.vault.seal("snapshot", at, &digest)
+        })()?;
+        cleanup.commit();
+        Ok(proof)
     }
 
     /// The caller holds the state-directory lock. The undo snapshot is

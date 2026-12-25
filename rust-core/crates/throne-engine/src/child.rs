@@ -47,10 +47,9 @@ impl ChildProcess {
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        let child = Self(cmd.spawn().map_err(|_| Error::EngineMissing)?);
-        // Do not release credentials or let the engine bind sockets before it
-        // is in the kill-on-close group.
-        job.attach(&child.0)?;
+        // Spawn suspended on Windows, attach to the kill-on-close Job Object,
+        // and only then resume execution so no child code runs unattached.
+        let child = Self(job.spawn(&mut cmd)?);
         Ok(child)
     }
     pub(crate) fn id(&self) -> u32 {

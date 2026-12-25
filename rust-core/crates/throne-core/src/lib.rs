@@ -46,7 +46,7 @@ pub struct Service {
     session: ipc::Session,
     topics: Vec<Topic>,
     seq: u64,
-    pending: Vec<Frame>,
+    pending: Vec<Event>,
     jobs: jobs::Jobs,
     capture: Option<Bridge>,
     sample_at: Instant,
@@ -108,15 +108,22 @@ impl Service {
     }
 
     pub fn events(&mut self) -> Vec<Frame> {
+        let mut frames = Vec::with_capacity(self.pending.len());
+        for event in std::mem::take(&mut self.pending) {
+            self.seq = self.seq.saturating_add(1);
+            frames.push(Frame::Event {
+                sequence: self.seq,
+                event,
+            });
+        }
+        frames
+    }
+    pub(crate) fn take_events(&mut self) -> Vec<Event> {
         std::mem::take(&mut self.pending)
     }
     fn emit(&mut self, event: Event) {
         if self.topics.contains(&event.topic()) {
-            self.seq = self.seq.saturating_add(1);
-            self.pending.push(Frame::Event {
-                sequence: self.seq,
-                event,
-            });
+            self.pending.push(event);
         }
     }
     fn log(&mut self, level: Level, message: Log, code: Option<Error>) {

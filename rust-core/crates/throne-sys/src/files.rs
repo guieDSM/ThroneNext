@@ -240,8 +240,16 @@ impl StateDir {
             let encoded = read_file(&path, 16384)?;
             os::unprotect(&encoded)?
         } else {
-            if regular(&root.join(DATABASE))?
-                || regular(&root.join(JOURNAL))?
+            let existing_state = [
+                DATABASE,
+                "core.db-wal",
+                "core.db-shm",
+                "core.db-journal",
+                JOURNAL,
+            ]
+            .iter()
+            .try_fold(false, |found, name| Ok(found || regular(&root.join(name))?))?;
+            if existing_state
                 || fs::read_dir(&root_native).map_err(|_| DENY)?.any(|e| {
                     e.map_or(true, |f| {
                         f.file_name().to_string_lossy().starts_with("copy-")
@@ -338,10 +346,19 @@ impl StateDir {
                     return Err(Error::LimitExceeded);
                 }
                 let entry = entry.map_err(|_| DENY)?;
-                let path = dirs[index].join(entry.file_name());
-                if path == marker {
+                let entry_name = entry.file_name();
+                let is_marker = index == 0
+                    && entry_name.to_str().is_some_and(|n| {
+                        if cfg!(windows) {
+                            n.eq_ignore_ascii_case(SESSION_MARKER)
+                        } else {
+                            n == SESSION_MARKER
+                        }
+                    });
+                if is_marker {
                     continue;
                 }
+                let path = dirs[index].join(entry_name);
                 let native = os_path(&path)?;
                 let meta = native.symlink_metadata().map_err(|_| DENY)?;
                 if is_link(&meta) {
@@ -519,6 +536,17 @@ mod tests {
             StateDir::open(temp.path()),
             Err(Error::SecretProtection)
         ));
+        fs::remove_file(&path).unwrap();
+        // Orphaned SQLite sidecar files must also block key regeneration (XCORE-11).
+        for sidecar in ["core.db-wal", "core.db-shm", "core.db-journal"] {
+            let orphan = path.with_file_name(sidecar);
+            create_file(&orphan, true).unwrap();
+            assert!(matches!(
+                StateDir::open(temp.path()),
+                Err(Error::SecretProtection)
+            ));
+            fs::remove_file(&orphan).unwrap();
+        }
     }
 
     #[test]
@@ -576,10 +604,11 @@ mod tests {
         #[cfg(windows)]
         for path in [
             r"\\host\share\db",
+            r"\\?\UNC\host\share\db",
+            r"\\?\C:\foo\..\bar",
             r"C:\NUL.txt",
             r"C:\CLOCK$",
             r"C:\file:stream",
-            r"\\?\C:\foo",
             r"C:\folder.\p",
         ] {
             assert!(parts(Path::new(path)).is_err());

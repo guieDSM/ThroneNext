@@ -456,8 +456,17 @@ pub fn read<T: DeserializeOwned>(r: &mut impl Read) -> Result<Option<T>> {
     if !(1..=MAX_FRAME).contains(&size) {
         return Err(Error::InvalidFrame);
     }
-    let mut bytes = Zeroizing::new(vec![0; size]);
-    r.read_exact(&mut bytes).map_err(|_| Error::InvalidFrame)?;
+    let mut bytes = Zeroizing::new(Vec::with_capacity(size.min(4096)));
+    let mut limited = r.by_ref().take(size as u64);
+    let mut chunk = Zeroizing::new([0u8; 8192]);
+    while bytes.len() < size {
+        match limited.read(&mut *chunk) {
+            Ok(0) => return Err(Error::InvalidFrame),
+            Ok(n) => bytes.extend_from_slice(&chunk[..n]),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return Err(Error::InvalidFrame),
+        }
+    }
     let value = strict_json(&bytes, MAX_FRAME).map_err(|_| Error::InvalidFrame)?;
     serde_json::from_value(value)
         .map(Some)

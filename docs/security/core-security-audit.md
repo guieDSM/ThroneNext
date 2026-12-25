@@ -1,7 +1,7 @@
 # Formal Security Audit — ThroneNext Rust Core (`rust-core/`)
 
 **Дата аудита:** 2026-12-25  
-**Область охвата:** Все 11 крейтов workspace `rust-core/` (`throne-vault`, `throne-model`, `throne-ipc`, `throne-routing`, `throne-config`, `throne-subscription`, `throne-net`, `throne-storage`, `throne-sys`, `throne-engine`, `throne-core`).  
+**Область охвата:** Все 12 крейтов workspace `rust-core/` (`throne-vault`, `throne-model`, `throne-ipc`, `throne-routing`, `throne-config`, `throne-subscription`, `throne-net`, `throne-storage`, `throne-sys`, `throne-engine`, `throne-core`, `throne-mcp`).  
 **Методология:** Полный статический анализ исходного кода (line-by-line review всех `.rs` и `.sql` файлов), анализ границ доверия и модели угроз, ручной аудит всех `unsafe`-блоков и FFI-вызовов Win32/libc, проверка криптографических примитивов, валидаторов, парсеров и регрессионное тестирование (`cargo clippy -D warnings`, `cargo test --locked`).
 
 ---
@@ -53,7 +53,7 @@ flowchart LR
 2. **Fail-closed при разборе недоверенных данных:** подписки, share-ссылки, Clash YAML, маршруты, SRS-правила и legacy БД проходят строгие белые списки полей, лимиты глубины/узлов/размера и отклоняют любые опасные опции (произвольные пути к файлам, запуск команд, `allowInsecure`, приватные адреса в удалённых подписках).
 3. **Защита от SSRF и DNS rebinding:** все удалённые HTTPS-запросы проверяют `public_ip` на уровне собственного `Resolver` (`InternetOnly`) непосредственно перед открытием TCP-соединения и запрещают междоменные редиректы.
 4. **Безопасное управление процессами и ОС:** движки запускаются с очищенным окружением, фиксированными аргументами, привязкой к Windows Job Object (`KILL_ON_JOB_CLOSE`) / Linux `PR_SET_PDEATHSIG`, конфигурация передаётся строго по `stdin`, а системные прокси/DNS фиксируются в зашифрованном журнале до изменения и восстанавливаются наблюдателем (`watch`) при аварии.
-5. **Минимизация `unsafe`:** 10 из 11 крейтов компилируются с `#![forbid(unsafe_code)]`; весь FFI сосредоточен в `throne-sys` с workspace-линтами `unsafe_op_in_unsafe_fn = "deny"` и `undocumented_unsafe_blocks = "deny"`.
+5. **Минимизация `unsafe`:** 11 из 12 крейтов компилируются с `#![forbid(unsafe_code)]`; весь FFI сосредоточен в `throne-sys` с workspace-линтами `unsafe_op_in_unsafe_fn = "deny"` и `undocumented_unsafe_blocks = "deny"`.
 
 ### 1.3 Вне модели угроз (Out of Scope)
 - Вредоносный код, уже выполняющийся от имени того же пользователя Windows/Unix с правом чтения памяти процесса, доступа к пользовательскому DPAPI или перехвата дескрипторов IPC.
@@ -241,6 +241,37 @@ flowchart LR
 
 ---
 
-## 7. Заключение
+## 7. Закрытие перекрёстного ревью (`XCORE-01..16`) и аудит `throne-mcp` (Волна 5A, 2026-12-25)
 
-Ядро `rust-core/` спроектировано по принципу defense-in-depth и имеет высокий базовый уровень безопасности. В рамках формального аудита и глубокого харденинга (Волна 3A) выявлено и устранено **12 находок** (`SEC-01`–`SEC-10`, `SEC-12`, `SEC-13`), критических уязвимостей не обнаружено. Все исправления подтверждены регрессионными и adversarial-тестами, `cargo clippy --locked --all-targets -- -D warnings`, проверкой контракта IPC v1 и `cargo test --locked`.
+Все находки независимого перекрёстного ревью из `docs/security/cross-review-core.md` разобраны и закрыты:
+
+| ID | Severity | Статус | Реализация и проверка |
+|---|---|---|---|
+| `XCORE-01` | Medium | **Исправлено** | `throne-model/src/input.rs`: `host_path` теперь идемпотентно принимает уже валидированные локальные `Prefix::VerbatimDisk` (`\\?\C:\...`), строго отклоняя `\\?\UNC\...`, `\\?\Volume{...}`, `\\.\...`, `/`, `.`, `..`, ADS, device names и пути > 32 000 UTF-16. Покрыто тестом `host_path(&host_path(long)?) == Ok(...)`. |
+| `XCORE-02` | Medium | **Исправлено** | `throne-ipc/src/client.rs`: `Client::connect` передаёт нормализованные `native_exe = host_path(executable)?` и `native_dir = host_path(dir)?` в `Command::new` и аргументы `--data-dir`/`--engine-dir`. |
+| `XCORE-03` | Medium | **Исправлено** | `throne-sys/src/unix.rs`: в `Lock::acquire` проверка по пути `check_private(&path, false)?` заменена на дескрипторную `check_open_file(&file, true)?` (маска `0o077`, закрыт TOCTOU). |
+| `XCORE-04` | Low | **Исправлено** | `throne-model/src/input.rs`: на Windows в сегментах `host_path` отклоняются `<`, `>`, `"`, `|`, `?`, `*` и ASCII control chars `0x00..=0x1F`/`0x7F`; на всех ОС отклоняются управляющие байты. |
+| `XCORE-05` | Low | **Исправлено** | `throne-core/src/lib.rs`, `server.rs`: `Service::pending` хранит `Event`, а `sequence` назначается в `server::send_event` строго при успешной постановке кадра в очередь (дроп `Event::Stats`/`Event::Log` при backpressure не создаёт пропусков `sequence`). Покрыто тестом `dropped_stats_and_log_never_create_sequence_gaps`. |
+| `XCORE-06` | Low | **Исправлено** | `throne-sys/src/windows/dns.rs`: `nameservers()` читает `RRF_RT_REG_SZ \| RRF_RT_REG_MULTI_SZ` через `parse_registry_nameservers`, исключает `IF_TYPE_TUNNEL` вместе с `IF_TYPE_SOFTWARE_LOOPBACK`, и документирует поведение при активном стороннем VPN (`IF_TYPE_PROP_VIRTUAL`) и fail-closed отказ для zone-scoped IPv6 (`fe80::1%12`). |
+| `XCORE-07` | Low | **Исправлено** | `throne-storage/src/snapshot.rs`: добавлен RAII-guard `SnapshotCleanup` в `Store::backup` и `Store::create_snapshot`, удаляющий недописанный `copy-{at}.db` и sidecar-файлы `-wal`/`-shm`/`-journal` при ошибке до публикации `.proof`. |
+| `XCORE-08` | Low | **Исправлено** | `throne-ipc/src/lib.rs`: `read()` переведён с одномоментного `vec![0; size]` на инкрементальное чтение чанками (`take(size as u64)`, начальная ёмкость `size.min(4096)`, zeroized буфер 8 KiB), исключая пиковую аллокацию 16 MiB при оборванном кадре. |
+| `XCORE-09` | Low | **Исправлено** | `throne-sys/src/windows/job.rs`, `process.rs`, `throne-engine/src/child.rs`: на Windows движки запускаются через `ProcessGroup::spawn` с `CREATE_NO_WINDOW \| CREATE_SUSPENDED`, прикрепляются к Job Object и только затем возобновляются через `ResumeThread` (с немедленным `kill` при сбое attach/resume). |
+| `XCORE-10` | Info | **Исправлено** | `throne-sys/src/windows/private.rs`: `verify_security` проверяет `ACCESS_ALLOWED_ACE.Mask` на наличие реальных прав чтения/записи для файлов и каталогов (отклоняя пустую и read-only маску). |
+| `XCORE-11` | Info | **Исправлено** | `throne-sys/src/files.rs`: проверка перед генерацией нового `storage.key` включает осиротевшие `core.db-wal`, `core.db-shm`, `core.db-journal`. |
+| `XCORE-12` | Info | **Осознанная политика** | Строгий отказ по `FILE_ATTRIBUTE_REPARSE_POINT` на родительских каталогах сохранён для защиты от symlink/junction-подмены; рекомендация использовать локальный `--data-dir` задокументирована в `docs/mcp/README.md`. |
+| `XCORE-13` | Info | **Осознанный риск** | Сохранена обратная совместимость существующих DPAPI-блобов `storage.key` и атомарного `MoveFileExW` внутри защищённого `owner.lock` каталога `core-v1`. |
+| `XCORE-14` | Info | **Исправлено** | `throne-sys/src/windows/dns.rs`: добавлена compile-time проверка `const { assert!(size_of::<GUID>() == 16 && align_of::<GUID>() == 4); }`. |
+| `XCORE-15` | Info | **Исправлено** | Расширены регрессионные тесты: `adversarial_storage.rs` (backup+restore на пути ≥ 260 символов), `adversarial_ipc.rs` + `client.rs` (`Client::connect` на UNC/relative, `MAX_OUTSTANDING`, не-монотонный `Event::sequence`, оборванный `MAX_FRAME`), `adversarial_parsers.rs` (overflow/отрицательные `subscription_quota`, YAML mapping alias bomb), `adversarial_config.rs` (regex и бюджет в `dns.answers`), `live_engines.rs` (реальный `sing-box.exe` на `--data-dir` ≥ 260 символов). |
+| `XCORE-16` | Info | **Исправлено** | `throne-sys/src/files.rs`: сравнение маркера `.throne-session` в `reap_session` выполняется case-insensitive на Windows строго внутри `dirs[0]`. |
+
+### Безопасность нового MCP-сервера (`throne-mcp`)
+- Компилируется с `#![forbid(unsafe_code)]`, без новых внешних зависимостей, с ограниченным чтением JSON-RPC строк (`<= 1 MiB`) и `strict_json`.
+- **Защита секретов:** `throne-mcp/src/redact.rs` гарантирует, что пароли, `uuid`, приватные ключи, `preshared_key`, токены подписок, HWID, OTP-секреты, Bearer-токены и `mixed_auth` никогда не покидают границу MCP (подтверждено интеграционным тестом с реальным `throne-core.exe` в `throne-mcp/tests/mcp_protocol.rs`).
+- **Защита файловой системы тем:** ID кастомных тем строго валидируются (`^[a-z0-9][a-z0-9_-]{0,47}$`, запрещены `..`, разделители, Windows-устройства и перекрытие встроенных тем), размер ограничен `32 KiB`, чтение/запись запрещают symlink/reparse points и выполняются атомарно.
+- **Разделение привилегий:** `--mode read-only` блокирует все мутации; `--mode themes` разрешает только темы и `ui.json`; `--mode full` открывает управление маршрутами/настройками/подключением.
+
+---
+
+## 8. Заключение
+
+Ядро `rust-core/` спроектировано по принципу defense-in-depth и имеет высокий базовый уровень безопасности. В рамках формального аудита, харденинга Волны 3A и закрытия перекрёстного ревью Волны 5A устранены все выявленные дефекты (`SEC-01`–`SEC-10`, `SEC-12`, `SEC-13` и `XCORE-01`–`XCORE-16`), а новый MCP-сервер `throne-mcp` построен с `#![forbid(unsafe_code)]`, строгим redaction секретов и сквозными интеграционными тестами. Все изменения подтверждены `cargo fmt --check`, `cargo clippy --locked --all-targets -- -D warnings`, проверкой контракта IPC v1, `cargo test --locked --workspace`, `live_engines` и Linux cross-check.

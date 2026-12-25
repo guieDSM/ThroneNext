@@ -55,6 +55,9 @@ impl ProcessGroup {
     pub fn validation() -> Result<Self> {
         Ok(Self(os::Job::new(true)?))
     }
+    pub fn spawn(&self, cmd: &mut Command) -> Result<Child> {
+        self.0.spawn(cmd)
+    }
     pub fn attach(&self, child: &Child) -> Result<()> {
         self.0.attach(child)
     }

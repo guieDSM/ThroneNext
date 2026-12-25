@@ -89,7 +89,7 @@ pub(crate) fn create_private(path: &Path) -> Result<()> {
 /// # Safety
 /// `owner` and `dacl` must be valid pointers returned by a Windows security
 /// query (or null) and `user` must be a valid SID for the duration of the call.
-unsafe fn verify_security(owner: PSID, dacl: *const ACL, user: PSID) -> Result<()> {
+unsafe fn verify_security(owner: PSID, dacl: *const ACL, user: PSID, dir: bool) -> Result<()> {
     // SAFETY: Caller guarantees `owner`, `dacl`, and `user` point into live OS
     // allocations for the duration of this check.
     unsafe {
@@ -101,6 +101,11 @@ unsafe fn verify_security(owner: PSID, dacl: *const ACL, user: PSID) -> Result<(
         {
             return Err(DENY);
         }
+        let required_mask = if dir {
+            FILE_LIST_DIRECTORY | FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY
+        } else {
+            FILE_GENERIC_READ | FILE_GENERIC_WRITE
+        };
         let mut self_allowed = false;
         for i in 0..u32::from((*dacl).AceCount) {
             let mut p = null_mut();
@@ -114,12 +119,17 @@ unsafe fn verify_security(owner: PSID, dacl: *const ACL, user: PSID) -> Result<(
             if (*header).AceType != 0 || size < offset + 8 {
                 return Err(DENY);
             }
+            let mask = (*p.cast::<ACCESS_ALLOWED_ACE>()).Mask;
             let sid = p.cast::<u8>().add(offset);
             if size < offset + 8 + 4 * usize::from(*sid.add(1)) || IsValidSid(sid.cast()) == 0 {
                 return Err(DENY);
             }
             if EqualSid(sid.cast(), user) != 0 {
-                if u32::from((*header).AceFlags) & INHERIT_ONLY_ACE == 0 {
+                let effective = u32::from((*header).AceFlags) & INHERIT_ONLY_ACE == 0;
+                let has_access = (mask & required_mask) == required_mask
+                    || (mask & GENERIC_ALL) == GENERIC_ALL
+                    || (mask & (GENERIC_READ | GENERIC_WRITE)) == (GENERIC_READ | GENERIC_WRITE);
+                if effective && has_access {
                     self_allowed = true;
                 }
             } else if IsWellKnownSid(sid.cast(), WinLocalSystemSid) == 0 {
@@ -161,7 +171,7 @@ pub(crate) fn check_open_file(file: &File, _strict: bool) -> Result<()> {
                 return Err(DENY);
             }
             let _allocated = Local(desc);
-            verify_security(owner, dacl, user)
+            verify_security(owner, dacl, user, false)
         }
     })
 }
@@ -225,7 +235,7 @@ pub(crate) fn check_private(path: &Path, dir: bool) -> Result<()> {
                 return Err(DENY);
             }
             let _allocated = Local(desc);
-            verify_security(owner, dacl, user)
+            verify_security(owner, dacl, user, true)
         }
     })
 }

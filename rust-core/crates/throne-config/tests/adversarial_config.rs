@@ -378,3 +378,56 @@ fn config_injection_control_chars_and_reserved_outbound_tags() {
         catalog.profiles.clear();
     }
 }
+
+#[test]
+fn hostile_dns_answers_regex_and_rule_budget() {
+    // 1. Overly long, deeply nested, and invalid regex selectors in dns.answers must be rejected.
+    let bad_selectors = [
+        format!("regex:{}", "a".repeat(513)),
+        format!("regex:{}a{}", "(".repeat(40), ")".repeat(40)),
+        "regex:a{1000000}".into(),
+        "regex:[unclosed".into(),
+        "regex:(?P<bad".into(),
+    ];
+    for sel in bad_selectors {
+        let mut settings = Settings::default();
+        settings.dns.answers = vec![DnsAnswer {
+            selectors: vec![sel.clone()],
+            ipv4: Some("198.51.100.10".parse().unwrap()),
+            ipv6: None,
+        }];
+        assert!(
+            throne_config::validate_settings(&settings).is_err(),
+            "dns.answers must reject hostile regex selector: {sel}"
+        );
+    }
+
+    // 2. Classic ReDoS regex inside dns.answers must validate swiftly and stay linear.
+    let started = Instant::now();
+    let mut settings = Settings::default();
+    settings.dns.answers = vec![DnsAnswer {
+        selectors: vec!["regex:(a+)+$".into()],
+        ipv4: Some("198.51.100.10".parse().unwrap()),
+        ipv6: None,
+    }];
+    let _ = throne_config::validate_settings(&settings);
+    assert!(
+        started.elapsed().as_millis() < 250,
+        "dns.answers ReDoS check took too long: {:?}",
+        started.elapsed()
+    );
+
+    // 3. Total regex budget across dns.answers (> 128 patterns) must fail with LimitExceeded.
+    let mut many_settings = Settings::default();
+    many_settings.dns.answers = vec![DnsAnswer {
+        selectors: (0..129)
+            .map(|i| format!("regex:^h{i}\\.example$"))
+            .collect(),
+        ipv4: Some("198.51.100.10".parse().unwrap()),
+        ipv6: None,
+    }];
+    assert_eq!(
+        throne_config::validate_settings(&many_settings),
+        Err(Error::LimitExceeded)
+    );
+}

@@ -1,4 +1,5 @@
-use throne_ipc::{Command, Request, Session, model::*, read, write};
+use std::{path::Path, time::Duration};
+use throne_ipc::{Client, Command, Request, Session, model::*, read, write};
 
 struct Rng(u64);
 impl Rng {
@@ -186,4 +187,49 @@ fn hostile_session_replay_and_burst_500_commands() {
     session
         .accept(&Request::new(502, Command::Shutdown {}))
         .unwrap();
+}
+
+#[test]
+fn truncated_max_frame_header_and_hostile_client_connect_paths() {
+    // 1. Truncated frame claiming full MAX_FRAME (16 MiB) with only 4 bytes of payload
+    //    must fail cleanly without pre-allocating 16 MiB (XCORE-08).
+    let mut truncated_max = Vec::with_capacity(8);
+    truncated_max.extend_from_slice(&(MAX_FRAME as u32).to_le_bytes());
+    truncated_max.extend_from_slice(b"{\"a\"");
+    assert_eq!(
+        read::<Request>(&mut truncated_max.as_slice()).err(),
+        Some(Error::InvalidFrame)
+    );
+
+    // 2. Client::connect must reject relative, UNC, device, and traversal paths (XCORE-15).
+    for bad in [
+        "throne-core.exe",
+        "./throne-core",
+        "../throne-core.exe",
+        r"\\evil-host\share\throne-core.exe",
+        r"\\?\UNC\evil-host\share\throne-core.exe",
+        r"\\.\PhysicalDrive0",
+        r"C:\bad\..\throne-core.exe",
+        r"C:\bad\.\throne-core.exe",
+    ] {
+        assert_eq!(
+            Client::connect(Path::new(bad), None, None, Duration::from_millis(200)).err(),
+            Some(Error::InvalidInput),
+            "Client::connect must reject hostile executable path: {bad}"
+        );
+    }
+    #[cfg(windows)]
+    {
+        // Reject non-.exe on Windows.
+        assert_eq!(
+            Client::connect(
+                Path::new(r"C:\Windows\System32\cmd.bat"),
+                None,
+                None,
+                Duration::from_millis(200),
+            )
+            .err(),
+            Some(Error::InvalidInput)
+        );
+    }
 }

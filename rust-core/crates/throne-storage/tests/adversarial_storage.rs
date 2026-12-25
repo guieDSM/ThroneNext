@@ -428,3 +428,51 @@ fn hostile_otp_migration_protobuf_fuzz_never_panics() {
     );
     assert!(store.list_otp().unwrap().is_empty());
 }
+
+#[test]
+fn backup_and_restore_on_long_path_over_260_chars() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut dir = temp.path().to_path_buf();
+    let mut idx = 0usize;
+    while dir.to_str().unwrap().len() < 265 {
+        dir.push(format!("snap-dir-{idx:02}-{}", "s".repeat(28)));
+        idx += 1;
+    }
+    assert!(dir.to_str().unwrap().len() >= 260);
+    let native_dir = host_path(&dir).unwrap();
+    fs::create_dir_all(&native_dir).unwrap();
+
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            if let Ok(native) = host_path(&self.0) {
+                let _ = fs::remove_dir_all(native);
+            }
+        }
+    }
+    let _cleanup = Cleanup(dir.clone());
+
+    let live_path = dir.join("core.db");
+    let snap_path = dir.join("copy-555.db");
+    let key = Zeroizing::new([0x5au8; 32]);
+    let store = Store::open(&live_path, Vault::new(key)).unwrap();
+    store.defaults().unwrap();
+    let gid = store.groups().unwrap()[0].id;
+    store
+        .save_profile(None, gid, socks_profile("93.184.216.34", "LongPathNode"))
+        .unwrap();
+
+    let proof = store.create_snapshot(&snap_path, 555).unwrap();
+    store
+        .save_profile(None, gid, socks_profile("198.51.100.9", "AfterLongSnap"))
+        .unwrap();
+    assert_eq!(
+        live_profile_names(&store, gid),
+        vec!["LongPathNode", "AfterLongSnap"]
+    );
+
+    store
+        .restore_snapshot(&snap_path, 555, &proof, &BackupPart::ALL, || Ok(()))
+        .unwrap();
+    assert_eq!(live_profile_names(&store, gid), vec!["LongPathNode"]);
+}

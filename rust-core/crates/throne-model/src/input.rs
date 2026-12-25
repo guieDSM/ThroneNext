@@ -25,11 +25,15 @@ const WIN_MAX_PATH_UTF16: usize = 32_000;
 const WIN_MAX_COMPONENT_UTF16: usize = 255;
 
 /// Validates an absolute local filesystem path, rejecting traversal components,
-/// UNC/device/verbatim prefixes, NTFS alternate data streams, and Windows device names.
+/// UNC/device prefixes, NTFS alternate data streams, invalid filename characters,
+/// and Windows device names.
 ///
-/// On Windows, once every component is validated, paths approaching or exceeding
-/// `MAX_PATH` are normalized to the extended-length `\\?\` prefix so Win32 APIs
-/// and SQLite operate cleanly beyond 260 characters without relaxing path checks.
+/// On Windows, local `Prefix::Disk` (`C:\...`) and already-canonicalized
+/// `Prefix::VerbatimDisk` (`\\?\C:\...`) paths are both validated identically
+/// (making `host_path` idempotent), while `\\?\UNC\...`, `\\?\Volume{...}`, and
+/// `\\.\...` are strictly rejected. Paths approaching or exceeding `MAX_PATH`
+/// are normalized to `\\?\C:\...` so Win32 APIs and SQLite operate cleanly
+/// beyond 260 characters without relaxing path checks.
 pub fn host_path(path: &Path) -> Result<PathBuf> {
     if !path.is_absolute() {
         return Err(Error::InvalidInput);
@@ -42,16 +46,26 @@ pub fn host_path(path: &Path) -> Result<PathBuf> {
         let Some(Component::Prefix(prefix)) = comps.next() else {
             return Err(Error::InvalidInput);
         };
-        let Prefix::Disk(drive) = prefix.kind() else {
-            return Err(Error::InvalidInput);
+        let (drive, rest, verbatim) = match prefix.kind() {
+            Prefix::Disk(drive) => (drive, raw.get(3..).ok_or(Error::InvalidInput)?, false),
+            Prefix::VerbatimDisk(drive) => {
+                if !raw.starts_with(r"\\?\")
+                    || raw.as_bytes().get(5) != Some(&b':')
+                    || raw.as_bytes().get(6) != Some(&b'\\')
+                {
+                    return Err(Error::InvalidInput);
+                }
+                (drive, raw.get(7..).ok_or(Error::InvalidInput)?, true)
+            }
+            _ => return Err(Error::InvalidInput),
         };
         if !drive.is_ascii_alphabetic() || !matches!(comps.next(), Some(Component::RootDir)) {
             return Err(Error::InvalidInput);
         }
+        // Verbatim paths do not translate `/` and must not hide `.` or `..` segments.
         // `Path::components()` elides interior `.` segments, so inspect raw segments too.
-        if raw
-            .get(3..)
-            .is_some_and(|rest| rest.split(['/', '\\']).any(|seg| matches!(seg, "." | "..")))
+        if (verbatim && rest.contains('/'))
+            || rest.split(['/', '\\']).any(|seg| matches!(seg, "." | ".."))
         {
             return Err(Error::InvalidInput);
         }
@@ -64,7 +78,13 @@ pub fn host_path(path: &Path) -> Result<PathBuf> {
                 return Err(Error::InvalidInput);
             };
             let s = seg.to_str().ok_or(Error::InvalidInput)?;
-            if s.is_empty() || s.contains([':', '\0', '/', '\\']) || s.ends_with([' ', '.']) {
+            if s.is_empty()
+                || s.chars().any(|ch| {
+                    ch.is_ascii_control()
+                        || matches!(ch, ':' | '/' | '\\' | '<' | '>' | '"' | '|' | '?' | '*')
+                })
+                || s.ends_with([' ', '.'])
+            {
                 return Err(Error::InvalidInput);
             }
             if s.encode_utf16().count() > WIN_MAX_COMPONENT_UTF16 {
@@ -107,6 +127,14 @@ pub fn host_path(path: &Path) -> Result<PathBuf> {
     }
     #[cfg(not(windows))]
     {
+        if path
+            .as_os_str()
+            .as_encoded_bytes()
+            .iter()
+            .any(|&b| b < 0x20 || b == 0x7f)
+        {
+            return Err(Error::InvalidInput);
+        }
         if path
             .to_str()
             .is_some_and(|raw| raw.split('/').any(|seg| matches!(seg, "." | "..")))
@@ -449,12 +477,32 @@ mod tests {
     #[test]
     fn host_path_validates_and_handles_long_windows_paths() {
         assert!(host_path(Path::new("relative/path")).is_err());
+        #[cfg(not(windows))]
+        {
+            for bad in [
+                "/tmp/bad\nname",
+                "/tmp/bad\rname",
+                "/tmp/bad\tname",
+                "/tmp/bad\x01name",
+                "/tmp/bad\0name",
+                "/tmp/a/./b",
+                "/tmp/a/../b",
+            ] {
+                assert_eq!(host_path(Path::new(bad)), Err(Error::InvalidInput), "{bad}");
+            }
+        }
         #[cfg(windows)]
         {
             for bad in [
                 r"\\host\share\db",
-                r"\\?\C:\foo",
+                r"\\?\UNC\host\share\db",
+                r"\\?\Volume{01234567-89ab-cdef-0123-456789abcdef}\foo",
                 r"\\.\PhysicalDrive0",
+                r"\\?\C:\foo\..\bar",
+                r"\\?\C:\foo\.\bar",
+                r"\\?\C:\foo/bar",
+                r"\\?\C:\NUL.txt",
+                r"\\?\C:\file:stream",
                 r"C:\foo\..\bar",
                 r"C:\foo\.\bar",
                 r"C:\NUL.txt",
@@ -463,11 +511,27 @@ mod tests {
                 r"C:\file:stream",
                 r"C:\folder.\p",
                 r"C:\folder \p",
+                r"C:\bad<name",
+                r"C:\bad>name",
+                "C:\\bad\"name",
+                r"C:\bad|name",
+                r"C:\bad?name",
+                r"C:\bad*name",
+                "C:\\bad\rname",
+                "C:\\bad\nname",
+                "C:\\bad\tname",
+                "C:\\bad\x01name",
+                "C:\\bad\x1fname",
             ] {
                 assert_eq!(host_path(Path::new(bad)), Err(Error::InvalidInput), "{bad}");
             }
             let short = host_path(Path::new(r"C:\Users\demo\ThroneNext")).unwrap();
             assert_eq!(short, Path::new(r"C:\Users\demo\ThroneNext"));
+            assert_eq!(host_path(&short), Ok(short.clone()));
+            assert_eq!(
+                host_path(Path::new(r"\\?\C:\Users\demo\ThroneNext")),
+                Ok(short)
+            );
 
             let mut long = PathBuf::from(r"C:\deep");
             for i in 0..8 {
@@ -476,6 +540,8 @@ mod tests {
             assert!(long.to_str().unwrap().len() >= 260);
             let extended = host_path(&long).unwrap();
             assert!(extended.to_str().unwrap().starts_with(r"\\?\C:\deep\"));
+            // Idempotency for already-extended local verbatim paths (XCORE-01).
+            assert_eq!(host_path(&extended), Ok(extended.clone()));
 
             let too_long_seg = format!(r"C:\{}", "x".repeat(256));
             assert_eq!(

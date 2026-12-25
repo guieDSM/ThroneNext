@@ -1511,3 +1511,106 @@ fn live_crash_kill_cleans_up_child_engine_pids() {
         }
     }
 }
+
+#[test]
+#[ignore = "requires THRONE_TEST_ENGINES with sing-box and Xray"]
+fn live_sing_box_with_long_data_dir_over_260_chars() {
+    let payload = b"THRONE-LONGPATH-E2E-OK".to_vec();
+    let target = HttpTarget::start(payload);
+    let upstream_socks = MockSocks5Proxy::start();
+
+    let temp = tempfile::tempdir().unwrap();
+    let mut long_dir = temp.path().to_path_buf();
+    let mut idx = 0usize;
+    while long_dir.to_str().unwrap().len() < 265 {
+        long_dir.push(format!("live-long-{idx:02}-{}", "d".repeat(26)));
+        idx += 1;
+    }
+    assert!(long_dir.to_str().unwrap().len() >= 260);
+
+    struct Cleanup(PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            if let Ok(native) = host_path(&self.0) {
+                let _ = std::fs::remove_dir_all(native);
+            }
+        }
+    }
+    let _cleanup = Cleanup(long_dir.clone());
+
+    // Exercises Client::connect normalization (XCORE-02), host_path idempotency (XCORE-01),
+    // suspended Job Object spawn (XCORE-09), SQLite win32-longpath VFS, and real sing-box.exe.
+    let mut client = ipc::Client::connect(
+        Path::new(EXE),
+        Some(&long_dir),
+        Some(&engine_dir()),
+        Duration::from_secs(15),
+    )
+    .expect("Client::connect on long --data-dir");
+    assert!(client.capabilities().sing_box);
+
+    let call = |c: &mut ipc::Client, cmd: C| -> Reply {
+        let id = c.send(cmd).expect("send");
+        loop {
+            match c.receive(Duration::from_secs(30)).expect("receive") {
+                Some(Frame::Response { id: rid, result }) if rid == id => return result,
+                Some(Frame::Event { .. }) => continue,
+                other => panic!("unexpected IPC response: {:?}", other.map(|_| "frame")),
+            }
+        }
+    };
+
+    let Reply::Groups(groups) = call(&mut client, C::Groups {}) else {
+        panic!("expected Groups");
+    };
+    let gid = groups[0].id;
+
+    call(
+        &mut client,
+        C::SetSettings {
+            settings: Box::new(Settings {
+                mixed_port: 0,
+                stats: false,
+                ..Settings::default()
+            }),
+        },
+    );
+
+    let link = Secret(format!(
+        "socks5://127.0.0.1:{}#LongDirNode",
+        upstream_socks.port
+    ));
+    let Reply::Changes(changes) = call(
+        &mut client,
+        C::Import {
+            group_id: gid,
+            data: link,
+            replace: false,
+        },
+    ) else {
+        panic!("expected Changes");
+    };
+    let profile_id = changes.added[0];
+
+    let Reply::Status(runtime) = call(
+        &mut client,
+        C::Start {
+            start: Start {
+                profile_id,
+                ..Start::default()
+            },
+        },
+    ) else {
+        panic!("expected Status");
+    };
+    let mixed_port = runtime.mixed_port.expect("mixed port");
+
+    let resp = http_get_via_mixed(mixed_port, "127.0.0.1", target.port, "/long")
+        .expect("HTTP request through sing-box with long --data-dir");
+    assert!(resp.starts_with("HTTP/1.1 200 OK"), "unexpected: {resp}");
+    assert!(resp.contains("THRONE-LONGPATH-E2E-OK"));
+
+    call(&mut client, C::Stop {});
+    wait_port_closed(mixed_port, Duration::from_secs(5));
+    client.shutdown(Duration::from_secs(10)).expect("shutdown");
+}

@@ -107,6 +107,15 @@ impl Job {
     pub(crate) fn new(_validation: bool) -> Result<Self> {
         Ok(Self)
     }
+    pub(crate) fn spawn(&self, cmd: &mut std::process::Command) -> Result<Child> {
+        let mut child = cmd.spawn().map_err(|_| Error::EngineMissing)?;
+        if let Err(e) = self.attach(&child) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(e);
+        }
+        Ok(child)
+    }
     pub(crate) fn attach(&self, child: &Child) -> Result<()> {
         // SAFETY: Query the group assigned by process_group before exec.
         let group = unsafe { libc::getpgid(child.id() as libc::pid_t) };
@@ -167,7 +176,7 @@ impl Lock {
             .custom_flags(libc::O_NOFOLLOW)
             .open(&path)
             .map_err(|_| DENY)?;
-        check_private(&path, false)?;
+        check_open_file(&file, true)?;
         file.try_lock().map_err(|_| Error::Busy)?;
         Ok(Self { _file: file })
     }
