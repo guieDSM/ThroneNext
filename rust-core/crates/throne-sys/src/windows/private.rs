@@ -59,7 +59,7 @@ pub(in crate::os) fn user_sid() -> Result<String> {
 pub(crate) fn create_private(path: &Path) -> Result<()> {
     let sid = user_sid()?;
     let descriptor = wide(&format!("O:{sid}D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;{sid})"))?;
-    let path = path_wide(path);
+    let path = path_wide(path)?;
     let mut raw = null_mut();
     // SAFETY: Initialize an owned, protected descriptor. Both the descriptor and
     // path outlive CreateDirectoryW. Existing paths are checked separately.
@@ -167,23 +167,52 @@ pub(crate) fn check_open_file(file: &File, _strict: bool) -> Result<()> {
 }
 
 pub(crate) fn check_private(path: &Path, dir: bool) -> Result<()> {
+    let native = throne_model::host_path(path).map_err(|e| match e {
+        Error::LimitExceeded => Error::LimitExceeded,
+        _ => DENY,
+    })?;
     if !dir {
         use std::os::windows::fs::OpenOptionsExt;
         let file = std::fs::OpenOptions::new()
             .read(true)
             .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-            .open(path)
+            .open(&native)
             .map_err(|_| DENY)?;
         return check_open_file(&file, false);
     }
-    let path = path_wide(path);
+    let path = path_wide(path)?;
+    // SAFETY: Open the directory directly with READ_CONTROL and
+    // FILE_FLAG_OPEN_REPARSE_POINT to query security on the handle (no TOCTOU
+    // and full extended-length path support).
+    let handle = unsafe {
+        let h = CreateFileW(
+            path.as_ptr(),
+            READ_CONTROL,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            null(),
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+            null_mut(),
+        );
+        if h == INVALID_HANDLE_VALUE {
+            return Err(DENY);
+        }
+        OwnedHandle::from_raw_handle(h)
+    };
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: Fixed-size output struct queried on our open directory handle.
+    if unsafe { GetFileInformationByHandle(handle.as_raw_handle(), &mut info) } == 0
+        || info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY == 0
+        || info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    {
+        return Err(DENY);
+    }
     with_user(|user| {
         let (mut owner, mut dacl, mut desc) = (null_mut(), null_mut(), null_mut());
-        // SAFETY: Owner and ACL point inside the descriptor allocated by the OS.
-        // Only standard allow ACEs with a complete SID are inspected.
+        // SAFETY: Query security metadata on the open directory handle.
         unsafe {
-            if GetNamedSecurityInfoW(
-                path.as_ptr(),
+            if GetSecurityInfo(
+                handle.as_raw_handle(),
                 SE_FILE_OBJECT,
                 OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
                 &mut owner,
@@ -202,7 +231,7 @@ pub(crate) fn check_private(path: &Path, dir: bool) -> Result<()> {
 }
 
 pub(crate) fn commit_file(temp: &Path, final_path: &Path, replace: bool) -> Result<()> {
-    let (src, dst) = (path_wide(temp), path_wide(final_path));
+    let (src, dst) = (path_wide(temp)?, path_wide(final_path)?);
     let flags = MOVEFILE_WRITE_THROUGH
         | if replace {
             MOVEFILE_REPLACE_EXISTING

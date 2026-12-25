@@ -1,6 +1,6 @@
 //! Import the legacy repositories into a new, empty store. All reads use
 //! fixed statements in read transactions, all writes share one transaction.
-use crate::{DbResultExt, Store, harden, traffic};
+use crate::{DbResultExt, Store, harden, open_sqlite, traffic};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params, types::ValueRef};
 use serde_json::{Map, Value, json};
 use std::{
@@ -22,20 +22,17 @@ struct Source {
 
 impl Source {
     fn open(path: &Path) -> Result<Self> {
-        if !path.is_absolute() {
-            return Err(BAD);
-        }
-        let meta = path.symlink_metadata().map_err(|_| Error::Io)?;
+        let native = host_path(path)?;
+        let meta = native.symlink_metadata().map_err(|_| Error::Io)?;
         if !meta.is_file() || meta.len() > 4 * 1024 * 1024 * 1024 {
             return Err(Error::LimitExceeded);
         }
-        let mut db = Connection::open_with_flags(
+        let mut db = open_sqlite(
             path,
             OpenFlags::SQLITE_OPEN_NO_MUTEX
                 | OpenFlags::SQLITE_OPEN_NOFOLLOW
                 | OpenFlags::SQLITE_OPEN_READ_ONLY,
-        )
-        .db()?;
+        )?;
         harden(&db)?;
         let start = Instant::now();
         let mut calls = 0;

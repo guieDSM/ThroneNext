@@ -1,6 +1,6 @@
 //! Same-installation recovery. Authenticate the complete SQLite image, including
 //! its unencrypted indexes, before asking SQLite to parse it.
-use crate::{APP_ID, DbResultExt, SCHEMA, Store, harden, otp};
+use crate::{APP_ID, DbResultExt, SCHEMA, Store, harden, open_sqlite, otp};
 use rusqlite::{
     Connection, OpenFlags, OptionalExtension,
     backup::{Backup, StepResult},
@@ -19,13 +19,12 @@ const CORRUPT: Error = Error::SecretProtection;
 const MAX_SIZE: u64 = 4 * 1024 * 1024 * 1024;
 
 fn standalone(path: &Path) -> Result<()> {
-    if !path.is_absolute() {
-        return Err(Error::InvalidInput);
-    }
+    host_path(path)?;
     for suffix in ["-wal", "-shm", "-journal"] {
         let mut sidecar = path.as_os_str().to_os_string();
         sidecar.push(suffix);
-        match Path::new(&sidecar).symlink_metadata() {
+        let native = host_path(Path::new(&sidecar))?;
+        match native.symlink_metadata() {
             Ok(_) => return Err(Error::Conflict),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
             Err(_) => return Err(Error::Io),
@@ -36,7 +35,8 @@ fn standalone(path: &Path) -> Result<()> {
 
 fn fingerprint(path: &Path) -> Result<(File, [u8; 32])> {
     standalone(path)?;
-    let meta = path.symlink_metadata().map_err(|_| Error::Io)?;
+    let native = host_path(path)?;
+    let meta = native.symlink_metadata().map_err(|_| Error::Io)?;
     if !meta.is_file() || meta.len() > MAX_SIZE {
         return Err(Error::LimitExceeded);
     }
@@ -49,7 +49,7 @@ fn fingerprint(path: &Path) -> Result<(File, [u8; 32])> {
         // FILE_FLAG_OPEN_REPARSE_POINT prevents following a swapped symlink.
         opts.share_mode(1).custom_flags(0x0020_0000);
     }
-    let mut file = opts.open(path).map_err(|_| Error::Io)?;
+    let mut file = opts.open(&native).map_err(|_| Error::Io)?;
     let opened = file.metadata().map_err(|_| Error::Io)?;
     if !opened.is_file() || opened.len() != meta.len() {
         return Err(Error::Conflict);
@@ -126,6 +126,7 @@ fn verify_schema(source: &Connection) -> Result<()> {
 impl Store {
     pub fn backup(&self, path: &Path) -> Result<()> {
         standalone(path)?;
+        let native = host_path(path)?;
         let mut opts = OpenOptions::new();
         opts.write(true).create_new(true);
         #[cfg(unix)]
@@ -133,14 +134,14 @@ impl Store {
             use std::os::unix::fs::OpenOptionsExt;
             opts.mode(0o600);
         }
-        let file = opts.open(path).map_err(|e| match e.kind() {
+        let file = opts.open(&native).map_err(|e| match e.kind() {
             std::io::ErrorKind::AlreadyExists => Error::Conflict,
             _ => Error::Io,
         })?;
         let flags = OpenFlags::SQLITE_OPEN_READ_WRITE
             | OpenFlags::SQLITE_OPEN_NO_MUTEX
             | OpenFlags::SQLITE_OPEN_NOFOLLOW;
-        let mut dest = Connection::open_with_flags(path, flags).db()?;
+        let mut dest = open_sqlite(path, flags)?;
         harden(&dest)?;
         {
             let copy = Backup::new(&self.db, &mut dest).db()?;
@@ -196,7 +197,7 @@ impl Store {
         let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
             | OpenFlags::SQLITE_OPEN_NO_MUTEX
             | OpenFlags::SQLITE_OPEN_NOFOLLOW;
-        let source = Connection::open_with_flags(path, flags).db()?;
+        let source = open_sqlite(path, flags)?;
         harden(&source)?;
         source.execute_batch("PRAGMA query_only=ON; BEGIN;").db()?;
         verify_schema(&source)?;

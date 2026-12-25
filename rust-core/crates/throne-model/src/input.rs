@@ -5,6 +5,7 @@ use serde_json::Value;
 use std::{
     fmt,
     net::{IpAddr, Ipv4Addr, Ipv6Addr},
+    path::{Component, Path, PathBuf},
 };
 use url::{Host, Url};
 
@@ -16,6 +17,110 @@ pub const MAX_RULES: usize = 4096;
 pub const MAX_NODES: usize = 250_000;
 pub const MAX_DEPTH: usize = 32;
 pub const MAX_PROFILE: usize = 256 * 1024;
+#[cfg(windows)]
+const WIN_EXTENDED_THRESHOLD: usize = 180;
+#[cfg(windows)]
+const WIN_MAX_PATH_UTF16: usize = 32_000;
+#[cfg(windows)]
+const WIN_MAX_COMPONENT_UTF16: usize = 255;
+
+/// Validates an absolute local filesystem path, rejecting traversal components,
+/// UNC/device/verbatim prefixes, NTFS alternate data streams, and Windows device names.
+///
+/// On Windows, once every component is validated, paths approaching or exceeding
+/// `MAX_PATH` are normalized to the extended-length `\\?\` prefix so Win32 APIs
+/// and SQLite operate cleanly beyond 260 characters without relaxing path checks.
+pub fn host_path(path: &Path) -> Result<PathBuf> {
+    if !path.is_absolute() {
+        return Err(Error::InvalidInput);
+    }
+    #[cfg(windows)]
+    {
+        use std::path::Prefix;
+        let raw = path.to_str().ok_or(Error::InvalidInput)?;
+        let mut comps = path.components();
+        let Some(Component::Prefix(prefix)) = comps.next() else {
+            return Err(Error::InvalidInput);
+        };
+        let Prefix::Disk(drive) = prefix.kind() else {
+            return Err(Error::InvalidInput);
+        };
+        if !drive.is_ascii_alphabetic() || !matches!(comps.next(), Some(Component::RootDir)) {
+            return Err(Error::InvalidInput);
+        }
+        // `Path::components()` elides interior `.` segments, so inspect raw segments too.
+        if raw
+            .get(3..)
+            .is_some_and(|rest| rest.split(['/', '\\']).any(|seg| matches!(seg, "." | "..")))
+        {
+            return Err(Error::InvalidInput);
+        }
+        let mut canonical = String::with_capacity(path.as_os_str().len() + 4);
+        canonical.push(char::from(drive));
+        canonical.push_str(":\\");
+        let mut first = true;
+        for c in comps {
+            let Component::Normal(seg) = c else {
+                return Err(Error::InvalidInput);
+            };
+            let s = seg.to_str().ok_or(Error::InvalidInput)?;
+            if s.is_empty() || s.contains([':', '\0', '/', '\\']) || s.ends_with([' ', '.']) {
+                return Err(Error::InvalidInput);
+            }
+            if s.encode_utf16().count() > WIN_MAX_COMPONENT_UTF16 {
+                return Err(Error::LimitExceeded);
+            }
+            let stem = s
+                .split('.')
+                .next()
+                .unwrap_or_default()
+                .trim()
+                .to_ascii_uppercase();
+            if matches!(
+                stem.as_str(),
+                "CON" | "AUX" | "PRN" | "NUL" | "CLOCK$" | "CONIN$" | "CONOUT$"
+            ) || ["COM", "LPT"].iter().any(|p| {
+                stem.strip_prefix(p).is_some_and(|end| {
+                    end.chars().count() == 1 && end.chars().all(char::is_numeric)
+                })
+            }) {
+                return Err(Error::InvalidInput);
+            }
+            if !first {
+                canonical.push('\\');
+            }
+            first = false;
+            canonical.push_str(s);
+        }
+        let utf16_len = canonical.encode_utf16().count();
+        if utf16_len > WIN_MAX_PATH_UTF16 {
+            return Err(Error::LimitExceeded);
+        }
+        if utf16_len >= WIN_EXTENDED_THRESHOLD {
+            let mut extended = String::with_capacity(canonical.len() + 4);
+            extended.push_str(r"\\?\");
+            extended.push_str(&canonical);
+            Ok(PathBuf::from(extended))
+        } else {
+            Ok(PathBuf::from(canonical))
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        if path
+            .to_str()
+            .is_some_and(|raw| raw.split('/').any(|seg| matches!(seg, "." | "..")))
+        {
+            return Err(Error::InvalidInput);
+        }
+        for c in path.components() {
+            if matches!(c, Component::ParentDir | Component::CurDir) {
+                return Err(Error::InvalidInput);
+            }
+        }
+        Ok(path.to_path_buf())
+    }
+}
 
 pub fn json_size<T: serde::Serialize + ?Sized>(value: &T) -> Result<usize> {
     struct CountingWriter(usize);
@@ -339,5 +444,50 @@ mod tests {
             json_size(&val).unwrap(),
             serde_json::to_vec(&val).unwrap().len()
         );
+    }
+
+    #[test]
+    fn host_path_validates_and_handles_long_windows_paths() {
+        assert!(host_path(Path::new("relative/path")).is_err());
+        #[cfg(windows)]
+        {
+            for bad in [
+                r"\\host\share\db",
+                r"\\?\C:\foo",
+                r"\\.\PhysicalDrive0",
+                r"C:\foo\..\bar",
+                r"C:\foo\.\bar",
+                r"C:\NUL.txt",
+                r"C:\CLOCK$",
+                r"C:\COM1",
+                r"C:\file:stream",
+                r"C:\folder.\p",
+                r"C:\folder \p",
+            ] {
+                assert_eq!(host_path(Path::new(bad)), Err(Error::InvalidInput), "{bad}");
+            }
+            let short = host_path(Path::new(r"C:\Users\demo\ThroneNext")).unwrap();
+            assert_eq!(short, Path::new(r"C:\Users\demo\ThroneNext"));
+
+            let mut long = PathBuf::from(r"C:\deep");
+            for i in 0..8 {
+                long.push(format!("segment-{i:02}-{}", "a".repeat(30)));
+            }
+            assert!(long.to_str().unwrap().len() >= 260);
+            let extended = host_path(&long).unwrap();
+            assert!(extended.to_str().unwrap().starts_with(r"\\?\C:\deep\"));
+
+            let too_long_seg = format!(r"C:\{}", "x".repeat(256));
+            assert_eq!(
+                host_path(Path::new(&too_long_seg)),
+                Err(Error::LimitExceeded)
+            );
+
+            let mut huge = PathBuf::from(r"C:\x");
+            for i in 0..200 {
+                huge.push(format!("s{i:03}_{}", "b".repeat(170)));
+            }
+            assert_eq!(host_path(&huge), Err(Error::LimitExceeded));
+        }
     }
 }

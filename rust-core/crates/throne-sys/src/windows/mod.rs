@@ -47,8 +47,12 @@ fn wide(s: &str) -> Result<Vec<u16>> {
     }
     Ok(s.encode_utf16().chain([0]).collect())
 }
-fn path_wide(p: &Path) -> Vec<u16> {
-    p.as_os_str().encode_wide().chain([0]).collect()
+fn path_wide(p: &Path) -> Result<Vec<u16>> {
+    let native = throne_model::host_path(p).map_err(|e| match e {
+        Error::LimitExceeded => Error::LimitExceeded,
+        _ => DENY,
+    })?;
+    Ok(native.as_os_str().encode_wide().chain([0]).collect())
 }
 
 /// # Safety

@@ -72,20 +72,29 @@ fn harden(db: &Connection) -> Result<()> {
         .db()
 }
 
+pub(crate) fn open_sqlite(path: &Path, flags: OpenFlags) -> Result<Connection> {
+    let native = host_path(path)?;
+    #[cfg(windows)]
+    if native
+        .as_os_str()
+        .to_str()
+        .is_some_and(|s| s.starts_with(r"\\?\"))
+    {
+        return Connection::open_with_flags_and_vfs(&native, flags, "win32-longpath").db();
+    }
+    Connection::open_with_flags(&native, flags).db()
+}
+
 impl Store {
     /// The caller owns a private application directory and its lifetime lock.
     pub fn open(path: &Path, vault: Vault) -> Result<Self> {
-        if !path.is_absolute() {
-            return Err(Error::InvalidInput);
-        }
-        let db = Connection::open_with_flags(
+        let db = open_sqlite(
             path,
             OpenFlags::SQLITE_OPEN_READ_WRITE
                 | OpenFlags::SQLITE_OPEN_CREATE
                 | OpenFlags::SQLITE_OPEN_NO_MUTEX
                 | OpenFlags::SQLITE_OPEN_NOFOLLOW,
-        )
-        .db()?;
+        )?;
         Self::init(db, vault)
     }
 

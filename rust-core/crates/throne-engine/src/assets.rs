@@ -74,7 +74,8 @@ fn envelope(bytes: &[u8], cancel: &AtomicBool, max_unpacked: u64) -> Result<()> 
 
 fn check_file(path: &Path, digest: Option<&str>, cancel: &AtomicBool) -> Result<u64> {
     checked_file(path)?;
-    let mut file = File::open(path).map_err(|_| Error::Io)?;
+    let native = host_path(path)?;
+    let mut file = File::open(&native).map_err(|_| Error::Io)?;
     let size = file.metadata().map_err(|_| Error::Io)?.len();
     let max = if digest.is_some() {
         MAX_ASSET as u64
@@ -105,11 +106,15 @@ fn check_file(path: &Path, digest: Option<&str>, cancel: &AtomicBool) -> Result<
 }
 
 fn list(dir: &Path, managed: bool, out: &mut Vec<RuleSetInfo>) -> Result<()> {
-    if !dir.try_exists().map_err(|_| Error::Io)? {
+    let dir_native = host_path(dir)?;
+    if !dir_native.try_exists().map_err(|_| Error::Io)? {
         return Ok(());
     }
     check_dir(dir)?;
-    for (i, entry) in fs::read_dir(dir).map_err(|_| Error::Io)?.enumerate() {
+    for (i, entry) in fs::read_dir(&dir_native)
+        .map_err(|_| Error::Io)?
+        .enumerate()
+    {
         if i >= 4096 {
             return Err(Error::LimitExceeded);
         }
@@ -124,8 +129,12 @@ fn list(dir: &Path, managed: bool, out: &mut Vec<RuleSetInfo>) -> Result<()> {
         if out.len() >= 2 * FILE_LIMIT {
             return Err(Error::LimitExceeded);
         }
-        checked_file(&entry.path())?;
-        let bytes = entry.metadata().map_err(|_| Error::Io)?.len();
+        let file_path = dir.join(&file);
+        checked_file(&file_path)?;
+        let bytes = host_path(&file_path)?
+            .metadata()
+            .map_err(|_| Error::Io)?
+            .len();
         out.push(RuleSetInfo {
             file,
             managed,
@@ -147,19 +156,23 @@ impl PendingRuleSet {
         let dir = self.state.rule_store()?;
         let file = RuleSet::managed_file(&self.digest)?;
         let dest = dir.join(file);
-        if dest.try_exists().map_err(|_| Error::Io)? {
+        let dest_native = host_path(&dest)?;
+        if dest_native.try_exists().map_err(|_| Error::Io)? {
             return Err(Error::Conflict);
         }
         let mut installed = Vec::new();
         list(&dir, true, &mut installed)?;
-        let size = check_file(&self.temp, Some(&self.digest), &AtomicBool::new(false))?;
+        let temp_logical = dir.join(self.temp.file_name().ok_or(Error::Io)?);
+        let size = check_file(&temp_logical, Some(&self.digest), &AtomicBool::new(false))?;
         let total = installed
             .iter()
             .fold(size, |total, info| total.saturating_add(info.bytes));
         if installed.len() >= FILE_LIMIT || total > STORE_LIMIT {
             return Err(Error::LimitExceeded);
         }
-        self.temp.persist_noclobber(dest).map_err(|_| Error::Io)
+        self.temp
+            .persist_noclobber(&dest_native)
+            .map_err(|_| Error::Io)
     }
 }
 
@@ -183,7 +196,7 @@ impl Engines {
             .rule_store()?
             .join(file);
         checked_file(&path)?;
-        fs::remove_file(path).map_err(|_| Error::Io)
+        fs::remove_file(host_path(&path)?).map_err(|_| Error::Io)
     }
 
     pub fn stage_rule_set(
@@ -197,7 +210,10 @@ impl Engines {
         let exe = self.executable(Kind::Sing)?;
         let state = self.state.as_ref().ok_or(Error::Unavailable)?.clone();
         let dir = state.rule_store()?;
-        if dir.join(file).try_exists().map_err(|_| Error::Io)? {
+        if host_path(&dir.join(file))?
+            .try_exists()
+            .map_err(|_| Error::Io)?
+        {
             return Err(Error::Conflict);
         }
         let data = match source {
@@ -212,16 +228,17 @@ impl Engines {
             .prefix("stage-")
             .suffix(".tmp")
             .rand_bytes(24)
-            .tempfile_in(&dir)
+            .tempfile_in(host_path(&dir)?)
             .map_err(|_| Error::Io)?;
         temp.write_all(&data)
             .and_then(|_| temp.as_file().sync_all())
             .map_err(|_| Error::Io)?;
         drop(data);
         let temp = temp.into_temp_path();
-        checked_file(&temp)?;
+        let temp_logical = dir.join(temp.file_name().ok_or(Error::Io)?);
+        checked_file(&temp_logical)?;
         let plan = json!({"log":{"disabled":true},"route":{
-            "rule_set":[{"type":"local","format":"binary","tag":"candidate","path":temp.to_str().ok_or(BAD)?}],
+            "rule_set":[{"type":"local","format":"binary","tag":"candidate","path":temp_logical.to_str().ok_or(BAD)?}],
             "rules":[{"rule_set":["candidate"],"action":"reject"}]
         }});
         let deadline = Instant::now() + Duration::from_secs(15);

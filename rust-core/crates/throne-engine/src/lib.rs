@@ -125,7 +125,7 @@ impl Engines {
             .root
             .join(format!("{}{}", kind.name(), std::env::consts::EXE_SUFFIX));
         checked_file(&path).map_err(|e| {
-            if e == Error::NotFound || !self.root.is_dir() {
+            if e == Error::NotFound || !host_path(&self.root).is_ok_and(|p| p.is_dir()) {
                 Error::EngineMissing
             } else {
                 e

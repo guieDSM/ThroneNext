@@ -538,3 +538,79 @@ fn eof_and_force_kill_stop_the_engine() {
         }
     }
 }
+
+#[test]
+fn long_data_dir_cli_and_ipc_roundtrip() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut base = temp.path().to_path_buf();
+    let mut depth = 0usize;
+    while base.to_str().unwrap().len() < 260 {
+        base.push(format!("data-dir-{depth:02}-{}", "d".repeat(28)));
+        depth += 1;
+    }
+    assert!(base.to_str().unwrap().len() >= 260);
+
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            if let Ok(native) = host_path(&self.0) {
+                let _ = std::fs::remove_dir_all(native);
+            }
+        }
+    }
+    let _cleanup = Cleanup(base.clone());
+
+    let out = command("backups", &base).output().unwrap();
+    assert!(
+        out.status.success(),
+        "backups failed: stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "[]");
+
+    let mut ui = Ui::launch(&base, false);
+    ui.hello();
+    let data = Secret("vless://11111111-1111-4111-8111-111111111111@203.0.113.10:443?security=tls&sni=long.example#LongPath".into());
+    let Reply::Changes(added) = ui.ok(C::Import {
+        group_id: 1,
+        data,
+        replace: false,
+    }) else {
+        panic!("expected changes")
+    };
+    assert_eq!(added.added.len(), 1);
+    let Reply::Backup(snap) = ui.ok(C::Backup {}) else {
+        panic!("expected backup")
+    };
+    let Reply::Backups(list) = ui.ok(C::Backups {}) else {
+        panic!("expected backups")
+    };
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].at, snap.at);
+    ui.exit();
+
+    let out = command("backups", &base).output().unwrap();
+    assert!(out.status.success());
+    let listed: Vec<BackupInfo> = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].at, snap.at);
+
+    let out = command("backup", &base).output().unwrap();
+    assert!(
+        out.status.success(),
+        "backup failed: stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let out = Program::new(EXE)
+        .args(["restore", &snap.at.to_string()])
+        .arg("--data-dir")
+        .arg(&base)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "restore failed: stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}

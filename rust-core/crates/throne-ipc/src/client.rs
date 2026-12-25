@@ -1,7 +1,7 @@
 use crate::{Command, Frame, Reply, Request, VERSION, encode, model::*, read, write_bytes};
 use std::{
     io::{BufReader, Read},
-    path::{Component, Path},
+    path::Path,
     process::{Child, Stdio},
     sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError},
     thread,
@@ -46,45 +46,7 @@ impl Drop for Process {
 type Bytes = Zeroizing<Vec<u8>>;
 
 fn check_absolute(path: &Path) -> Result<()> {
-    if !path.is_absolute()
-        || path
-            .components()
-            .any(|p| matches!(p, Component::ParentDir | Component::CurDir))
-    {
-        return Err(Error::InvalidInput);
-    }
-    #[cfg(windows)]
-    {
-        if !matches!(path.components().next(), Some(Component::Prefix(p)) if matches!(p.kind(), std::path::Prefix::Disk(_)))
-        {
-            return Err(Error::InvalidInput);
-        }
-        for c in path.components() {
-            if let Component::Normal(s) = c {
-                let s = s.to_str().ok_or(Error::InvalidInput)?;
-                if s.contains([':', '\0']) || s.ends_with([' ', '.']) {
-                    return Err(Error::InvalidInput);
-                }
-                let stem = s
-                    .split('.')
-                    .next()
-                    .unwrap_or_default()
-                    .trim()
-                    .to_ascii_uppercase();
-                if matches!(
-                    stem.as_str(),
-                    "CON" | "AUX" | "PRN" | "NUL" | "CLOCK$" | "CONIN$" | "CONOUT$"
-                ) || ["COM", "LPT"].iter().any(|prefix| {
-                    stem.strip_prefix(prefix).is_some_and(|end| {
-                        end.chars().count() == 1 && end.chars().all(char::is_numeric)
-                    })
-                }) {
-                    return Err(Error::InvalidInput);
-                }
-            }
-        }
-    }
-    Ok(())
+    host_path(path).map(|_| ())
 }
 
 fn deadline(timeout: Duration) -> Result<Instant> {
@@ -126,7 +88,7 @@ impl Client {
         {
             return Err(Error::InvalidInput);
         }
-        let meta = executable
+        let meta = host_path(executable)?
             .symlink_metadata()
             .map_err(|_| Error::Unavailable)?;
         #[cfg(windows)]

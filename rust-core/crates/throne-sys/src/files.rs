@@ -39,47 +39,15 @@ fn is_link(meta: &fs::Metadata) -> bool {
     }
 }
 
+fn os_path(path: &Path) -> Result<PathBuf> {
+    throne_model::host_path(path).map_err(|e| match e {
+        Error::LimitExceeded => Error::LimitExceeded,
+        _ => DENY,
+    })
+}
+
 fn parts(path: &Path) -> Result<()> {
-    if !path.is_absolute() {
-        return Err(DENY);
-    }
-    #[cfg(windows)]
-    {
-        use std::path::Prefix;
-        if !matches!(path.components().next(),Some(Component::Prefix(p)) if matches!(p.kind(),Prefix::Disk(_)))
-        {
-            return Err(DENY);
-        }
-    }
-    for c in path.components() {
-        if matches!(c, Component::ParentDir | Component::CurDir) {
-            return Err(DENY);
-        }
-        #[cfg(windows)]
-        if let Component::Normal(s) = c {
-            let s = s.to_str().ok_or(DENY)?;
-            if s.contains([':', '\0']) || s.ends_with([' ', '.']) {
-                return Err(DENY);
-            }
-            let stem = s
-                .split('.')
-                .next()
-                .unwrap_or_default()
-                .trim()
-                .to_ascii_uppercase();
-            if matches!(
-                stem.as_str(),
-                "CON" | "AUX" | "PRN" | "NUL" | "CLOCK$" | "CONIN$" | "CONOUT$"
-            ) || ["COM", "LPT"].iter().any(|prefix| {
-                stem.strip_prefix(prefix).is_some_and(|end| {
-                    end.chars().count() == 1 && end.chars().all(char::is_numeric)
-                })
-            }) {
-                return Err(DENY);
-            }
-        }
-    }
-    Ok(())
+    os_path(path).map(|_| ())
 }
 
 /// Reject symlinks and Windows junctions on every component, before and after creation.
@@ -91,14 +59,15 @@ fn directory(path: &Path, create: bool) -> Result<()> {
         if !matches!(c, Component::Normal(_)) {
             continue;
         }
-        if create && !current.try_exists().map_err(|_| DENY)? {
-            match fs::create_dir(&current) {
+        let native = os_path(&current)?;
+        if create && !native.try_exists().map_err(|_| DENY)? {
+            match fs::create_dir(&native) {
                 Ok(()) => (),
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => (),
                 Err(_) => return Err(DENY),
             }
         }
-        let metadata = current.symlink_metadata().map_err(|_| DENY)?;
+        let metadata = native.symlink_metadata().map_err(|_| DENY)?;
         if is_link(&metadata) || !metadata.is_dir() {
             return Err(DENY);
         }
@@ -119,7 +88,8 @@ pub fn checked_file(path: &Path) -> Result<()> {
 }
 
 fn regular(path: &Path) -> Result<bool> {
-    let meta = match path.symlink_metadata() {
+    let native = os_path(path)?;
+    let meta = match native.symlink_metadata() {
         Ok(m) => m,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
         Err(_) => return Err(DENY),
@@ -164,16 +134,18 @@ const SESSION_RAND: usize = 24;
 /// Session state is private to one engine instance. Its directory holds
 /// the owner lock alive until the temporary files have been removed.
 pub struct RunDir {
-    dir: tempfile::TempDir,
+    _dir: tempfile::TempDir,
+    path: PathBuf,
     _owner: StateDir,
 }
 impl RunDir {
     pub fn path(&self) -> &Path {
-        self.dir.path()
+        &self.path
     }
 }
 
 fn create_file(path: &Path, exclusive: bool) -> Result<File> {
+    let native = os_path(path)?;
     let mut opts = OpenOptions::new();
     opts.write(true)
         .read(true)
@@ -189,12 +161,13 @@ fn create_file(path: &Path, exclusive: bool) -> Result<File> {
         use std::os::windows::fs::OpenOptionsExt;
         opts.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
     }
-    let file = opts.open(path).map_err(|_| Error::Io)?;
+    let file = opts.open(&native).map_err(|_| Error::Io)?;
     os::check_open_file(&file, true)?;
     Ok(file)
 }
 
 fn read_file(path: &Path, max: usize) -> Result<Zeroizing<Vec<u8>>> {
+    let native = os_path(path)?;
     let mut opts = OpenOptions::new();
     opts.read(true);
     #[cfg(unix)]
@@ -207,7 +180,7 @@ fn read_file(path: &Path, max: usize) -> Result<Zeroizing<Vec<u8>>> {
         use std::os::windows::fs::OpenOptionsExt;
         opts.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
     }
-    let file = opts.open(path).map_err(|e| match e.kind() {
+    let file = opts.open(&native).map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound => Error::NotFound,
         _ => DENY,
     })?;
@@ -237,7 +210,7 @@ fn write_atomic(root: &Path, name: &str, bytes: &[u8], replace: bool) -> Result<
     }
     if regular(&temp)? {
         os::check_private(&temp, false)?;
-        fs::remove_file(&temp).map_err(|_| Error::Io)?;
+        fs::remove_file(os_path(&temp)?).map_err(|_| Error::Io)?;
     }
     let mut file = create_file(&temp, true)?;
     file.write_all(bytes)
@@ -251,7 +224,8 @@ impl StateDir {
     pub fn open(base: &Path) -> Result<Self> {
         directory(base, true)?;
         let root = base.join("core-v1");
-        if !root.try_exists().map_err(|_| DENY)? {
+        let root_native = os_path(&root)?;
+        if !root_native.try_exists().map_err(|_| DENY)? {
             os::create_private(&root)?;
         }
         check_dir(&root)?;
@@ -268,7 +242,7 @@ impl StateDir {
         } else {
             if regular(&root.join(DATABASE))?
                 || regular(&root.join(JOURNAL))?
-                || fs::read_dir(&root).map_err(|_| DENY)?.any(|e| {
+                || fs::read_dir(&root_native).map_err(|_| DENY)?.any(|e| {
                     e.map_or(true, |f| {
                         f.file_name().to_string_lossy().starts_with("copy-")
                     })
@@ -309,7 +283,8 @@ impl StateDir {
         if dir.to_str().ok_or(DENY)?.contains('$') {
             return Err(DENY);
         }
-        if !dir.try_exists().map_err(|_| DENY)? {
+        let dir_native = os_path(&dir)?;
+        if !dir_native.try_exists().map_err(|_| DENY)? {
             os::create_private(&dir)?;
         }
         check_dir(&dir)?;
@@ -320,7 +295,10 @@ impl StateDir {
     /// valid marker for this database key and exact random directory name.
     /// Recovery of OS settings must still run when a stale folder is locked.
     fn reap_sessions(&self) {
-        let Ok(entries) = fs::read_dir(&self.0.root) else {
+        let Ok(root_native) = os_path(&self.0.root) else {
+            return;
+        };
+        let Ok(entries) = fs::read_dir(&root_native) else {
             return;
         };
         for entry in entries.take(2048).flatten() {
@@ -354,16 +332,18 @@ impl StateDir {
         let mut files = Vec::new();
         let mut index = 0;
         while index < dirs.len() {
-            for entry in fs::read_dir(&dirs[index]).map_err(|_| DENY)? {
+            let dir_native = os_path(&dirs[index])?;
+            for entry in fs::read_dir(&dir_native).map_err(|_| DENY)? {
                 if dirs.len() + files.len() >= 1024 {
                     return Err(Error::LimitExceeded);
                 }
-                let path = entry.map_err(|_| DENY)?.path();
+                let entry = entry.map_err(|_| DENY)?;
+                let path = dirs[index].join(entry.file_name());
                 if path == marker {
                     continue;
                 }
-                parts(&path)?;
-                let meta = path.symlink_metadata().map_err(|_| DENY)?;
+                let native = os_path(&path)?;
+                let meta = native.symlink_metadata().map_err(|_| DENY)?;
                 if is_link(&meta) {
                     return Err(DENY);
                 }
@@ -386,15 +366,15 @@ impl StateDir {
         }
         for file in files {
             checked_file(&file)?;
-            fs::remove_file(file).map_err(|_| Error::Io)?;
+            fs::remove_file(os_path(&file)?).map_err(|_| Error::Io)?;
         }
         for d in dirs.iter().skip(1).rev() {
             check_dir(d)?;
-            fs::remove_dir(d).map_err(|_| Error::Io)?;
+            fs::remove_dir(os_path(d)?).map_err(|_| Error::Io)?;
         }
         checked_file(&marker)?;
-        fs::remove_file(marker).map_err(|_| Error::Io)?;
-        fs::remove_dir(&dirs[0]).map_err(|_| Error::Io)
+        fs::remove_file(os_path(&marker)?).map_err(|_| Error::Io)?;
+        fs::remove_dir(os_path(&dirs[0])?).map_err(|_| Error::Io)
     }
 
     pub fn session(&self) -> Result<RunDir> {
@@ -411,18 +391,22 @@ impl StateDir {
             use std::os::unix::fs::PermissionsExt;
             builder.permissions(fs::Permissions::from_mode(0o700));
         }
-        let dir = builder.tempdir_in(&self.0.root).map_err(|_| Error::Io)?;
-        check_dir(dir.path())?;
-        os::check_private(dir.path(), true)?;
+        let dir = builder
+            .tempdir_in(os_path(&self.0.root)?)
+            .map_err(|_| Error::Io)?;
         let name = dir
             .path()
             .file_name()
             .and_then(|s| s.to_str())
             .ok_or(DENY)?;
+        let path = self.0.root.join(name);
+        check_dir(&path)?;
+        os::check_private(&path, true)?;
         let proof = self.vault().seal("session", 0, name)?;
-        persist(dir.path(), SESSION_MARKER, &proof)?;
+        persist(&path, SESSION_MARKER, &proof)?;
         Ok(RunDir {
-            dir,
+            _dir: dir,
+            path,
             _owner: self.clone(),
         })
     }
@@ -444,7 +428,7 @@ impl StateDir {
         let path = self.0.root.join(format!("copy-{at}.db"));
         checked_file(&path)?;
         os::check_private(&path, false)?;
-        let bytes = path.metadata().map_err(|_| Error::Io)?.len();
+        let bytes = os_path(&path)?.metadata().map_err(|_| Error::Io)?.len();
         persist(&self.0.root, &format!("copy-{at}.proof"), proof)?;
         Ok(BackupInfo { at, bytes })
     }
@@ -460,7 +444,7 @@ impl StateDir {
     }
     pub fn backups(&self) -> Result<Vec<BackupInfo>> {
         let mut out = Vec::new();
-        for entry in fs::read_dir(&self.0.root).map_err(|_| Error::Io)? {
+        for entry in fs::read_dir(os_path(&self.0.root)?).map_err(|_| Error::Io)? {
             let entry = entry.map_err(|_| Error::Io)?;
             let name = entry.file_name();
             let Some(at) = name
@@ -475,9 +459,10 @@ impl StateDir {
             if name != std::ffi::OsStr::new(&format!("copy-{at}.proof")) {
                 continue;
             }
-            let path = entry.path().with_extension("db");
-            if regular(&entry.path())? && regular(&path)? {
-                let bytes = path.metadata().map_err(|_| Error::Io)?.len();
+            let proof_path = self.0.root.join(&name);
+            let path = proof_path.with_extension("db");
+            if regular(&proof_path)? && regular(&path)? {
+                let bytes = os_path(&path)?.metadata().map_err(|_| Error::Io)?.len();
                 out.push(BackupInfo { at, bytes });
                 if out.len() > 4096 {
                     return Err(Error::LimitExceeded);
@@ -504,7 +489,7 @@ impl StateDir {
         if !regular(&path)? {
             return Err(Error::RecoveryRequired);
         }
-        fs::remove_file(path).map_err(|_| Error::Io)?;
+        fs::remove_file(os_path(&path)?).map_err(|_| Error::Io)?;
         #[cfg(unix)]
         File::open(&self.0.root)
             .and_then(|f| f.sync_all())
@@ -557,9 +542,9 @@ mod tests {
     fn stale_sessions_require_a_matching_proof_and_no_links() {
         let temp = tempfile::tempdir().unwrap();
         let state = StateDir::open(temp.path()).unwrap();
-        let stale = state.session().unwrap().dir.keep();
-        let second = state.session().unwrap().dir.keep();
-        let foreign = state.session().unwrap().dir.keep();
+        let stale = state.session().unwrap()._dir.keep();
+        let second = state.session().unwrap()._dir.keep();
+        let foreign = state.session().unwrap()._dir.keep();
         let backup = state.0.root.join("session-foreign");
         fs::create_dir(&backup).unwrap();
         fs::create_dir(stale.join("nested")).unwrap();
@@ -568,7 +553,7 @@ mod tests {
         fs::remove_file(second.join(SESSION_MARKER)).unwrap();
         #[cfg(unix)]
         let linked = {
-            let path = state.session().unwrap().dir.keep();
+            let path = state.session().unwrap()._dir.keep();
             std::os::unix::fs::symlink(&backup, path.join("link")).unwrap();
             path
         };
@@ -604,5 +589,70 @@ mod tests {
             std::os::unix::fs::symlink(temp.path(), temp.path().join("escape")).unwrap();
             assert!(check_dir(&temp.path().join("escape")).is_err());
         }
+    }
+
+    #[test]
+    fn long_data_dir_full_lifecycle() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut base = temp.path().to_path_buf();
+        let mut depth = 0usize;
+        while base.to_str().unwrap().len() < 260 {
+            base.push(format!("nested-dir-{depth:02}-{}", "x".repeat(28)));
+            depth += 1;
+        }
+        assert!(base.to_str().unwrap().len() >= 260);
+
+        struct Cleanup(PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                if let Ok(native) = throne_model::host_path(&self.0) {
+                    let _ = fs::remove_dir_all(native);
+                }
+            }
+        }
+        let _cleanup = Cleanup(base.clone());
+
+        let state = StateDir::open(&base).unwrap();
+        let sealed = state.vault().seal("long", 1, "payload").unwrap();
+        assert_eq!(
+            state.vault().open::<String>("long", 1, &sealed).unwrap(),
+            "payload"
+        );
+
+        let rules = state.rule_store().unwrap();
+        assert!(rules.starts_with(base.join("core-v1")));
+        assert!(check_dir(&rules).is_ok());
+
+        let session = state.session().unwrap();
+        assert!(session.path().starts_with(base.join("core-v1")));
+        let marker = session.path().join("state");
+        fs::write(os_path(&marker).unwrap(), b"ok").unwrap();
+        let session_path = session.path().to_path_buf();
+        drop(session);
+        assert!(!os_path(&session_path).unwrap().exists());
+
+        state.save_journal(b"journal-data", false).unwrap();
+        assert!(state.pending().unwrap());
+        assert_eq!(&*state.journal().unwrap(), b"journal-data");
+        state.clear_journal().unwrap();
+        assert!(!state.pending().unwrap());
+
+        let backup_path = state.backup(42).unwrap();
+        fs::write(os_path(&backup_path).unwrap(), b"snapshot").unwrap();
+        let info = state.publish_backup(42, b"proof-bytes").unwrap();
+        assert_eq!(info.at, 42);
+        assert_eq!(info.bytes, 8);
+        assert_eq!(state.backups().unwrap().len(), 1);
+        let (snap_path, proof) = state.snapshot(42).unwrap();
+        assert_eq!(snap_path, backup_path);
+        assert_eq!(&*proof, b"proof-bytes");
+
+        drop(state);
+        let reopened = StateDir::open(&base).unwrap();
+        assert_eq!(
+            reopened.vault().open::<String>("long", 1, &sealed).unwrap(),
+            "payload"
+        );
+        assert_eq!(reopened.backups().unwrap().len(), 1);
     }
 }
